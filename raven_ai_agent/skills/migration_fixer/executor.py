@@ -237,11 +237,117 @@ def _stage_bom(frappe, data, c, execute):
 
 BATCH_API = "amb_w_spc.sfc_manufacturing.doctype.batch_amb.batch_amb"
 
+#: MariaDB's error "SAVEPOINT ... does not exist": the database has already undone the whole transaction
+#: (a 1213 deadlock, or a 1020 that undid it), the savepoint with it.
+SAVEPOINT_GONE = 1305
+
+
+#: TASKS-446 item B.1 (lot app, decision 567): the lot app exempts a Lot that this migration marks from "one
+#: Work Order, one Lot" (a legacy folio may carry several Lots of one Work Order, and that Work Order may
+#: already have a Lot made by the button). The mark is a key of `doc.flags`, which no request can send; its
+#: name is the lot app's constant, read from it so that the two apps cannot drift. None: a lot app without
+#: the rule, nothing to mark.
+def _migrated_lot_flag():
+    try:
+        from amb_w_spc.sfc_manufacturing.doctype.batch_amb import batch_amb
+    except ImportError:
+        return None
+    return getattr(batch_amb, "MIGRATED_LOT_FLAG", None)
+
+
+def _savepoint_gone(error):
+    """True when `error` is the database's "SAVEPOINT ... does not exist" (`SAVEPOINT_GONE`)."""
+    args = getattr(error, "args", None) or ()
+    return bool(args) and args[0] == SAVEPOINT_GONE
+
+
+def _l1_already_there(info):
+    """A Lot of the folio this stage does not insert: its hierarchy is complete, or its L1 exists."""
+    st = info["batch_amb"]
+    return st["status"] == "OK" or bool(st["refs"])
+
+
+def _folio_not_migrated(frappe, folio, savepoint, said_before, made, pending, lote, reason, out):
+    """A refusal while executing the batch stage of `folio`: EVERYTHING this command inserted for the folio
+    is rolled back to `savepoint` (taken before the first Lot), so the folio is migrated whole or not at all,
+    and the reply says what was not migrated. A rollback TO A SAVEPOINT, because this stage may run inside a
+    Raven Message's `after_insert` hook, where Frappe ignores `frappe.db.rollback()` / `commit()` without one
+    (`_disable_transaction_control`). The messages the refused insert left in the message log are taken out
+    (the reply says it). Not undone by a savepoint (Frappe's own note on `Database.savepoint`): callbacks
+    queued for after the commit and jobs enqueued by the rolled-back inserts, and anything written outside
+    the database.
+
+    The rollback can find the savepoint gone (second read of TASKS-446, finding 2): the lot app turns a
+    1213/1020 at some of its locking reads (the golden number's fence) into a refusal of its own, so this is
+    reached after the database has already undone the whole transaction. Then the answer is the database's
+    refusal, nothing kept (`_folio_refused_by_the_database`); any other failure of the rollback is raised."""
+    try:
+        frappe.db.rollback(save_point=savepoint)
+    except Exception as error:
+        if not _savepoint_gone(error):
+            raise
+        return _folio_refused_by_the_database(frappe, folio, said_before, made, pending, lote, error, out)
+    frappe.local.message_log = said_before
+    return _folio_reply(folio, made, pending, lote, reason, out, op="rollback_folio_batch_amb")
+
+
+def _folio_refused_by_the_database(frappe, folio, said_before, made, pending, lote, error, out):
+    """The database refused a statement of the folio (1213 deadlock, or 1020 with snapshot isolation on): it
+    has undone the WHOLE transaction already, the savepoint with it (a rollback to it would fail). Nothing of
+    the folio is kept. On the chat path (`handle_raven_message`, Raven Message's `after_insert`) that
+    transaction also held the user's own command message, so it is gone too (second read of TASKS-446,
+    finding 3): the reply says so; the reply itself is written in a new transaction. Callbacks queued for
+    after the commit by the undone inserts (realtime updates and the like) may still run when the request
+    commits."""
+    frappe.local.message_log = said_before
+    reason = (
+        f"the database refused it ({type(error).__name__}) and undid this whole command: nothing of the "
+        "folio was kept, and when the command came as a chat message, that message was undone too. "
+        "Send the command again"
+    )
+    return _folio_reply(folio, made, pending, lote, reason, out, op="database_refused_folio_batch_amb")
+
+
+def _folio_reply(folio, made, pending, lote, reason, out, op):
+    """The reply of a folio not migrated. `pending`: the folio's Lots from the refused one on; those this
+    stage does not insert (`_l1_already_there`) are not listed (second read of TASKS-446, finding 4)."""
+    not_migrated = [lot for lot, _name in made]
+    not_migrated += [lot for lot, info in pending if not _l1_already_there(info)]
+    out = [line for line in out if "VERIFIED" not in line]  # those Lots are gone again
+    out.append(
+        f"❌ **FOLIO {folio} NOT MIGRATED / FOLIO NO MIGRADO** — Lot `{lote}` was refused: {reason}. "
+        "Everything this command created for the folio was rolled back. "
+        f"Not migrated / no migrados: {', '.join(f'`{lot}`' for lot in not_migrated)}."
+        + _dod(op, f"folio-{folio}:batch_amb", verified=True,
+               extra={"refused_lot": lote, "not_migrated": not_migrated,
+                      "rolled_back": [name for _lot, name in made]})
+    )
+    return "\n".join(out)
+
 
 def _stage_batch_amb(frappe, folio, data, c, execute):
     header = data["invoice_header"]
     out = []
-    for lote, info in c["lots"].items():
+    lots = list(c["lots"].items())
+    # TASKS-446 item B.1: one folio, one unit: every Lot of it goes in, or none
+    savepoint = f"migrate_folio_{int(folio)}"
+    said_before = list(getattr(frappe.local, "message_log", None) or [])
+    made = []  # (lote, Batch AMB name) inserted by this command, in order
+    if execute:
+        frappe.db.savepoint(savepoint)
+    flag = _migrated_lot_flag() if execute else None
+
+    def not_migrated(index, lote, reason):
+        return _folio_not_migrated(
+            frappe, folio, savepoint, said_before, made, lots[index:], lote, reason, out
+        )
+
+    def refused_by_the_database(pending_from, lote, error):
+        return _folio_refused_by_the_database(
+            frappe, folio, said_before, made, lots[pending_from:], lote, error, out
+        )
+
+    for index, (lote, info) in enumerate(lots):
         st = info["batch_amb"]
         cs = info["c_source"]
         out.append(f"### Lot {lote}")
@@ -270,9 +376,7 @@ def _stage_batch_amb(frappe, folio, data, c, execute):
                 continue
             item = _resolve_item(frappe, (data.get("invoice_lines") or [{}])[0])
             if not item:
-                out.append("🚫 **REFUSED** — no Item resolvable for the L1 batch."
-                           + _dod("refuse_no_item", f"folio-{folio}:batch_amb", verified=True))
-                continue
+                return not_migrated(index, lote, "no Item resolvable for the L1 batch")
             # W1 / R-ID-1 (O-1 hybrid): every folio migration is a MIGRATED lot —
             # its legacy golden (lote_real) is kept VERBATIM, never WO-derived.
             # Link the censused WO when one exists (Lesson-One pattern); a WO-less
@@ -282,14 +386,14 @@ def _stage_batch_amb(frappe, folio, data, c, execute):
             wo_refs = c["stages"]["work_order"]["refs"]
             so_refs = c["stages"]["sales_order"]["refs"]
             if not wo_refs and not so_refs:
-                out.append("🚫 **REFUSED / RECHAZADO** — a migrated Batch AMB needs a "
-                           "business anchor: neither a Work Order nor a Sales Order is "
-                           "censused for this folio; migrate the WO or SO stage first."
-                           + _dod("refuse_no_anchor", f"folio-{folio}:batch_amb",
-                                  verified=True))
-                continue
+                return not_migrated(index, lote, "a migrated Batch AMB needs a business anchor: neither a "
+                                    "Work Order nor a Sales Order is censused for this folio; migrate the "
+                                    "WO or SO stage first")
             doc = frappe.new_doc("Batch AMB")
             doc.custom_batch_origin = "Migrated"   # legacy golden kept verbatim (never re-minted)
+            if flag:
+                # TASKS-446 item B.1: exempt from "one Work Order, one Lot" (every other rule still runs)
+                doc.flags[flag] = True
             if wo_refs:
                 doc.work_order_ref = wo_refs[0]
             if so_refs:
@@ -299,9 +403,15 @@ def _stage_batch_amb(frappe, folio, data, c, execute):
             doc.batch_id = lote
             doc.custom_batch_level = "1"
             doc.planned_qty = float((data.get("invoice_lines") or [{}])[0].get("cantidad") or 0)
-            doc.insert()
+            try:
+                doc.insert()
+            except frappe.QueryDeadlockError as error:
+                return refused_by_the_database(index, lote, error)
+            except Exception as error:  # noqa: BLE001 — any refusal of the insert ends the folio, rolled back
+                return not_migrated(index, lote, str(error) or type(error).__name__)
             verified = _verify_row("Batch AMB", doc.name)
             if verified:
+                made.append((lote, doc.name))
                 # W1: record FoxPro provenance (invoice folio) on the migrated
                 # batch — best-effort, never blocks the migration.
                 try:
@@ -311,7 +421,15 @@ def _stage_batch_amb(frappe, folio, data, c, execute):
                     prov = frappe.get_doc("Batch AMB", doc.name)
                     add_migration_provenance_row(prov, folios=[str(folio)])
                     prov.save()
+                except frappe.QueryDeadlockError as error:
+                    # the database has undone the whole transaction: the folio's Lots with it
+                    return refused_by_the_database(index + 1, lote, error)
                 except Exception as e:
+                    if not _verify_row("Batch AMB", doc.name):
+                        # the lot app turned a 1213/1020 into a refusal of its own (second read of
+                        # TASKS-446, finding 2): the database has undone the whole transaction, this
+                        # Lot with it
+                        return refused_by_the_database(index + 1, lote, e)
                     # visible skip note (sandbox review PR-2 note 2): the batch is
                     # created OK; only the provenance row was skipped.
                     out.append(f"- ⚠️ provenance row skipped ({type(e).__name__}) — "
@@ -320,8 +438,9 @@ def _stage_batch_amb(frappe, folio, data, c, execute):
                            + _dod("create_batch_amb_l1", doc.name, verified=True,
                                   extra={"lote": lote, "c_source": cs["source"]}))
             else:
-                out.append("❌ **NOT CREATED / NO SE CREÓ** — insert() returned but no row."
-                           + _dod("create_batch_amb_l1", doc.name or "-", verified=False))
+                return not_migrated(index, lote, "insert() returned but no row")
+    if execute:
+        frappe.db.release_savepoint(savepoint)
     if not execute:
         out.append(f"\n🔍 _Plan only — nothing was created._ Execute L1 with "
                    f"`@ai !migrate folio {folio} stage batch`")
