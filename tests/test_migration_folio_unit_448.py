@@ -1,0 +1,264 @@
+"""TASKS-448 item C.6 (decision 585): the batch stage migrates a folio whole or not at all.
+
+`_stage_batch_amb` (skills/migration_fixer/executor.py) takes a savepoint before the first Lot,
+marks every Lot with the lot app's MIGRATED_LOT_FLAG, rolls back to the savepoint on any refusal,
+and, when the database has already undone the whole transaction (a 1213/1020, raw or turned by the
+lot app into a refusal of its own), answers without a rollback. DB-free: a fake `frappe` whose
+database keeps savepoints and rows, and a fake lot app module; no site, no database.
+"""
+
+import sys
+import types
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+LOT_MODULE = "amb_w_spc.sfc_manufacturing.doctype.batch_amb.batch_amb"
+FLAG = "test_migrated_lot_mark"  # the fake lot app's MIGRATED_LOT_FLAG: read from it, never spelled here
+SAVEPOINT = "migrate_folio_101"
+
+
+class ValidationError(Exception):
+    pass
+
+
+class QueryDeadlockError(Exception):
+    pass
+
+
+class OperationalError(Exception):
+    pass
+
+
+class FakeDB:
+    """Rows and savepoints. A 1213/1020 (`undo_all`) drops both, as InnoDB does."""
+
+    def __init__(self, rollback_fails=False):
+        self.savepoints, self.sent, self.rows, self.since_savepoint = (
+            set(),
+            [],
+            set(),
+            set(),
+        )
+        self.rollback_fails = rollback_fails
+
+    def savepoint(self, name):
+        self.savepoints.add(name)
+        self.sent.append(("savepoint", name))
+
+    def release_savepoint(self, name):
+        self.sent.append(("release", name))
+        if name not in self.savepoints:
+            raise OperationalError(1305, f"SAVEPOINT {name} does not exist")
+
+    def rollback(self, save_point=None):
+        self.sent.append(("rollback", save_point))
+        if self.rollback_fails:
+            raise OperationalError(2013, "Lost connection")
+        if save_point not in self.savepoints:
+            raise OperationalError(1305, f"SAVEPOINT {save_point} does not exist")
+        self.rows -= self.since_savepoint
+        self.since_savepoint = set()
+
+    def undo_all(self):
+        self.savepoints.clear()
+        self.rows -= self.since_savepoint
+        self.since_savepoint = set()
+
+    def exists(self, doctype, name=None):
+        return doctype == "Item" or name in self.rows
+
+    def get_value(self, *args, **kwargs):
+        return None
+
+
+class World:
+    """One command: `script` says how the n-th insert ends, `prov` how a Lot's provenance save ends."""
+
+    def __init__(self, script=None, prov=None, rollback_fails=False):
+        self.db = FakeDB(rollback_fails)
+        self.script, self.prov = script or {}, prov or {}
+        self.inserts, self.flags_seen = 0, []
+        self.frappe = self._frappe()
+
+    def _frappe(self):
+        fr = types.ModuleType("frappe")
+        fr.ValidationError, fr.QueryDeadlockError = ValidationError, QueryDeadlockError
+        fr.db = self.db
+        fr.local = types.SimpleNamespace(message_log=["said before the command"])
+        fr.session = types.SimpleNamespace(user="tester")
+        fr.new_doc = lambda doctype: FakeLot(self)
+        fr.get_doc = lambda doctype, name: types.SimpleNamespace(
+            name=name, save=lambda: self._prov_save(name)
+        )
+        return fr
+
+    def _prov_save(self, name):
+        if self.prov.get(name) == "deadlock-converted":
+            self.db.undo_all()
+            raise ValidationError("converted by the lot app")
+
+    def lot_app(self):
+        mod = types.ModuleType(LOT_MODULE)
+        mod.MIGRATED_LOT_FLAG = FLAG
+        mod.add_migration_provenance_row = MagicMock()
+        return mod
+
+
+class FakeLot:
+    def __init__(self, world):
+        self.world, self.flags, self.name = world, {}, None
+
+    def insert(self):
+        w = self.world
+        w.inserts += 1
+        how = w.script.get(w.inserts)
+        if how == "validation":
+            w.frappe.local.message_log.append("left by the refused insert")
+            raise ValidationError("refused by a rule")
+        if how == "deadlock-converted":  # the lot app's golden fence after a 1213
+            w.db.undo_all()
+            raise ValidationError(
+                "Lot number is taken, or a lot record with it is being saved, at this moment."
+            )
+        if how == "deadlock":
+            w.db.undo_all()
+            raise QueryDeadlockError(1213, "Deadlock found when trying to get lock")
+        self.name = f"LOT-TEST-{w.inserts}"
+        w.db.rows.add(self.name)
+        w.db.since_savepoint.add(self.name)
+        w.flags_seen.append(dict(self.flags))
+
+
+def _lot(status="MISSING", refs=()):
+    return {
+        "variants": [],
+        "batch_amb": {"status": status, "note": "", "refs": list(refs)},
+        "native_batch": {"status": "MISSING", "refs": [], "note": ""},
+        "c_source": {"source": "regenerated", "count": 1},
+    }
+
+
+TWO = [("TEST-LOT-A", _lot()), ("TEST-LOT-B", _lot())]
+
+
+@pytest.fixture()
+def run():
+    """Runs `execute_stage(101, "batch")` against a fresh World; returns (reply, world)."""
+    from raven_ai_agent.skills.migration_fixer import executor
+
+    def _run(lots, execute=True, **world_kwargs):
+        world = World(**world_kwargs)
+        census = {
+            "lots": dict(lots),
+            "stages": {
+                "work_order": {"refs": ["WO-TEST-1"]},
+                "sales_order": {"refs": []},
+            },
+        }
+        src = MagicMock()
+        src.load_folio_json = MagicMock(
+            return_value={
+                "invoice_header": {},
+                "invoice_lines": [{"lote_real": "TEST-LOT-A", "cantidad": 1}],
+            }
+        )
+        modules = {"frappe": world.frappe, LOT_MODULE: world.lot_app()}
+        for parent in (
+            "amb_w_spc",
+            "amb_w_spc.sfc_manufacturing",
+            "amb_w_spc.sfc_manufacturing.doctype",
+        ):
+            modules[parent] = types.ModuleType(parent)
+            modules[parent].__path__ = []
+        modules["amb_w_spc.sfc_manufacturing.doctype.batch_amb"] = pkg = (
+            types.ModuleType("batch_amb_pkg")
+        )
+        pkg.__path__, pkg.batch_amb = [], modules[LOT_MODULE]
+        with (
+            patch.dict(sys.modules, modules),
+            patch.object(executor, "get_sources", return_value=src),
+            patch.object(executor, "census_folio", return_value=census),
+        ):
+            reply = executor.execute_stage(101, "batch", execute=execute)
+        return reply, world
+
+    return _run
+
+
+def _sent(world):
+    return [what for what, _name in world.db.sent]
+
+
+class TestFolioWholeOrNotAtAll:
+    def test_converted_deadlock_answers_without_a_raw_1305(self, run):
+        # second read of TASKS-446, finding 2: the lot app turned a 1213 into a ValidationError; the
+        # savepoint is gone with the transaction, so the rollback to it meets 1305
+        reply, world = run(TWO, script={2: "deadlock-converted"})
+        assert "NOT MIGRATED" in reply
+        assert "nothing of the folio was kept" in reply
+        assert "that message was undone too" in reply  # finding 3
+        assert "`TEST-LOT-A`, `TEST-LOT-B`" in reply
+        assert '"op": "database_refused_folio_batch_amb"' in reply
+        assert world.db.rows == set()
+        assert world.frappe.local.message_log == ["said before the command"]
+
+    def test_happy_path_every_lot_flagged_and_savepoint_released(self, run):
+        reply, world = run(TWO)
+        assert reply.count("VERIFIED") == 2
+        assert world.flags_seen == [{FLAG: True}, {FLAG: True}]
+        assert world.db.sent == [("savepoint", SAVEPOINT), ("release", SAVEPOINT)]
+        assert world.db.rows == {"LOT-TEST-1", "LOT-TEST-2"}
+
+    def test_refusal_at_lot_2_rolls_back_lot_1(self, run):
+        reply, world = run(TWO, script={2: "validation"})
+        assert ("rollback", SAVEPOINT) in world.db.sent
+        assert "release" not in _sent(world)
+        assert world.db.rows == set()
+        assert "refused by a rule" in reply
+        assert "`TEST-LOT-A`, `TEST-LOT-B`" in reply
+        assert '"rolled_back": [\n  "LOT-TEST-1"\n ]' in reply
+        assert "that message was undone too" not in reply
+        assert "VERIFIED" not in reply
+        assert world.frappe.local.message_log == [
+            "said before the command"
+        ]  # the refusal's messages taken out
+
+    def test_raw_deadlock_sends_no_rollback(self, run):
+        reply, world = run(TWO, script={2: "deadlock"})
+        assert "rollback" not in _sent(world)
+        assert "release" not in _sent(world)
+        assert "nothing of the folio was kept" in reply
+        assert "that message was undone too" in reply
+        assert world.db.rows == set()
+
+    def test_not_migrated_leaves_out_lots_already_there(self, run):
+        # finding 4: a later Lot whose hierarchy is complete (OK) or whose L1 exists (refs) is not listed
+        lots = [
+            ("TEST-LOT-A", _lot()),
+            ("TEST-LOT-B", _lot()),
+            ("TEST-LOT-C", _lot("OK", ["LOT-TEST-X"])),
+            ("TEST-LOT-D", _lot("PARTIAL", ["LOT-TEST-Y"])),
+            ("TEST-LOT-E", _lot()),
+        ]
+        reply, _world = run(lots, script={2: "validation"})
+        assert "no migrados: `TEST-LOT-A`, `TEST-LOT-B`, `TEST-LOT-E`." in reply
+
+    def test_any_other_rollback_failure_is_raised(self, run):
+        with pytest.raises(OperationalError) as raised:
+            run(TWO, script={2: "validation"}, rollback_fails=True)
+        assert raised.value.args[0] == 2013
+
+    def test_provenance_save_refused_after_the_undo_is_not_swallowed(self, run):
+        reply, world = run(TWO, prov={"LOT-TEST-1": "deadlock-converted"})
+        assert "nothing of the folio was kept" in reply
+        assert "provenance row skipped" not in reply
+        assert "release" not in _sent(world)
+        assert world.inserts == 1  # the folio stops at the first Lot
+        assert "`TEST-LOT-A`, `TEST-LOT-B`" in reply
+
+    def test_plan_only_sends_nothing_to_the_database(self, run):
+        reply, world = run(TWO, execute=False)
+        assert world.db.sent == []
+        assert world.inserts == 0
+        assert "Plan only" in reply
