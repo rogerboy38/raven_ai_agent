@@ -67,6 +67,10 @@ class LinkExistsError(ValidationError):
     pass
 
 
+class QueryDeadlockError(Exception):  # frappe/exceptions.py: a 1213/1020 (TASKS-448 item C.6)
+    pass
+
+
 # Store in dict for easy re-application
 FRAPPE_EXCEPTIONS = {
     'ValidationError': ValidationError,
@@ -81,6 +85,7 @@ FRAPPE_EXCEPTIONS = {
     'DocumentLockedError': DocumentLockedError,
     'TimestampMismatchError': TimestampMismatchError,
     'LinkExistsError': LinkExistsError,
+    'QueryDeadlockError': QueryDeadlockError,
 }
 
 

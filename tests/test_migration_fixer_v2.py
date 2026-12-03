@@ -253,7 +253,9 @@ class TestBatchStage:
         frappe_mock.new_doc = MagicMock()
         body = execute_stage(752, "batch", execute=True)
         frappe_mock.new_doc.assert_not_called()
-        assert "REFUSED" in body and "refuse_no_anchor" in body
+        # TASKS-448 item C.6: a refusal ends the folio as one unit, rolled back to its savepoint
+        assert "NOT MIGRATED" in body and "business anchor" in body
+        assert "rollback_folio_batch_amb" in body
 
 
 class TestCoaStage:
@@ -435,4 +437,5 @@ class TestBatchOriginW1:
     def test_refuses_when_no_business_anchor(self, frappe_mock, executor_env):
         body, doc = self._run_batch_create(frappe_mock, executor_env)  # no WO, no SO
         doc.insert.assert_not_called()
-        assert "REFUSED" in body and "anchor" in body.lower()
+        # TASKS-448 item C.6: the folio's refusal reply ("NOT MIGRATED"), no longer a per-Lot "REFUSED"
+        assert "NOT MIGRATED" in body and "anchor" in body.lower()
