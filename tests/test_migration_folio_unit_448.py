@@ -96,6 +96,8 @@ class World:
     def _prov_save(self, name):
         if self.prov.get(name) == "deadlock-converted":
             self.db.undo_all()
+            # as frappe.throw does: the message goes to the log, then the refusal is raised
+            self.frappe.local.message_log.append("left by the converted refusal")
             raise ValidationError("converted by the lot app")
 
     def lot_app(self):
@@ -118,9 +120,11 @@ class FakeLot:
             raise ValidationError("refused by a rule")
         if how == "deadlock-converted":  # the lot app's golden fence after a 1213
             w.db.undo_all()
-            raise ValidationError(
-                "Lot number is taken, or a lot record with it is being saved, at this moment."
+            sentence = (
+                "Another lot record was being created at the same moment; press again."
             )
+            w.frappe.local.message_log.append(sentence)  # as frappe.throw does
+            raise ValidationError(sentence)
         if how == "deadlock":
             w.db.undo_all()
             raise QueryDeadlockError(1213, "Deadlock found when trying to get lock")
@@ -256,6 +260,24 @@ class TestFolioWholeOrNotAtAll:
         assert "release" not in _sent(world)
         assert world.inserts == 1  # the folio stops at the first Lot
         assert "`TEST-LOT-A`, `TEST-LOT-B`" in reply
+
+    @pytest.mark.parametrize(
+        "where",
+        [
+            {"script": {2: "deadlock-converted"}},
+            {"prov": {"LOT-TEST-1": "deadlock-converted"}},
+        ],
+        ids=["at an insert", "at the provenance save"],
+    )
+    def test_a_refusal_the_database_undid_leaves_no_message_of_its_own(
+        self, run, where
+    ):
+        # second read of TASKS-448, finding 6: `_folio_refused_by_the_database` puts
+        # the message log back as it was before the command; the refusal's own message
+        # (frappe.throw's) would otherwise go out beside the reply
+        reply, world = run(TWO, **where)
+        assert '"op": "database_refused_folio_batch_amb"' in reply
+        assert world.frappe.local.message_log == ["said before the command"]
 
     def test_plan_only_sends_nothing_to_the_database(self, run):
         reply, world = run(TWO, execute=False)
