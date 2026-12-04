@@ -70,6 +70,10 @@ def execute_stage(folio, stage, execute=False, date_policy=None):
     if data is None:
         return (f"🚫 **REFUSED / RECHAZADO** — no COMPLETE JSON for folio {folio}; "
                 "cannot plan or execute without the FoxPro source of truth.")
+    # TASKS-453, second read, finding 7 (decision 601): EVERY stage that writes executes only for a holder of
+    # the role, asked before the census and before any write; a plan (no `!`) stays open
+    if execute and stage in EXECUTING_STAGES and not _holds_lot_migrator_role(frappe):
+        return _lot_migrator_refusal(folio, stage)
     c = census_folio(folio, src)
 
     if stage == "sales_order":
@@ -284,14 +288,35 @@ def _log_folio_failure(frappe, folio, error):
         pass
 
 
-#: TASKS-453 item F.3 (decision 601, A3): only a holder of this role may EXECUTE the batch stage (insert Lots);
-#: the plan (no `!`) stays open as before. The role is a site step: this app creates it nowhere (no code, no
-#: fixture). Where the site has no such role, nobody holds it (Frappe gives Administrator every role that
+#: TASKS-453 item F.3 (decision 601, A3): only a holder of this role may EXECUTE the batch stage (insert Lots),
+#: and (second read, finding 7) every other stage that writes (`EXECUTING_STAGES`); the plan (no `!`) stays
+#: open. The role is a site step: this app creates it nowhere (no code, no fixture). Where the site has no such role, nobody holds it (Frappe gives Administrator every role that
 #: EXISTS, `frappe.permissions.get_roles`), so every execute is refused.
 LOT_MIGRATOR_ROLE = "AMB Lot Migrator"
-LOT_MIGRATOR_REFUSAL = (
-    f'only a user who holds the role "{LOT_MIGRATOR_ROLE}" may execute the batch stage, so nothing was created'
-)
+#: TASKS-453, second read, finding 7 (decision 601: "the agent refuses execute without it"): the stages whose
+#: execute writes (the Sales Order and COA drafts, the Lots) or has another agent write (the BOM stage routes to
+#: bom-agent), each with the word the refusal names it by. `execute_stage` asks the role for all of them; the
+#: batch stage asks it again itself, right before its savepoint.
+EXECUTING_STAGES = {"sales_order": "sales order", "bom": "BOM", "batch_amb": "batch", "coa": "COA"}
+
+
+def _lot_migrator_refusal_text(stage):
+    return (
+        f'only a user who holds the role "{LOT_MIGRATOR_ROLE}" may execute the {EXECUTING_STAGES[stage]} stage, '
+        "so nothing was created"
+    )
+
+
+LOT_MIGRATOR_REFUSAL = _lot_migrator_refusal_text("batch_amb")
+
+
+def _lot_migrator_refusal(folio, stage):
+    """The reply to an execute of `stage` by a user without `LOT_MIGRATOR_ROLE`: one fixed sentence and the DoD
+    block; nothing was read beyond the folio's JSON, nothing written."""
+    return (
+        f"🚫 **FOLIO {folio} NOT MIGRATED / FOLIO NO MIGRADO** — {_lot_migrator_refusal_text(stage)}."
+        + _dod("refuse_no_lot_migrator_role", f"folio-{folio}:{stage}", verified=True)
+    )
 
 
 def _holds_lot_migrator_role(frappe):
@@ -393,10 +418,7 @@ def _stage_batch_amb(frappe, folio, data, c, execute):
         return _batch_amb_lots(frappe, folio, data, c, lots, out, execute, None, None)
     if not _holds_lot_migrator_role(frappe):
         # TASKS-453 item F.3 (decision 601, A3): before the savepoint, nothing sent to the database
-        return (
-            f"🚫 **FOLIO {folio} NOT MIGRATED / FOLIO NO MIGRADO** — {LOT_MIGRATOR_REFUSAL}."
-            + _dod("refuse_no_lot_migrator_role", f"folio-{folio}:batch_amb", verified=True)
-        )
+        return _lot_migrator_refusal(folio, "batch_amb")
     frappe.db.savepoint(savepoint)
     # TASKS-453 item F.2 (decision 600, A2): from the savepoint on, ANY exception rolls the folio back to it
     # and is answered with a fixed sentence; the stage never returns with Lots inserted and the savepoint

@@ -21,7 +21,8 @@ def frappe_mock():
 
 @pytest.fixture()
 def lot_migrator(frappe_mock, monkeypatch):
-    """TASKS-453 item F.3: executing the batch stage needs the role "AMB Lot Migrator"."""
+    """TASKS-453 item F.3: executing the batch stage needs the role "AMB Lot Migrator" (second read, finding 7:
+    every stage that writes: SO, BOM, batch, COA)."""
     monkeypatch.setattr(frappe_mock, "get_roles", MagicMock(return_value=["AMB Lot Migrator"]),
                         raising=False)
     return frappe_mock
@@ -177,7 +178,7 @@ class TestDryRunGating:
 
 
 class TestDM1Gate:
-    def test_execute_without_date_policy_refuses(self, frappe_mock, executor_env):
+    def test_execute_without_date_policy_refuses(self, frappe_mock, executor_env, lot_migrator):
         from raven_ai_agent.skills.migration_fixer.executor import execute_stage
         executor_env.return_value = _census()
         frappe_mock.new_doc = MagicMock()
@@ -199,20 +200,20 @@ class TestHonestyLayer:
         frappe_mock.new_doc = MagicMock(return_value=doc)
         return execute_stage(752, "so", execute=True, date_policy="historical"), doc
 
-    def test_phantom_create_reported_not_created(self, frappe_mock, executor_env):
+    def test_phantom_create_reported_not_created(self, frappe_mock, executor_env, lot_migrator):
         body, doc = self._run_create(frappe_mock, executor_env, row_exists_after=False)
         doc.insert.assert_called_once()
         assert "NOT CREATED" in body and "NO SE CREÓ" in body
         assert '"verified": false' in body
 
-    def test_real_create_verified_with_dod(self, frappe_mock, executor_env):
+    def test_real_create_verified_with_dod(self, frappe_mock, executor_env, lot_migrator):
         body, doc = self._run_create(frappe_mock, executor_env, row_exists_after=True)
         doc.insert.assert_called_once()
         doc.submit.assert_not_called()  # draft-only, always
         assert "VERIFIED" in body and "SO-TEST-DRAFT" in body
         assert '"verified": true' in body and '"date_policy": "historical"' in body
 
-    def test_existing_so_is_noop_not_duplicate(self, frappe_mock, executor_env):
+    def test_existing_so_is_noop_not_duplicate(self, frappe_mock, executor_env, lot_migrator):
         from raven_ai_agent.skills.migration_fixer.executor import execute_stage
         executor_env.return_value = _census(so_refs=["SO-00752-LEGOSAN AB"])
         frappe_mock.new_doc = MagicMock()
@@ -304,7 +305,7 @@ class TestCoaStage:
                                      "LOTE-26-28-0003"], "note": ""}
         return cen
 
-    def test_coa_create_maps_product_item_from_extract(self, frappe_mock):
+    def test_coa_create_maps_product_item_from_extract(self, frappe_mock, lot_migrator):
         from raven_ai_agent.skills.migration_fixer.executor import execute_stage
         with self._env(frappe_mock, self._pilot_with_coa()), \
              patch("raven_ai_agent.skills.migration_fixer.executor.census_folio",
@@ -322,7 +323,7 @@ class TestCoaStage:
         assert doc.batch_reference == "LOTE-26-28-0001"  # L1, never L3
         assert "VERIFIED" in body and '"verified": true' in body
 
-    def test_coa_refuses_without_resolvable_product(self, frappe_mock):
+    def test_coa_refuses_without_resolvable_product(self, frappe_mock, lot_migrator):
         from raven_ai_agent.skills.migration_fixer.executor import execute_stage
         with self._env(frappe_mock, self._pilot_with_coa()), \
              patch("raven_ai_agent.skills.migration_fixer.executor.census_folio",
@@ -333,6 +334,75 @@ class TestCoaStage:
             body = execute_stage(752, "coa", execute=True)
         frappe_mock.new_doc.assert_not_called()
         assert "REFUSED" in body and "refuse_no_coa_product_item" in body
+
+
+class TestEveryStageThatWritesNeedsTheRole:
+    """TASKS-453, second read, finding 7 (decision 601: the agent refuses execute without "AMB Lot Migrator"):
+    the SO, BOM, batch and COA stages each refuse an execute by a user without the role, before the census and
+    before any write (no new document, no savepoint, no call to bom-agent); a plan stays open to everyone."""
+
+    STAGES = {"so": ("sales_order", "sales order"), "bom": ("bom", "BOM"), "batch": ("batch_amb", "batch"),
+              "coa": ("coa", "COA")}
+
+    def _writers(self, frappe_mock, monkeypatch):
+        router = MagicMock()
+        monkeypatch.setattr("raven_ai_agent.skills.get_router", MagicMock(return_value=router))
+        monkeypatch.setattr(frappe_mock, "new_doc", MagicMock())
+        monkeypatch.setattr(frappe_mock.db, "savepoint", MagicMock())
+        return router
+
+    @pytest.mark.parametrize("roles", [["System Manager"], [], ["AMB Lot Migrator Assistant"]])
+    @pytest.mark.parametrize("stage", ["so", "bom", "batch", "coa"])
+    def test_execute_without_the_role_is_refused(self, frappe_mock, executor_env, monkeypatch, stage, roles):
+        from raven_ai_agent.skills.migration_fixer.executor import execute_stage
+        monkeypatch.setattr(frappe_mock, "get_roles", MagicMock(return_value=roles), raising=False)
+        router = self._writers(frappe_mock, monkeypatch)
+        executor_env.return_value = _census(wo_refs=["WO-TEST-1"])
+        body = execute_stage(752, stage, execute=True, date_policy="historical")
+        key, word = self.STAGES[stage]
+        assert body.startswith("🚫 **FOLIO 752 NOT MIGRATED / FOLIO NO MIGRADO** — ")
+        assert f'only a user who holds the role "AMB Lot Migrator" may execute the {word} stage' in body
+        assert '"op": "refuse_no_lot_migrator_role"' in body and f'"target": "folio-752:{key}"' in body
+        executor_env.assert_not_called()  # before the census
+        frappe_mock.new_doc.assert_not_called()
+        frappe_mock.db.savepoint.assert_not_called()
+        router.route.assert_not_called()
+
+    @pytest.mark.parametrize("stage", ["so", "bom", "batch", "coa"])
+    def test_roles_that_cannot_be_read_refuse(self, frappe_mock, executor_env, monkeypatch, stage):
+        from raven_ai_agent.skills.migration_fixer.executor import execute_stage
+        monkeypatch.setattr(frappe_mock, "get_roles", MagicMock(side_effect=RuntimeError("no site")),
+                            raising=False)
+        router = self._writers(frappe_mock, monkeypatch)
+        executor_env.return_value = _census(wo_refs=["WO-TEST-1"])
+        body = execute_stage(752, stage, execute=True, date_policy="historical")
+        assert '"op": "refuse_no_lot_migrator_role"' in body
+        frappe_mock.new_doc.assert_not_called()
+        router.route.assert_not_called()
+
+    @pytest.mark.parametrize("stage", ["so", "bom", "batch", "coa"])
+    def test_a_plan_is_open_without_the_role(self, frappe_mock, executor_env, monkeypatch, stage):
+        from raven_ai_agent.skills.migration_fixer.executor import execute_stage
+        monkeypatch.setattr(frappe_mock, "get_roles", MagicMock(return_value=["System Manager"]), raising=False)
+        router = self._writers(frappe_mock, monkeypatch)
+        monkeypatch.setattr(frappe_mock.db, "exists", MagicMock(return_value=False))
+        monkeypatch.setattr(frappe_mock.db, "get_value", MagicMock(return_value=None))
+        executor_env.return_value = _census(wo_refs=["WO-TEST-1"])
+        body = execute_stage(752, stage, execute=False)
+        assert "refuse_no_lot_migrator_role" not in body and "AMB Lot Migrator" not in body
+        executor_env.assert_called_once()
+        frappe_mock.new_doc.assert_not_called()
+        router.route.assert_not_called()
+
+    def test_the_bom_stage_routes_to_bom_agent_only_for_the_role(self, frappe_mock, executor_env, monkeypatch,
+                                                                lot_migrator):
+        from raven_ai_agent.skills.migration_fixer.executor import execute_stage
+        router = self._writers(frappe_mock, monkeypatch)
+        router.route.return_value = {"response": "bom-agent answer"}
+        executor_env.return_value = _census()
+        body = execute_stage(752, "bom", execute=True)
+        router.route.assert_called_once()
+        assert "bom-agent answer" in body and "refuse_no_lot_migrator_role" not in body
 
 
 class TestUnautomatedStagesRefuse:
