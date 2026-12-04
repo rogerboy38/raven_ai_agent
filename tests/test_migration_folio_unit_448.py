@@ -95,7 +95,8 @@ class World:
         return fr
 
     def _prov_save(self, name):
-        if self.prov.get(name) == "1020":  # snapshot isolation: the database undid it, raw
+        if self.prov.get(name) == "1020":
+            # snapshot isolation: the database undid it, raw
             self.db.undo_all()
             raise OperationalError(1020, "Record has changed since last read")
         if self.prov.get(name) == "deadlock-converted":
