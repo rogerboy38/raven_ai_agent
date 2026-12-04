@@ -7,6 +7,7 @@ lot app into a refusal of its own), answers without a rollback. DB-free: a fake 
 database keeps savepoints and rows, and a fake lot app module; no site, no database.
 """
 
+import hashlib
 import re
 import sys
 import types
@@ -16,7 +17,10 @@ import pytest
 
 LOT_MODULE = "amb_w_spc.sfc_manufacturing.doctype.batch_amb.batch_amb"
 FLAG = "test_migrated_lot_mark"  # the fake lot app's MIGRATED_LOT_FLAG: read from it, never spelled here
-SAVEPOINT = "migrate_folio_101"
+# TASKS-450 item D.4: derived from the folio's text, never the folio pasted in
+SAVEPOINT = "migrate_folio_" + hashlib.sha256(b"101").hexdigest()[:16]
+#: an unquoted MariaDB identifier, as Frappe sends a savepoint name (`savepoint {name}`)
+IDENTIFIER = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,63}")
 
 
 class ValidationError(Exception):
@@ -156,10 +160,11 @@ TWO = [("TEST-LOT-A", _lot()), ("TEST-LOT-B", _lot())]
 
 @pytest.fixture()
 def run():
-    """Runs `execute_stage(101, "batch")` against a fresh World; returns (reply, world)."""
+    """Runs `execute_stage(101, "batch")` against a fresh World; returns (reply, world). A `folio`
+    that is not an int goes straight to `_stage_batch_amb` (`execute_stage` takes `int(folio)`)."""
     from raven_ai_agent.skills.migration_fixer import executor
 
-    def _run(lots, execute=True, **world_kwargs):
+    def _run(lots, execute=True, folio=101, **world_kwargs):
         world = World(**world_kwargs)
         census = {
             "lots": dict(lots),
@@ -168,13 +173,12 @@ def run():
                 "sales_order": {"refs": []},
             },
         }
+        data = {
+            "invoice_header": {},
+            "invoice_lines": [{"lote_real": "TEST-LOT-A", "cantidad": 1}],
+        }
         src = MagicMock()
-        src.load_folio_json = MagicMock(
-            return_value={
-                "invoice_header": {},
-                "invoice_lines": [{"lote_real": "TEST-LOT-A", "cantidad": 1}],
-            }
-        )
+        src.load_folio_json = MagicMock(return_value=data)
         modules = {"frappe": world.frappe, LOT_MODULE: world.lot_app()}
         for parent in (
             "amb_w_spc",
@@ -192,7 +196,12 @@ def run():
             patch.object(executor, "get_sources", return_value=src),
             patch.object(executor, "census_folio", return_value=census),
         ):
-            reply = executor.execute_stage(101, "batch", execute=execute)
+            if isinstance(folio, int):
+                reply = executor.execute_stage(folio, "batch", execute=execute)
+            else:
+                reply = executor._stage_batch_amb(
+                    world.frappe, folio, data, census, execute
+                )
         return reply, world
 
     return _run
@@ -324,3 +333,50 @@ class TestFolioWholeOrNotAtAll:
         assert world.db.sent == []
         assert world.inserts == 0
         assert "Plan only" in reply
+
+
+ODD_FOLIOS = [
+    "101",
+    "TEST 12",
+    "TEST-12-A",
+    'it\'s "quoted"; savepoint x',
+    "`back`ticks",
+    "9999" * 40,
+    "fólio ñ",
+    "",
+]
+
+
+class TestSavepointNameForAnyFolioText:
+    """TASKS-450 item D.4: the savepoint name is derived from the folio's text, so any folio works."""
+
+    @pytest.mark.parametrize("folio", ODD_FOLIOS)
+    def test_the_whole_folio_goes_in_under_a_safe_savepoint(self, run, folio):
+        reply, world = run(TWO, folio=folio)
+        assert reply.count("VERIFIED") == 2
+        (what, name), release = world.db.sent
+        assert what == "savepoint" and release == ("release", name)
+        assert IDENTIFIER.fullmatch(name), name
+        assert (
+            name
+            == "migrate_folio_"
+            + (hashlib.sha256(folio.encode("utf-8")).hexdigest()[:16])
+        )
+
+    @pytest.mark.parametrize("folio", ODD_FOLIOS)
+    def test_a_refusal_rolls_back_to_the_derived_savepoint(self, run, folio):
+        reply, world = run(TWO, folio=folio, script={2: "validation"})
+        (what, name) = world.db.sent[0]
+        assert what == "savepoint" and IDENTIFIER.fullmatch(name)
+        assert ("rollback", name) in world.db.sent
+        assert world.db.rows == set()
+        assert "NOT MIGRATED" in reply
+
+    def test_different_folios_get_different_names_and_101_its_own(self, run):
+        names = set()
+        for folio in ODD_FOLIOS:
+            _reply, world = run(TWO, folio=folio)
+            names.add(world.db.sent[0][1])
+        assert len(names) == len(ODD_FOLIOS)
+        _reply, world = run(TWO)  # an int folio, through execute_stage
+        assert world.db.sent[0] == ("savepoint", SAVEPOINT)

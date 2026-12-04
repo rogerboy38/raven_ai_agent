@@ -16,6 +16,7 @@ Discipline (v2):
     dated document refuses until policy is passed explicitly.
 """
 
+import hashlib
 import json
 import re
 from datetime import datetime, timezone
@@ -255,6 +256,14 @@ def _migrated_lot_flag():
     return getattr(batch_amb, "MIGRATED_LOT_FLAG", None)
 
 
+def _folio_savepoint(folio):
+    """The savepoint name of the batch stage of `folio` (TASKS-450 item D.4). Frappe sends it unquoted
+    (`savepoint {name}`), so it is derived, never pasted: a fixed prefix and the first 16 hex digits of the
+    SHA-256 of the folio's text. Only letters, digits and `_`, starts with a letter, 30 characters (a MariaDB
+    identifier has at most 64), whatever the folio holds (letters, spaces, dashes, quotes, any length)."""
+    return "migrate_folio_" + hashlib.sha256(str(folio).encode("utf-8")).hexdigest()[:16]
+
+
 def _savepoint_gone(error):
     """True when `error` is the database's "SAVEPOINT ... does not exist" (`SAVEPOINT_GONE`)."""
     args = getattr(error, "args", None) or ()
@@ -332,7 +341,7 @@ def _stage_batch_amb(frappe, folio, data, c, execute):
     out = []
     lots = list(c["lots"].items())
     # TASKS-446 item B.1: one folio, one unit: every Lot of it goes in, or none
-    savepoint = f"migrate_folio_{int(folio)}"
+    savepoint = _folio_savepoint(folio)
     said_before = list(getattr(frappe.local, "message_log", None) or [])
     made = []  # (lote, Batch AMB name) inserted by this command, in order
     if execute:
