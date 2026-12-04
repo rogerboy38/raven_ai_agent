@@ -38,7 +38,7 @@ class OperationalError(Exception):
 class FakeDB:
     """Rows and savepoints. A 1213/1020 (`undo_all`) drops both, as InnoDB does."""
 
-    def __init__(self, rollback_fails=False):
+    def __init__(self, rollback_fails=False, lookup_fails=None, release_fails=None):
         self.savepoints, self.sent, self.rows, self.since_savepoint = (
             set(),
             [],
@@ -46,6 +46,9 @@ class FakeDB:
             set(),
         )
         self.rollback_fails = rollback_fails
+        # TASKS-453 item F.2: {n: how} — the n-th Item lookup (one per Lot inserted) raises
+        self.lookup_fails, self.lookups = lookup_fails or {}, 0
+        self.release_fails = release_fails
 
     def savepoint(self, name):
         self.savepoints.add(name)
@@ -53,6 +56,8 @@ class FakeDB:
 
     def release_savepoint(self, name):
         self.sent.append(("release", name))
+        if self.release_fails:
+            raise RuntimeError("the release went wrong")
         if name not in self.savepoints:
             raise OperationalError(1305, f"SAVEPOINT {name} does not exist")
 
@@ -71,7 +76,16 @@ class FakeDB:
         self.since_savepoint = set()
 
     def exists(self, doctype, name=None):
-        return doctype == "Item" or name in self.rows
+        if doctype == "Item":
+            self.lookups += 1
+            how = self.lookup_fails.get(self.lookups)
+            if how == "deadlock":
+                self.undo_all()
+                raise QueryDeadlockError(1213, "Deadlock found when trying to get lock")
+            if how:
+                raise RuntimeError("the lookup went wrong")
+            return True
+        return name in self.rows
 
     def get_value(self, *args, **kwargs):
         return None
@@ -80,8 +94,8 @@ class FakeDB:
 class World:
     """One command: `script` says how the n-th insert ends, `prov` how a Lot's provenance save ends."""
 
-    def __init__(self, script=None, prov=None, rollback_fails=False):
-        self.db = FakeDB(rollback_fails)
+    def __init__(self, script=None, prov=None, rollback_fails=False, **db_kwargs):
+        self.db = FakeDB(rollback_fails, **db_kwargs)
         self.script, self.prov = script or {}, prov or {}
         self.inserts, self.flags_seen = 0, []
         self.frappe = self._frappe()
@@ -103,6 +117,10 @@ class World:
             # snapshot isolation: the database undid it, raw
             self.db.undo_all()
             raise OperationalError(1020, "Record has changed since last read")
+        if self.prov.get(name) == "swallowed-undo":
+            # TASKS-453 item F.2: the database undid it and someone swallowed the error; the stage goes on
+            self.db.undo_all()
+            return
         if self.prov.get(name) == "deadlock-converted":
             self.db.undo_all()
             # as frappe.throw does: the message goes to the log, then the refusal is raised
@@ -245,10 +263,12 @@ class TestFolioWholeOrNotAtAll:
             "said before the command"
         ]  # the refusal's messages taken out
 
-    def test_raw_deadlock_sends_no_rollback(self, run):
+    def test_raw_deadlock_goes_through_the_rollback_and_meets_the_1305(self, run):
+        # TASKS-453 item F.2 (decision 602, A6): a 1213/1020 takes the one path of every refusal; the
+        # database has undone the savepoint, so the rollback to it meets the 1305
         reply, world = run(TWO, script={2: "deadlock"})
-        assert "rollback" not in _sent(world)
-        assert "release" not in _sent(world)
+        assert _sent(world) == ["savepoint", "rollback"]
+        assert '"op": "database_refused_folio_batch_amb"' in reply
         assert "nothing was kept" in reply
         assert "that message was undone too" in reply
         assert world.db.rows == set()
@@ -333,6 +353,83 @@ class TestFolioWholeOrNotAtAll:
         assert world.db.sent == []
         assert world.inserts == 0
         assert "Plan only" in reply
+
+
+#: TASKS-453 item F.2: the fixed reason when an exception nobody foresaw stopped the folio
+FOLIO_STOPPED = "the command stopped on an unexpected failure, so it was undone"
+THREE = [("TEST-LOT-A", _lot()), ("TEST-LOT-B", _lot()), ("TEST-LOT-C", _lot())]
+
+
+def _kept_nothing(reply, world):
+    """No Lot kept, the savepoint not left open, and the folio's three Lots listed as not migrated."""
+    assert world.db.rows == set()
+    assert "release" not in _sent(world) or ("rollback", SAVEPOINT) in world.db.sent
+    assert "NOT MIGRATED" in reply
+    assert "VERIFIED" not in reply
+    assert "no migrados: `TEST-LOT-A`, `TEST-LOT-B`, `TEST-LOT-C`." in reply
+    assert world.frappe.local.message_log == ["said before the command"]
+
+
+class TestFolioRollsBackOnAnyException:
+    """TASKS-453 item F.2 (decision 600, A2): from the savepoint on, ANY exception rolls the folio back
+    to it (a 1305 there: the database undid it already) and is answered with a fixed sentence; the stage
+    never returns, nor raises, with Lots inserted and the savepoint left open."""
+
+    def test_the_lookup_for_lot_3_raises_and_no_lot_is_kept(self, run):
+        # VM3's case: Lots 1 and 2 are in, the Item lookup for Lot 3 raises
+        reply, world = run(THREE, lookup_fails={3: "raise"})
+        assert world.inserts == 2
+        assert ("rollback", SAVEPOINT) in world.db.sent
+        assert "release" not in _sent(world)
+        _kept_nothing(reply, world)
+        assert "Lot `TEST-LOT-C` was refused: " + FOLIO_STOPPED + "." in reply
+        assert '"op": "rollback_folio_batch_amb"' in reply
+
+    def test_an_exception_at_verify_row_keeps_no_lot(self, run):
+        from raven_ai_agent.skills.migration_fixer import executor
+
+        calls = {"n": 0}
+
+        def verify_row(doctype, name):
+            calls["n"] += 1
+            if calls["n"] == 2:  # the check of Lot 2's row
+                raise RuntimeError("the check went wrong")
+            return True
+
+        with patch.object(executor, "_verify_row", side_effect=verify_row):
+            reply, world = run(THREE)
+        assert world.inserts == 2
+        assert ("rollback", SAVEPOINT) in world.db.sent
+        _kept_nothing(reply, world)
+        assert "Lot `TEST-LOT-B` was refused: " + FOLIO_STOPPED + "." in reply
+
+    def test_an_exception_at_release_savepoint_keeps_no_lot(self, run):
+        reply, world = run(THREE, release_fails=True)
+        assert world.inserts == 3
+        assert world.db.sent == [
+            ("savepoint", SAVEPOINT),
+            ("release", SAVEPOINT),
+            ("rollback", SAVEPOINT),
+        ]
+        _kept_nothing(reply, world)
+        assert "the folio was refused: " + FOLIO_STOPPED + "." in reply
+
+    def test_a_deadlock_nobody_foresaw_keeps_no_lot(self, run):
+        # a 1213 at the lookup for Lot 3: the database undid the transaction, the savepoint with it
+        reply, world = run(THREE, lookup_fails={3: "deadlock"})
+        assert world.inserts == 2
+        assert _sent(world) == ["savepoint", "rollback"]  # the rollback met the 1305
+        _kept_nothing(reply, world)
+        assert '"op": "database_refused_folio_batch_amb"' in reply
+        assert "nothing was kept" in reply
+
+    def test_a_1305_at_release_savepoint_is_answered_not_raised(self, run):
+        # second read of TASKS-448, point 4: a deadlock swallowed somewhere left the savepoint gone; the
+        # release meets a 1305, the rollback too: the database's refusal, nothing kept
+        reply, world = run(THREE, prov={"LOT-TEST-3": "swallowed-undo"})
+        assert _sent(world) == ["savepoint", "release", "rollback"]
+        _kept_nothing(reply, world)
+        assert '"op": "database_refused_folio_batch_amb"' in reply
 
 
 ODD_FOLIOS = [
