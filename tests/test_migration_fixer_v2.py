@@ -19,6 +19,14 @@ def frappe_mock():
     return frappe
 
 
+@pytest.fixture()
+def lot_migrator(frappe_mock, monkeypatch):
+    """TASKS-453 item F.3: executing the batch stage needs the role "AMB Lot Migrator"."""
+    monkeypatch.setattr(frappe_mock, "get_roles", MagicMock(return_value=["AMB Lot Migrator"]),
+                        raising=False)
+    return frappe_mock
+
+
 def _skill():
     from raven_ai_agent.skills.migration_fixer.skill import MigrationFixerSkill
     return MigrationFixerSkill()
@@ -228,7 +236,7 @@ class TestBatchStage:
     work_order_ref — the L1 create must anchor it from the census, and refuse
     honestly when the folio has no Work Order yet."""
 
-    def test_l1_create_sets_work_order_ref_from_census(self, frappe_mock, executor_env):
+    def test_l1_create_sets_work_order_ref_from_census(self, frappe_mock, executor_env, lot_migrator):
         from raven_ai_agent.skills.migration_fixer.executor import execute_stage
         executor_env.return_value = _census(
             so_refs=["SO-00752-LEGOSAN AB"], wo_refs=["MFG-WO-03726"])
@@ -242,7 +250,21 @@ class TestBatchStage:
         assert doc.sales_order_related == "SO-00752-LEGOSAN AB"
         assert "VERIFIED" in body and '"verified": true' in body
 
-    def test_l1_refuses_without_any_business_anchor(self, frappe_mock, executor_env):
+    def test_execute_without_the_lot_migrator_role_is_refused(self, frappe_mock, executor_env,
+                                                               monkeypatch):
+        # TASKS-453 item F.3 (decision 601): no role, no savepoint, no insert; one plain sentence
+        from raven_ai_agent.skills.migration_fixer.executor import execute_stage
+        monkeypatch.setattr(frappe_mock, "get_roles", MagicMock(return_value=["System Manager"]),
+                            raising=False)
+        monkeypatch.setattr(frappe_mock.db, "savepoint", MagicMock())
+        executor_env.return_value = _census(wo_refs=["WO-TEST-1"])
+        frappe_mock.new_doc = MagicMock()
+        body = execute_stage(752, "batch", execute=True)
+        frappe_mock.new_doc.assert_not_called()
+        frappe_mock.db.savepoint.assert_not_called()
+        assert 'only a user who holds the role "AMB Lot Migrator" may execute' in body
+
+    def test_l1_refuses_without_any_business_anchor(self, frappe_mock, executor_env, lot_migrator):
         # W1 O-1 hybrid (supersedes the old refuse-without-WO gate): work_order_ref
         # is no longer mandatory for migrated lots, but a migrated batch still
         # needs SOME anchor — refuse only when neither a Work Order nor a Sales
@@ -417,7 +439,7 @@ class TestBatchOriginW1:
         body = execute_stage(752, "batch", execute=True, date_policy="current")
         return body, doc
 
-    def test_origin_migrated_and_verbatim_golden_with_wo(self, frappe_mock, executor_env):
+    def test_origin_migrated_and_verbatim_golden_with_wo(self, frappe_mock, executor_env, lot_migrator):
         body, doc = self._run_batch_create(
             frappe_mock, executor_env, wo_refs=["MFG-WO-03726"])
         doc.insert.assert_called_once()
@@ -425,7 +447,7 @@ class TestBatchOriginW1:
         assert doc.custom_golden_number == "0612185231"   # lote_real, verbatim
         assert doc.work_order_ref == "MFG-WO-03726"
 
-    def test_wo_less_migrated_anchors_on_sales_order(self, frappe_mock, executor_env):
+    def test_wo_less_migrated_anchors_on_sales_order(self, frappe_mock, executor_env, lot_migrator):
         # O-1 hybrid: no WO but a Sales Order → create anchored on the SO, no refuse
         body, doc = self._run_batch_create(
             frappe_mock, executor_env, so_refs=["SO-00752-LEGOSAN AB"])
@@ -434,7 +456,7 @@ class TestBatchOriginW1:
         assert doc.sales_order_related == "SO-00752-LEGOSAN AB"
         assert "REFUSED" not in body
 
-    def test_refuses_when_no_business_anchor(self, frappe_mock, executor_env):
+    def test_refuses_when_no_business_anchor(self, frappe_mock, executor_env, lot_migrator):
         body, doc = self._run_batch_create(frappe_mock, executor_env)  # no WO, no SO
         doc.insert.assert_not_called()
         # TASKS-448 item C.6: the folio's refusal reply ("NOT MIGRATED"), no longer a per-Lot "REFUSED"
