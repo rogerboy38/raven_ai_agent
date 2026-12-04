@@ -269,6 +269,25 @@ def _folio_savepoint(folio):
 FOLIO_STOPPED = "the command stopped on an unexpected failure, so it was undone"
 
 
+#: TASKS-453 item F.3 (decision 601, A3): only a holder of this role may EXECUTE the batch stage (insert Lots);
+#: the plan (no `!`) stays open as before. The role is a site step: this app creates it nowhere (no code, no
+#: fixture). Where the site has no such role, nobody holds it (Frappe gives Administrator every role that
+#: EXISTS, `frappe.permissions.get_roles`), so every execute is refused.
+LOT_MIGRATOR_ROLE = "AMB Lot Migrator"
+LOT_MIGRATOR_REFUSAL = (
+    f'only a user who holds the role "{LOT_MIGRATOR_ROLE}" may execute the batch stage, so nothing was created'
+)
+
+
+def _holds_lot_migrator_role(frappe):
+    """True when the session user holds `LOT_MIGRATOR_ROLE` (`frappe.get_roles()`: the roles of
+    `frappe.session.user`). Any failure to read the roles counts as not holding it."""
+    try:
+        return LOT_MIGRATOR_ROLE in (frappe.get_roles() or [])
+    except Exception:  # noqa: BLE001 — no roles read, no execute
+        return False
+
+
 def _savepoint_gone(error):
     """True when `error` is the database's "SAVEPOINT ... does not exist" (`SAVEPOINT_GONE`)."""
     args = getattr(error, "args", None) or ()
@@ -356,6 +375,12 @@ def _stage_batch_amb(frappe, folio, data, c, execute):
     made = []  # (lote, Batch AMB name) inserted by this command, in order
     if not execute:
         return _batch_amb_lots(frappe, folio, data, c, lots, out, execute, None, None)
+    if not _holds_lot_migrator_role(frappe):
+        # TASKS-453 item F.3 (decision 601, A3): before the savepoint, nothing sent to the database
+        return (
+            f"🚫 **FOLIO {folio} NOT MIGRATED / FOLIO NO MIGRADO** — {LOT_MIGRATOR_REFUSAL}."
+            + _dod("refuse_no_lot_migrator_role", f"folio-{folio}:batch_amb", verified=True)
+        )
     frappe.db.savepoint(savepoint)
     # TASKS-453 item F.2 (decision 600, A2): from the savepoint on, ANY exception rolls the folio back to it
     # and is answered with a fixed sentence; the stage never returns with Lots inserted and the savepoint

@@ -23,6 +23,10 @@ SAVEPOINT = "migrate_folio_" + hashlib.sha256(b"101").hexdigest()[:16]
 IDENTIFIER = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,63}")
 
 
+#: TASKS-453 item F.3 (decision 601): the role the batch stage asks of whoever executes it
+LOT_MIGRATOR = "AMB Lot Migrator"
+
+
 class ValidationError(Exception):
     pass
 
@@ -94,8 +98,12 @@ class FakeDB:
 class World:
     """One command: `script` says how the n-th insert ends, `prov` how a Lot's provenance save ends."""
 
-    def __init__(self, script=None, prov=None, rollback_fails=False, **db_kwargs):
+    def __init__(
+        self, script=None, prov=None, rollback_fails=False, roles=None, **db_kwargs
+    ):
         self.db = FakeDB(rollback_fails, **db_kwargs)
+        # TASKS-453 item F.3: the session user's roles, as `frappe.get_roles()` gives them
+        self.roles = [LOT_MIGRATOR, "System Manager"] if roles is None else roles
         self.script, self.prov = script or {}, prov or {}
         self.inserts, self.flags_seen = 0, []
         self.frappe = self._frappe()
@@ -106,11 +114,17 @@ class World:
         fr.db = self.db
         fr.local = types.SimpleNamespace(message_log=["said before the command"])
         fr.session = types.SimpleNamespace(user="tester")
+        fr.get_roles = self._get_roles
         fr.new_doc = lambda doctype: FakeLot(self)
         fr.get_doc = lambda doctype, name: types.SimpleNamespace(
             name=name, save=lambda: self._prov_save(name)
         )
         return fr
+
+    def _get_roles(self, user=None):
+        if isinstance(self.roles, Exception):
+            raise self.roles
+        return list(self.roles)
 
     def _prov_save(self, name):
         if self.prov.get(name) == "1020":
@@ -430,6 +444,67 @@ class TestFolioRollsBackOnAnyException:
         assert _sent(world) == ["savepoint", "release", "rollback"]
         _kept_nothing(reply, world)
         assert '"op": "database_refused_folio_batch_amb"' in reply
+
+
+#: the one sentence of the refusal, after the folio's header
+ROLE_REFUSAL = (
+    'only a user who holds the role "AMB Lot Migrator" may execute the batch stage, '
+    "so nothing was created."
+)
+
+
+class TestOnlyALotMigratorExecutes:
+    """TASKS-453 item F.3 (decision 601, A3): executing asks the session user for the role "AMB Lot
+    Migrator" before the savepoint; the plan stays open. The app creates no such role."""
+
+    @pytest.mark.parametrize(
+        "roles",
+        [
+            ["System Manager", "Stock Manager", "All", "Guest"],
+            [],
+            ["AMB Lot Migrator (old)", "amb lot migrator"],
+        ],
+        ids=["other roles", "no role", "names alike"],
+    )
+    def test_without_the_role_execute_is_refused_and_nothing_is_sent(self, run, roles):
+        reply, world = run(THREE, roles=roles)
+        assert world.db.sent == []
+        assert world.inserts == 0
+        assert world.db.rows == set()
+        assert reply.startswith(
+            "🚫 **FOLIO 101 NOT MIGRATED / FOLIO NO MIGRADO** — " + ROLE_REFUSAL
+        )
+        assert '"op": "refuse_no_lot_migrator_role"' in reply
+        assert "### Lot" not in reply  # no plan, no Lot touched
+
+    def test_a_site_without_the_role_refuses_even_administrator(self, run):
+        # Frappe gives Administrator every role that EXISTS on the site
+        # (frappe.permissions.get_roles: `frappe.get_all("Role", pluck="name")`); the
+        # app creates no "AMB Lot Migrator", so on a site without it nobody holds it
+        roles_on_the_site = ["Administrator", "System Manager", "All", "Guest"]
+        reply, world = run(THREE, roles=roles_on_the_site)
+        assert world.db.sent == [] and world.inserts == 0
+        assert ROLE_REFUSAL in reply
+
+    def test_roles_that_cannot_be_read_refuse(self, run):
+        reply, world = run(THREE, roles=RuntimeError("no session"))
+        assert world.db.sent == [] and world.inserts == 0
+        assert ROLE_REFUSAL in reply
+
+    def test_with_the_role_the_folio_goes_in(self, run):
+        reply, world = run(THREE, roles=["AMB Lot Migrator"])
+        assert reply.count("VERIFIED") == 3
+        assert world.db.sent == [("savepoint", SAVEPOINT), ("release", SAVEPOINT)]
+        assert ROLE_REFUSAL not in reply
+
+    @pytest.mark.parametrize(
+        "roles", [[], ["AMB Lot Migrator"]], ids=["without", "with"]
+    )
+    def test_the_plan_stays_open_with_or_without_the_role(self, run, roles):
+        reply, world = run(THREE, execute=False, roles=roles)
+        assert world.db.sent == [] and world.inserts == 0
+        assert "Plan only" in reply
+        assert ROLE_REFUSAL not in reply
 
 
 ODD_FOLIOS = [
