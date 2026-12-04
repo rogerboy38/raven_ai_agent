@@ -267,6 +267,21 @@ def _folio_savepoint(folio):
 #: TASKS-453 item F.2 (decision 600, A2): the reason given when an exception nobody foresaw stopped the folio
 #: (after the savepoint, outside the refusals the stage names). Fixed: no exception text in the reply.
 FOLIO_STOPPED = "the command stopped on an unexpected failure, so it was undone"
+#: TASKS-453 item F.4 (decision 602, A4): the reason given when the lot app refused a Lot's insert. Fixed, like
+#: every refusal of the stage: the refusal's own text is not put in the reply (it can name another folio's
+#: records, A5); it goes to the server's log (`_log_folio_failure`).
+LOT_REFUSED = "the lot app refused to create it"
+
+
+def _log_folio_failure(frappe, folio, error):
+    """The exception behind a fixed reply, for whoever reads the server's log (not the channel, not the
+    database: a log row would be rolled back with the folio). Never raises."""
+    try:
+        frappe.logger("migration_fixer").warning(
+            f"folio {folio}, batch stage: {type(error).__name__}: {error}", exc_info=error
+        )
+    except Exception:  # noqa: BLE001 — logging is best-effort
+        pass
 
 
 #: TASKS-453 item F.3 (decision 601, A3): only a holder of this role may EXECUTE the batch stage (insert Lots);
@@ -359,8 +374,9 @@ def _folio_reply(folio, made, pending, lote, reason, out, op):
         "Everything this command created for the folio was rolled back. "
         f"Not migrated / no migrados: {', '.join(f'`{lot}`' for lot in not_migrated)}."
         + _dod(op, f"folio-{folio}:batch_amb", verified=True,
+               # TASKS-453 item F.4 (decision 602, A5): a count, never the rolled-back records' names
                extra={"refused_lot": lote, "not_migrated": not_migrated,
-                      "rolled_back": [name for _lot, name in made]})
+                      "rolled_back_count": len(made)})
     )
     return "\n".join(out)
 
@@ -400,9 +416,10 @@ def _stage_batch_amb(frappe, folio, data, c, execute):
             at["lote"] = None  # every Lot went in: a failure now is the folio's, not one Lot's
             frappe.db.release_savepoint(savepoint)
         return reply
-    except Exception:
+    except Exception as error:
         if at["settled"]:
             raise
+        _log_folio_failure(frappe, folio, error)
         return not_migrated(at["pending_from"], at["lote"], FOLIO_STOPPED)
 
 
@@ -417,7 +434,9 @@ def _batch_amb_lots(frappe, folio, data, c, lots, out, execute, made, not_migrat
         cs = info["c_source"]
         out.append(f"### Lot {lote}")
         if st["status"] == "OK":
-            out.append(f"✅ hierarchy complete: {st['note']} ({', '.join(st['refs'])})")
+            # TASKS-453 item F.4 (A5): the counts only; the census's records are found by golden-number
+            # variants, so they may be another folio's
+            out.append(f"✅ hierarchy complete: {st['note']}")
             continue
         out += [
             f"- census: {st['status']} — {st['note'] or 'no Batch AMB'}",
@@ -472,7 +491,8 @@ def _batch_amb_lots(frappe, folio, data, c, lots, out, execute, made, not_migrat
                 doc.insert()
             except Exception as error:  # noqa: BLE001 — any refusal of the insert ends the folio, rolled back
                 # a 1213/1020 too (A6): the rollback meets the 1305 and answers with the database's refusal
-                return not_migrated(index, lote, str(error) or type(error).__name__)
+                _log_folio_failure(frappe, folio, error)
+                return not_migrated(index, lote, LOT_REFUSED)
             verified = _verify_row("Batch AMB", doc.name)
             if verified:
                 made.append((lote, doc.name))
@@ -487,6 +507,7 @@ def _batch_amb_lots(frappe, folio, data, c, lots, out, execute, made, not_migrat
                     add_migration_provenance_row(prov, folios=[str(folio)])
                     prov.save()
                 except Exception as e:
+                    _log_folio_failure(frappe, folio, e)
                     if isinstance(e, frappe.QueryDeadlockError) or not _verify_row("Batch AMB", doc.name):
                         # a 1213/1020, raw, or turned by the lot app into a refusal of its own (second
                         # read of TASKS-446, finding 2): the database has undone the whole transaction,
@@ -494,7 +515,7 @@ def _batch_amb_lots(frappe, folio, data, c, lots, out, execute, made, not_migrat
                         return not_migrated(index + 1, lote, FOLIO_STOPPED)
                     # visible skip note (sandbox review PR-2 note 2): the batch is
                     # created OK; only the provenance row was skipped.
-                    out.append(f"- ⚠️ provenance row skipped ({type(e).__name__}) — "
+                    out.append("- ⚠️ provenance row skipped — "
                                "batch created OK; record the FoxPro folios manually.")
                 out.append(f"✅ **VERIFIED**: L1 Batch AMB **{doc.name}** created (draft)."
                            + _dod("create_batch_amb_l1", doc.name, verified=True,

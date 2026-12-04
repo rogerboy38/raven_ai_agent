@@ -7,6 +7,7 @@ lot app into a refusal of its own), answers without a rollback. DB-free: a fake 
 database keeps savepoints and rows, and a fake lot app module; no site, no database.
 """
 
+import contextlib
 import hashlib
 import re
 import sys
@@ -25,6 +26,14 @@ IDENTIFIER = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,63}")
 
 #: TASKS-453 item F.3 (decision 601): the role the batch stage asks of whoever executes it
 LOT_MIGRATOR = "AMB Lot Migrator"
+
+
+#: TASKS-453 item F.4: a lot record of ANOTHER folio; no reply may show it
+OTHER = "LOT-OTHER-7"
+
+
+class ProvenanceRowError(Exception):
+    pass
 
 
 class ValidationError(Exception):
@@ -127,6 +136,9 @@ class World:
         return list(self.roles)
 
     def _prov_save(self, name):
+        if self.prov.get(name) == "skipped":
+            # TASKS-453 item F.4: the provenance row fails, the Lot stays
+            raise ProvenanceRowError(f"ProvenanceRowError for {OTHER}")
         if self.prov.get(name) == "1020":
             # snapshot isolation: the database undid it, raw
             self.db.undo_all()
@@ -159,6 +171,12 @@ class FakeLot:
         if how == "validation":
             w.frappe.local.message_log.append("left by the refused insert")
             raise ValidationError("refused by a rule")
+        if how == "validation-naming":
+            # TASKS-453 item F.4: a refusal whose text names another folio's record and its own class
+            w.frappe.local.message_log.append("left by the refused insert")
+            raise ValidationError(
+                f"ValidationError: Work Order WO-TEST-1 already has Lot {OTHER}"
+            )
         if how == "deadlock-converted":  # the lot app's golden fence after a 1213
             w.db.undo_all()
             sentence = (
@@ -196,12 +214,12 @@ def run():
     that is not an int goes straight to `_stage_batch_amb` (`execute_stage` takes `int(folio)`)."""
     from raven_ai_agent.skills.migration_fixer import executor
 
-    def _run(lots, execute=True, folio=101, **world_kwargs):
+    def _run(lots, execute=True, folio=101, anchors=True, **world_kwargs):
         world = World(**world_kwargs)
         census = {
             "lots": dict(lots),
             "stages": {
-                "work_order": {"refs": ["WO-TEST-1"]},
+                "work_order": {"refs": ["WO-TEST-1"] if anchors else []},
                 "sales_order": {"refs": []},
             },
         }
@@ -268,9 +286,14 @@ class TestFolioWholeOrNotAtAll:
         assert ("rollback", SAVEPOINT) in world.db.sent
         assert "release" not in _sent(world)
         assert world.db.rows == set()
-        assert "refused by a rule" in reply
+        # TASKS-453 item F.4: the fixed reason and a count, never the refusal's text nor the rolled-back name
+        assert (
+            "Lot `TEST-LOT-B` was refused: the lot app refused to create it." in reply
+        )
+        assert "refused by a rule" not in reply
         assert "`TEST-LOT-A`, `TEST-LOT-B`" in reply
-        assert '"rolled_back": [\n  "LOT-TEST-1"\n ]' in reply
+        assert '"rolled_back_count": 1' in reply
+        assert "LOT-TEST-1" not in reply
         assert "that message was undone too" not in reply
         assert "VERIFIED" not in reply
         assert world.frappe.local.message_log == [
@@ -505,6 +528,69 @@ class TestOnlyALotMigratorExecutes:
         assert world.db.sent == [] and world.inserts == 0
         assert "Plan only" in reply
         assert ROLE_REFUSAL not in reply
+
+
+#: an error class or exception word, as A4 forbids in a reply
+ERROR_WORD = re.compile(r"(Error|Exception)", re.IGNORECASE)
+#: every record name the fakes can make or show: this command's Lots, another folio's, the Work Order
+RECORD = re.compile(r"LOT-TEST-\d+|LOT-OTHER-\d+|WO-TEST-\d+")
+
+#: the reply paths of the batch stage: (case id, run kwargs, Lots kept)
+REPLY_PATHS = [
+    ("plan only", {"execute": False}, 0),
+    ("all Lots in", {}, 3),
+    ("a Lot already complete", {"lots": "with-complete"}, 2),
+    ("no role", {"roles": []}, 0),
+    ("insert refused, naming another folio", {"script": {2: "validation-naming"}}, 0),
+    ("insert refused", {"script": {2: "validation"}}, 0),
+    ("raw deadlock at an insert", {"script": {2: "deadlock"}}, 0),
+    ("converted deadlock at an insert", {"script": {2: "deadlock-converted"}}, 0),
+    ("1020 at an insert", {"script": {2: "1020"}}, 0),
+    (
+        "converted deadlock at a provenance save",
+        {"prov": {"LOT-TEST-1": "deadlock-converted"}},
+        0,
+    ),
+    ("1020 at a provenance save", {"prov": {"LOT-TEST-1": "1020"}}, 0),
+    ("provenance row skipped", {"prov": {"LOT-TEST-2": "skipped"}}, 3),
+    ("lookup for Lot 3 raises", {"lookup_fails": {3: "raise"}}, 0),
+    ("deadlock at a lookup", {"lookup_fails": {3: "deadlock"}}, 0),
+    ("release raises", {"release_fails": True}, 0),
+    ("1305 at the release", {"prov": {"LOT-TEST-3": "swallowed-undo"}}, 0),
+    ("no Item", {"patch": ("_resolve_item", None)}, 0),
+    ("no row after the insert", {"patch": ("_verify_row", False)}, 0),
+    ("no business anchor", {"anchors": False}, 0),
+]
+
+
+class TestRepliesNameNoErrorAndNoRecord:
+    """TASKS-453 item F.4 (decision 602, A4, A5): every reply of the batch stage is fixed text: no error
+    class or exception word, no lot record of another folio, no rolled-back Batch AMB. It shows counts and
+    the folio's own identifiers (the folio, its legacy lot numbers); a Lot this command created and KEPT is
+    named in its VERIFIED line."""
+
+    @pytest.mark.parametrize(
+        "kwargs, kept", [p[1:] for p in REPLY_PATHS], ids=[p[0] for p in REPLY_PATHS]
+    )
+    def test_the_reply_names_no_error_and_no_record(self, run, kwargs, kept):
+        from raven_ai_agent.skills.migration_fixer import executor
+
+        kwargs = dict(kwargs)
+        lots = THREE
+        if kwargs.pop("lots", None) == "with-complete":
+            lots = [("TEST-LOT-A", _lot("OK", [OTHER]))] + THREE[1:]
+        anchors = kwargs.pop("anchors", True)
+        target, value = kwargs.pop("patch", (None, None))
+        patches = [patch.object(executor, target, return_value=value)] if target else []
+        with contextlib.ExitStack() as stack:
+            for p in patches:
+                stack.enter_context(p)
+            reply, world = run(lots, anchors=anchors, **kwargs)
+        assert len(world.db.rows) == kept
+        assert ERROR_WORD.search(reply) is None, ERROR_WORD.search(reply)
+        named = set(RECORD.findall(reply))
+        assert named == world.db.rows, named  # only a Lot this command created and kept
+        assert "TEST-LOT-" in reply or "NOT MIGRATED" in reply
 
 
 ODD_FOLIOS = [
