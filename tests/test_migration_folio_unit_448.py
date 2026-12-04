@@ -7,6 +7,7 @@ lot app into a refusal of its own), answers without a rollback. DB-free: a fake 
 database keeps savepoints and rows, and a fake lot app module; no site, no database.
 """
 
+import re
 import sys
 import types
 from unittest.mock import MagicMock, patch
@@ -94,6 +95,9 @@ class World:
         return fr
 
     def _prov_save(self, name):
+        if self.prov.get(name) == "1020":  # snapshot isolation: the database undid it, raw
+            self.db.undo_all()
+            raise OperationalError(1020, "Record has changed since last read")
         if self.prov.get(name) == "deadlock-converted":
             self.db.undo_all()
             # as frappe.throw does: the message goes to the log, then the refusal is raised
@@ -125,6 +129,9 @@ class FakeLot:
             )
             w.frappe.local.message_log.append(sentence)  # as frappe.throw does
             raise ValidationError(sentence)
+        if how == "1020":  # snapshot isolation: the database undid it, raw
+            w.db.undo_all()
+            raise OperationalError(1020, "Record has changed since last read")
         if how == "deadlock":
             w.db.undo_all()
             raise QueryDeadlockError(1213, "Deadlock found when trying to get lock")
@@ -200,7 +207,7 @@ class TestFolioWholeOrNotAtAll:
         # savepoint is gone with the transaction, so the rollback to it meets 1305
         reply, world = run(TWO, script={2: "deadlock-converted"})
         assert "NOT MIGRATED" in reply
-        assert "nothing of the folio was kept" in reply
+        assert "nothing was kept" in reply
         assert "that message was undone too" in reply  # finding 3
         assert "`TEST-LOT-A`, `TEST-LOT-B`" in reply
         assert '"op": "database_refused_folio_batch_amb"' in reply
@@ -232,7 +239,7 @@ class TestFolioWholeOrNotAtAll:
         reply, world = run(TWO, script={2: "deadlock"})
         assert "rollback" not in _sent(world)
         assert "release" not in _sent(world)
-        assert "nothing of the folio was kept" in reply
+        assert "nothing was kept" in reply
         assert "that message was undone too" in reply
         assert world.db.rows == set()
 
@@ -255,7 +262,7 @@ class TestFolioWholeOrNotAtAll:
 
     def test_provenance_save_refused_after_the_undo_is_not_swallowed(self, run):
         reply, world = run(TWO, prov={"LOT-TEST-1": "deadlock-converted"})
-        assert "nothing of the folio was kept" in reply
+        assert "nothing was kept" in reply
         assert "provenance row skipped" not in reply
         assert "release" not in _sent(world)
         assert world.inserts == 1  # the folio stops at the first Lot
@@ -278,6 +285,38 @@ class TestFolioWholeOrNotAtAll:
         reply, world = run(TWO, **where)
         assert '"op": "database_refused_folio_batch_amb"' in reply
         assert world.frappe.local.message_log == ["said before the command"]
+
+    @pytest.mark.parametrize(
+        "where",
+        [
+            {"script": {2: "deadlock"}},
+            {"script": {2: "deadlock-converted"}},
+            {"script": {2: "1020"}},
+            {"prov": {"LOT-TEST-1": "deadlock-converted"}},
+            {"prov": {"LOT-TEST-1": "1020"}},
+        ],
+        ids=[
+            "raw deadlock at an insert",
+            "converted deadlock at an insert",
+            "1020 at an insert (1305 at the rollback)",
+            "converted deadlock at the provenance save",
+            "1020 at the provenance save",
+        ],
+    )
+    def test_the_database_refused_reply_names_no_error_class(self, run, where):
+        # TASKS-450 item D.4 (site run of TASKS-448, fact 4): the reply named `OperationalError`;
+        # it is one plain sentence that says nothing was kept and that a chat command was undone too
+        reply, world = run(TWO, **where)
+        assert '"op": "database_refused_folio_batch_amb"' in reply
+        assert world.db.rows == set()
+        assert re.search(r"[A-Za-z]*(Error|Exception)\b", reply) is None
+        reason = reply.split("was refused: ", 1)[1].split(
+            ". Everything this command created", 1
+        )[0]
+        assert reason == (
+            "the database undid the whole command, so nothing was kept; if the command "
+            "came as a chat message, that message was undone too, so send the command again"
+        )
 
     def test_plan_only_sends_nothing_to_the_database(self, run):
         reply, world = run(TWO, execute=False)

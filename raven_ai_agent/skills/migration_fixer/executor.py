@@ -286,24 +286,26 @@ def _folio_not_migrated(frappe, folio, savepoint, said_before, made, pending, lo
     except Exception as error:
         if not _savepoint_gone(error):
             raise
-        return _folio_refused_by_the_database(frappe, folio, said_before, made, pending, lote, error, out)
+        return _folio_refused_by_the_database(frappe, folio, said_before, made, pending, lote, out)
     frappe.local.message_log = said_before
     return _folio_reply(folio, made, pending, lote, reason, out, op="rollback_folio_batch_amb")
 
 
-def _folio_refused_by_the_database(frappe, folio, said_before, made, pending, lote, error, out):
+def _folio_refused_by_the_database(frappe, folio, said_before, made, pending, lote, out):
     """The database refused a statement of the folio (1213 deadlock, or 1020 with snapshot isolation on): it
     has undone the WHOLE transaction already, the savepoint with it (a rollback to it would fail). Nothing of
     the folio is kept. On the chat path (`handle_raven_message`, Raven Message's `after_insert`) that
     transaction also held the user's own command message, so it is gone too (second read of TASKS-446,
     finding 3): the reply says so; the reply itself is written in a new transaction. Callbacks queued for
     after the commit by the undone inserts (realtime updates and the like) may still run when the request
-    commits."""
+    commits.
+
+    The reply is one plain sentence and names no error class (TASKS-450 item D.4): the user is told what
+    happened and what to do, not which exception the database driver raised."""
     frappe.local.message_log = said_before
     reason = (
-        f"the database refused it ({type(error).__name__}) and undid this whole command: nothing of the "
-        "folio was kept, and when the command came as a chat message, that message was undone too. "
-        "Send the command again"
+        "the database undid the whole command, so nothing was kept; if the command came as a chat "
+        "message, that message was undone too, so send the command again"
     )
     return _folio_reply(folio, made, pending, lote, reason, out, op="database_refused_folio_batch_amb")
 
@@ -342,9 +344,9 @@ def _stage_batch_amb(frappe, folio, data, c, execute):
             frappe, folio, savepoint, said_before, made, lots[index:], lote, reason, out
         )
 
-    def refused_by_the_database(pending_from, lote, error):
+    def refused_by_the_database(pending_from, lote):
         return _folio_refused_by_the_database(
-            frappe, folio, said_before, made, lots[pending_from:], lote, error, out
+            frappe, folio, said_before, made, lots[pending_from:], lote, out
         )
 
     for index, (lote, info) in enumerate(lots):
@@ -405,8 +407,8 @@ def _stage_batch_amb(frappe, folio, data, c, execute):
             doc.planned_qty = float((data.get("invoice_lines") or [{}])[0].get("cantidad") or 0)
             try:
                 doc.insert()
-            except frappe.QueryDeadlockError as error:
-                return refused_by_the_database(index, lote, error)
+            except frappe.QueryDeadlockError:
+                return refused_by_the_database(index, lote)
             except Exception as error:  # noqa: BLE001 — any refusal of the insert ends the folio, rolled back
                 return not_migrated(index, lote, str(error) or type(error).__name__)
             verified = _verify_row("Batch AMB", doc.name)
@@ -421,15 +423,15 @@ def _stage_batch_amb(frappe, folio, data, c, execute):
                     prov = frappe.get_doc("Batch AMB", doc.name)
                     add_migration_provenance_row(prov, folios=[str(folio)])
                     prov.save()
-                except frappe.QueryDeadlockError as error:
+                except frappe.QueryDeadlockError:
                     # the database has undone the whole transaction: the folio's Lots with it
-                    return refused_by_the_database(index + 1, lote, error)
+                    return refused_by_the_database(index + 1, lote)
                 except Exception as e:
                     if not _verify_row("Batch AMB", doc.name):
                         # the lot app turned a 1213/1020 into a refusal of its own (second read of
                         # TASKS-446, finding 2): the database has undone the whole transaction, this
                         # Lot with it
-                        return refused_by_the_database(index + 1, lote, e)
+                        return refused_by_the_database(index + 1, lote)
                     # visible skip note (sandbox review PR-2 note 2): the batch is
                     # created OK; only the provenance row was skipped.
                     out.append(f"- ⚠️ provenance row skipped ({type(e).__name__}) — "
