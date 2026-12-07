@@ -282,6 +282,25 @@ class TestTheReporterCarriesNoText:
         msg = reporter_on.log_error.call_args.kwargs["message"]
         assert "6620" not in msg and "RuntimeError" in msg and "ref-w" in msg
 
+    def test_the_worker_failure_row_title_and_message_carry_no_exception_text(
+        self, reporter_on, monkeypatch
+    ):
+        """TASKS-475 second read F2: the title is pinned too, not only the
+        message: one row, exactly these two strings, no exception text."""
+        from raven_ai_agent.bug_reporter import tasks
+
+        def boom(payload):
+            raise RuntimeError(f"provider said: {ANSWER_TEXT} for {QUERY_TEXT}")
+
+        monkeypatch.setattr(tasks, "_do_publish", boom)
+        tasks.publish_bug({"fp": "fp-w", "ref": "ref-w", "query": QUERY_TEXT})
+        assert reporter_on.log_error.call_count == 1
+        row = reporter_on.log_error.call_args.kwargs
+        assert row["title"] == "[Raven Bug Reporter] worker failed for fp=fp-w"
+        assert row["message"] == "ref: ref-w\nexception: RuntimeError"
+        for marker in MARKERS + ("provider said",):
+            assert marker not in repr(reporter_on.log_error.call_args), marker
+
     def test_off_writes_nothing(self, fm, monkeypatch):
         monkeypatch.setenv("RAVEN_BUG_REPORTER", "0")
         assert _capture_everything(ref="r") is None
