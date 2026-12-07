@@ -398,13 +398,32 @@ _AGENT_SUBSTRINGS = (
 )
 _AGENT_PREFIXES = ("@ai", "@payment")
 
+# The sentence raven_ai_agent/api.py _send_raven_alert posts (as a non-bot
+# Raven Message) for a sensor threshold breach:
+#     "IoT ALERT from <device>:\n  <alert>\n  <alert>..."
+# Matched exactly (case-sensitive prefix, the colon ending the first line, the
+# two-space indent of the first alert line), so no other text is caught.
+_SENSOR_ALERT_RE = re.compile(r"IoT ALERT from [^\n]*:\n  \S")
+
+
+def _is_sensor_alert(plain_text: str) -> bool:
+    """True for the sensor threshold alert _send_raven_alert produces."""
+    return bool(_SENSOR_ALERT_RE.match(plain_text or ""))
+
 
 def _agent_addressed(plain_text: str) -> bool:
     """True when handle_raven_message would hand this text to an agent.
 
     Kept as wide as the routing below (a substring match there is a substring
     match here), so the E.2 switch sits in front of every branch.
+
+    One exception (TASKS-472, second read, finding 2): a sensor threshold
+    alert is a notice for people, not a question. Its "IoT" would match the
+    @iot substring and send the device name and readings to the AI provider,
+    so it is addressed to no agent: no routing, no provider call, no reply.
     """
+    if _is_sensor_alert(plain_text):
+        return False
     low = (plain_text or "").lower()
     return low.startswith(_AGENT_PREFIXES) or any(s in low for s in _AGENT_SUBSTRINGS)
 
