@@ -23,9 +23,12 @@ DB-free (tests/conftest.py mocks frappe). ``requests.post`` is a stub. No
 test opens a socket.
 """
 
+import ast
 import hashlib
 import hmac
+import inspect
 import json
+import types
 from unittest.mock import MagicMock
 
 import pytest
@@ -234,3 +237,64 @@ class TestTheOrder:
             {"role": "user", "content": PROMPT}
         ]
         assert not fm.log_error.called and "http_status_code" not in fm.local.response
+
+
+# ------------------------------------------- constant-time compare (F3) -----
+class TestTheSignatureIsComparedInConstantTime:
+    """TASKS-475 second read F3: ``==`` in place of ``hmac.compare_digest``
+    kept every relay test green. The decision must be compare_digest's."""
+
+    @pytest.fixture()
+    def spy(self, relay, monkeypatch):
+        mod, _post = relay
+        calls = []
+        verdict = {"force": None}
+        real = hmac.compare_digest
+
+        def compare_digest(a, b):
+            calls.append((a, b))
+            if verdict["force"] is not None:
+                return verdict["force"]
+            return real(a, b)
+
+        monkeypatch.setattr(mod.hmac, "compare_digest", compare_digest)
+        return types.SimpleNamespace(calls=calls, verdict=verdict)
+
+    def test_a_signed_request_is_checked_by_compare_digest(self, fm, relay, spy):
+        mod, post = relay
+        payload = fm.request.get_data.return_value
+        assert mod.handler() == {"choices": []}
+        assert spy.calls == [(_sign(payload).encode(), _sign(payload).encode())]
+        assert post.call_count == 1
+
+    def test_compare_digest_false_refuses_the_right_signature(self, fm, relay, spy):
+        mod, post = relay
+        spy.verdict["force"] = False
+        assert mod.handler() == UNSIGNED
+        assert fm.local.response["http_status_code"] == 401
+        assert len(spy.calls) == 1
+        _nothing_else(fm, post)
+
+    def test_compare_digest_true_is_the_only_test_of_the_value(self, fm, relay, spy):
+        """A wrong signature of the right form passes when compare_digest says
+        so: no ``==`` (or other check of the value) sits beside it."""
+        mod, post = relay
+        spy.verdict["force"] = True
+        fm.get_request_header.return_value = "0" * 64
+        assert mod.handler() == {"choices": []}
+        assert len(spy.calls) == 1 and post.call_count == 1
+
+    def test_no_equality_test_of_the_signature_in_the_source(self, relay):
+        mod, _post = relay
+        tree = ast.parse(inspect.getsource(mod._signature_ok))
+        called = {
+            getattr(n.func, "attr", getattr(n.func, "id", ""))
+            for n in ast.walk(tree)
+            if isinstance(n, ast.Call)
+        }
+        assert "compare_digest" in called
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Compare):
+                assert not any(
+                    isinstance(op, (ast.Eq, ast.NotEq)) for op in node.ops
+                ), ast.unparse(node)
