@@ -23,11 +23,20 @@ DEFAULT_BOTS = ("sales_order_bot", "iot_sensor_bot")
 
 
 def _get_reply_bot_doc():
-    """First existing Raven Bot we can send through (legacy parity)."""
+    """First existing Raven Bot we can send through (legacy parity).
+
+    TASKS-473 F.5 (3): a bot that is missing makes Frappe's get_doc throw,
+    which also queues a red "Raven Bot <name> not found" message for the
+    poster; that entry is taken out again.
+    """
+    from raven_ai_agent.api import ai_settings
+
     for bot in DEFAULT_BOTS:
+        shown = ai_settings.messages_shown()
         try:
             return frappe.get_doc("Raven Bot", bot)
         except Exception:
+            ai_settings.forget_messages_since(shown)
             continue
     return None
 

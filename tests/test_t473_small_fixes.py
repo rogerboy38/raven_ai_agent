@@ -4,6 +4,11 @@
     poster: the entry its ``frappe.throw`` queued in
     ``frappe.local.message_log`` is taken out again; only the bilingual reply
     shows.
+(3) "Raven Bot iot not found": "@iot" routes as "iot", and the reply bot
+    was looked up as a Raven Bot named "iot", which does not exist; Frappe's
+    get_doc threw (and queued that message) before the code fell back to
+    iot_sensor_bot. The reply bot is now looked up by its Raven Bot name,
+    and a missing bot leaves no message for the poster.
 
 DB-free (tests/conftest.py mocks frappe). MiniMax is the real provider class
 with ``httpx.Client`` replaced by a stub. No test opens a socket.
@@ -194,3 +199,82 @@ class TestDecryptMessageDoesNotReachThePoster:
         fm.get_single.return_value = SettingsDoc(broken={"minimax_api_key"})
         with pytest.raises(ai_settings.AISettingsUnavailable):
             ai_settings.load_settings()
+
+
+# ------------------------------------------------------------------- (3) --
+class _Bots:
+    """frappe.get_doc with Frappe's behaviour for a missing Raven Bot."""
+
+    def __init__(self, fm, existing=("iot_sensor_bot", "sales_order_bot")):
+        self.fm = fm
+        self.existing = set(existing)
+        self.asked = []
+        self.bots = {}
+
+    def __call__(self, *args, **kwargs):
+        if len(args) == 2 and args[0] == "Raven Bot":
+            name = args[1]
+            self.asked.append(name)
+            if name not in self.existing:
+                self.fm.local.message_log.append(
+                    {"message": f"Raven Bot {name} not found", "indicator": "red"}
+                )
+                raise self.fm.DoesNotExistError(f"Raven Bot {name} not found")
+            return self.bots.setdefault(name, MagicMock(name=f"bot:{name}"))
+        return MagicMock(name="doc")
+
+    def sent_by(self):
+        return {
+            name: [c.kwargs.get("text") for c in bot.send_message.call_args_list]
+            for name, bot in self.bots.items()
+            if bot.send_message.called
+        }
+
+
+class TestIotRepliesComeFromTheIotBot:
+    def test_iot_reply_is_sent_by_iot_sensor_bot_and_no_bot_iot_is_asked(
+        self, fm, minimax_stub
+    ):
+        bots = _Bots(fm)
+        fm.get_doc = MagicMock(side_effect=bots)
+        _send("@iot ask what a DHT22 measures")
+        assert "iot" not in bots.asked
+        assert bots.sent_by() == {"iot_sensor_bot": ["stub answer"]}
+        assert fm.local.message_log == [{"message": "earlier note"}]
+
+    def test_a_missing_named_bot_leaves_no_message_for_the_poster(self, fm):
+        bots = _Bots(fm)
+        fm.get_doc = MagicMock(side_effect=bots)
+        from unittest.mock import patch
+
+        with patch("raven_ai_agent.agents.executive_agent.ExecutiveAgent") as ex:
+            ex.return_value.process_command.return_value = "stub answer"
+            _send("@executive")
+        assert bots.asked[:2] == ["executive", "iot_sensor_bot"]
+        assert bots.sent_by() == {"iot_sensor_bot": ["stub answer"]}
+        assert fm.local.message_log == [{"message": "earlier note"}]
+
+    def test_no_bot_at_all_inserts_the_reply_as_iot_sensor_bot(self, fm, minimax_stub):
+        bots = _Bots(fm, existing=())
+        fm.get_doc = MagicMock(side_effect=bots)
+        from unittest.mock import patch
+
+        with patch("raven_ai_agent.api.agent.publish_message_created_event"):
+            _send("@iot ask what a DHT22 measures")
+        inserted = [
+            c.args[0]
+            for c in fm.get_doc.call_args_list
+            if c.args and isinstance(c.args[0], dict)
+        ]
+        assert [d["bot"] for d in inserted] == ["iot_sensor_bot"]
+        assert fm.local.message_log == [{"message": "earlier note"}]
+
+    def test_v2_reply_bot_lookup_leaves_no_message_either(self, fm):
+        bots = _Bots(fm, existing=("iot_sensor_bot",))
+        fm.get_doc = MagicMock(side_effect=bots)
+        from raven_ai_agent.api import pipeline_v2
+
+        bot = pipeline_v2._get_reply_bot_doc()
+        assert bot is bots.bots["iot_sensor_bot"]
+        assert bots.asked == ["sales_order_bot", "iot_sensor_bot"]
+        assert fm.local.message_log == [{"message": "earlier note"}]

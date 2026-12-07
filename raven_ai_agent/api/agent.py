@@ -449,6 +449,30 @@ def _agent_addressed(plain_text: str) -> bool:
     )
 
 
+# TASKS-473 F.5 (3): routing labels that are not the name of a Raven Bot.
+# "@iot" routes as "iot", but its replies come from the Raven Bot
+# iot_sensor_bot; asking Frappe for a Raven Bot "iot" made get_doc throw
+# "Raven Bot iot not found", a message that reached the poster.
+_REPLY_BOT = {"iot": "iot_sensor_bot"}
+
+
+def _raven_bot(name: str):
+    """The Raven Bot ``name``, or None when it cannot be read.
+
+    ``frappe.get_doc`` for a missing document ``frappe.throw``s, which also
+    queues a red "Raven Bot <name> not found" message for the poster; that
+    entry is taken out again (ai_settings.forget_messages_since).
+    """
+    from raven_ai_agent.api import ai_settings
+
+    shown = ai_settings.messages_shown()
+    try:
+        return frappe.get_doc("Raven Bot", name)
+    except Exception:
+        ai_settings.forget_messages_since(shown)
+        return None
+
+
 def _reply_settings_unreadable(channel_id: str, exc) -> None:
     """TASKS-472 E.4: one Error Log row, then the bilingual reply in the channel."""
     from raven_ai_agent.api import ai_settings
@@ -897,26 +921,23 @@ def handle_raven_message(doc=None, method=None):
 
         frappe.logger().info(f"[AI Agent] Result: success={result.get('success')}")
 
-        # Get bot for proper message sending
+        # Get bot for proper message sending (TASKS-473 F.5 (3): by its Raven
+        # Bot name, and a bot that is missing leaves no message for the poster)
         bot = None
         if bot_name:
-            try:
-                bot = frappe.get_doc("Raven Bot", bot_name)
-            except frappe.DoesNotExistError:
+            bot = _raven_bot(_REPLY_BOT.get(bot_name, bot_name))
+            if bot is None:
                 frappe.logger().warning(f"[AI Agent] Bot {bot_name} not found, trying iot_sensor_bot")
-                try:
-                    bot = frappe.get_doc("Raven Bot", "iot_sensor_bot")
-                except Exception:
-                    frappe.logger().warning(f"[AI Agent] iot_sensor_bot not found either")
+                bot = _raven_bot("iot_sensor_bot")
+                if bot is None:
+                    frappe.logger().warning("[AI Agent] iot_sensor_bot not found either")
         else:
             # Default sender for skill-routed/unknown queries: iot_sensor_bot (NOT sales)
-            try:
-                bot = frappe.get_doc("Raven Bot", "iot_sensor_bot")
-            except frappe.DoesNotExistError:
+            bot = _raven_bot("iot_sensor_bot")
+            if bot is None:
                 frappe.logger().warning("[AI Agent] iot_sensor_bot not found, falling back")
-                try:
-                    bot = frappe.get_doc("Raven Bot", "sales_order_bot")
-                except Exception:
+                bot = _raven_bot("sales_order_bot")
+                if bot is None:
                     frappe.logger().warning("[AI Agent] No default bot available")
 
         response_text = result.get("response") or result.get("message") or result.get("error") or "No response generated"
@@ -934,7 +955,7 @@ def handle_raven_message(doc=None, method=None):
         else:
             # Fallback: create message directly - use default bot to avoid "Raven User None not found" error
             # Try to get a valid bot, fallback to sales_order_bot if not specified
-            default_bot = bot_name if bot_name else "iot_sensor_bot"
+            default_bot = _REPLY_BOT.get(bot_name, bot_name) if bot_name else "iot_sensor_bot"
             reply_doc = frappe.get_doc({
                 "doctype": "Raven Message",
                 "channel_id": doc.channel_id,
