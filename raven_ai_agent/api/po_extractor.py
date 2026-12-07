@@ -44,6 +44,11 @@ def on_file_added(doc, method):
     
     # Check if attached to Sales Order
     if doc.attached_to_doctype == 'Sales Order':
+        # TASKS-475c ruling 1: only when the uploader holds AI Agent User (or
+        # System Manager): the session user at insert, who made the upload.
+        # Without it: nothing queued, no message, no row, no settings read.
+        if not agent_role.holds_agent_role():
+            return
         # TASKS-475 G.1: AI Agent Settings.enabled before anything is queued.
         # The checks above read no settings, so any other File reads none and
         # writes no row. Off: nothing queued, nothing shown. A switch that
@@ -53,7 +58,7 @@ def on_file_added(doc, method):
         if not ai_settings.job_may_run():
             return
         # TASKS-475b ruling 1: the job body, not the whitelisted entry (which
-        # checks the caller's role). The hook itself checks no role.
+        # checks the caller's role and read permission).
         frappe.enqueue(
             "raven_ai_agent.api.po_extractor.run_po_extraction",
             file_docname=doc.name,
@@ -71,8 +76,14 @@ def extract_po_from_attachment(file_docname, sales_order_name):
 
     TASKS-475b ruling 1: the caller must hold AI Agent User or System
     Manager; checked first, before the switch and any read (403 otherwise).
+    TASKS-475c ruling 2: then read permission on that File and that Sales
+    Order.
     """
     agent_role.require_agent_role()
+    # TASKS-475c ruling 2: the caller must be able to read that File and that
+    # Sales Order (403 otherwise), before the switch and any other read.
+    agent_role.require_read("File", file_docname)
+    agent_role.require_read("Sales Order", sales_order_name)
     return run_po_extraction(file_docname, sales_order_name)
 
 
@@ -198,6 +209,7 @@ def validate_po_against_so(sales_order_name):
     Compare extracted PO data with Sales Order items
     """
     agent_role.require_agent_role()
+    agent_role.require_read("Sales Order", sales_order_name)  # TASKS-475c ruling 2
     so = frappe.get_doc("Sales Order", sales_order_name)
     
     # Get extracted data
@@ -252,6 +264,9 @@ def manual_extract(sales_order_name):
     """
     # TASKS-475b ruling 1: the role first (403), before the switch.
     agent_role.require_agent_role()
+    # TASKS-475c ruling 2: read permission on that Sales Order, before the
+    # switch (its File list below is Frappe's permission-checked get_list).
+    agent_role.require_read("Sales Order", sales_order_name)
     # TASKS-475 G.1: the switch next; off queues nothing.
     from raven_ai_agent.api import ai_settings
 

@@ -158,6 +158,10 @@ def fm(monkeypatch):
     monkeypatch.setattr(
         frappe, "session", types.SimpleNamespace(user="u@x.invalid"), raising=False
     )
+    # TASKS-475c ruling 2: the caller may read the File and the Sales Order.
+    monkeypatch.setattr(
+        frappe, "has_permission", MagicMock(return_value=True), raising=False
+    )
     monkeypatch.setenv("OPENAI_API_KEY", "sk-env-TEST-1234")
     frappe._t475 = types.SimpleNamespace(
         state=state, doc=doc, single_value_reads=single_value_reads

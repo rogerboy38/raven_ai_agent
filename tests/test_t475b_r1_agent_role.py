@@ -148,6 +148,11 @@ def fm(monkeypatch):
     monkeypatch.setattr(frappe.db, "get_single_value", MagicMock(side_effect=gsv))
     monkeypatch.setattr(frappe.db, "commit", MagicMock(name="commit"))
     monkeypatch.setattr(frappe, "conf", {"api_key": "sk-conf-TEST"}, raising=False)
+    # TASKS-475c ruling 2: the caller may read the File and the Sales Order
+    # (the read-permission rules are in test_t475c_r12_extraction.py).
+    monkeypatch.setattr(
+        frappe, "has_permission", MagicMock(return_value=True), raising=False
+    )
     monkeypatch.setenv("OPENAI_API_KEY", "sk-env-TEST-R1")
     frappe._r1 = types.SimpleNamespace(state=state, doc=doc, saved=saved)
     return frappe
@@ -512,9 +517,10 @@ class TestConsolidationScope:
 
 # ------------------------------------------------- hook and job unchanged ----
 class TestHookAndJobCheckNoRole:
-    """Not whitelisted APIs: the ruling keeps them without a role check."""
+    """Not whitelisted APIs. TASKS-475c ruling 1 then gave the File hook a
+    role check (test_t475c_r12_extraction.py); the job body still has none."""
 
-    def test_the_file_hook_queues_for_a_user_without_the_role(self, fm, no_sdk):
+    def test_the_file_hook_queues_nothing_for_a_user_without_the_role(self, fm, no_sdk):
         from raven_ai_agent.api import po_extractor
 
         fm._r1.state.roles = []
@@ -525,12 +531,9 @@ class TestHookAndJobCheckNoRole:
             attached_to_name="SO-1",
         )
         po_extractor.on_file_added(f, "after_insert")
-        assert fm.enqueue.call_count == 1
-        assert (
-            fm.enqueue.call_args.args[0]
-            == "raven_ai_agent.api.po_extractor.run_po_extraction"
-        )
-        assert not fm.get_roles.called
+        # TASKS-475c ruling 1: the uploader without the role queues nothing
+        assert fm.enqueue.call_count == 0
+        assert fm.get_roles.called
 
     def test_the_job_body_checks_no_role(self, fm, no_sdk):
         from raven_ai_agent.api import po_extractor

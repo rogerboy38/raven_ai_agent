@@ -23,6 +23,9 @@ of the app also calls a whitelisted function (the chat path, document hooks,
 scheduled jobs), it calls a plain inner function without the check, so the
 rule gates the web call only. ``tests/test_t475c_r3_whitelist_lock.py``
 walks every ``@frappe.whitelist`` and holds the table of classes.
+
+TASKS-475c rulings 1 and 2: ``require_read(doctype, name)`` refuses (403) a
+caller who may not read that one document.
 """
 
 import frappe
@@ -41,6 +44,10 @@ OTHER_USER_REFUSAL = (
 SYSTEM_MANAGER_REFUSAL = (
     "You need the System Manager role to use this. / "
     "Necesita el rol System Manager para usar esto."
+)
+READ_REFUSAL = (
+    "You do not have permission to read this {doctype}. / "
+    "No tiene permiso para leer este documento ({doctype})."
 )
 REFUSAL_TITLE = "Not permitted / No permitido"
 
@@ -100,6 +107,24 @@ def require_system_manager() -> None:
     """
     if not is_system_manager():
         refuse(SYSTEM_MANAGER_REFUSAL)
+
+
+def require_read(doctype: str, name) -> None:
+    """Refuse (403) a caller without read permission on that one document
+    (TASKS-475c rulings 1 and 2).
+
+    A name that is empty or not a string counts as no permission (an empty
+    one would otherwise ask only the DocType-level permission), and so do a
+    document that does not exist and a check that fails.
+    """
+    allowed = False
+    if isinstance(name, str) and name:
+        try:
+            allowed = frappe.has_permission(doctype, "read", doc=name) is True
+        except Exception:
+            allowed = False
+    if not allowed:
+        refuse(READ_REFUSAL.format(doctype=doctype))
 
 
 def consolidation_scope(user=None):
