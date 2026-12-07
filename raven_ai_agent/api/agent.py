@@ -390,13 +390,33 @@ class RaymondLucyAgent(
 
 
 # ==================== API ENTRY POINTS ====================
-# The mentions handle_raven_message answers. Each entry mirrors one branch of
-# its routing below; a message matching none of them reaches no agent there.
-_AGENT_SUBSTRINGS = (
+# TASKS-473 F.4: a bot answers only when it is addressed by its @mention. The
+# mentions handle_raven_message answers; each one is a branch of its routing
+# below, and a message that mentions none of them reaches no agent there.
+#   - read at the start of the message: @ai, @payment
+#   - read anywhere in the message: the named bots' handles
+# A bare word ("iot", "executive", "manufacturing", inside a word or not)
+# routes nothing. A mention is "@" + handle as a whole token, any case: not
+# inside a word or an address ("@aircraft", "@iot_x", "x@iot", "@iot.invalid").
+_START_MENTIONS = ("ai", "payment")
+_BOT_MENTIONS = (
     "sales_order_bot", "sales_order_follow_up", "rnd_bot", "executive", "iot",
-    "manufacturing", "@mfg", "@workflow", "@orchestrator", "@pipeline",
+    "manufacturing", "mfg", "workflow", "orchestrator", "pipeline",
 )
-_AGENT_PREFIXES = ("@ai", "@payment")
+_MENTION_RE = {
+    handle: re.compile(rf"(?<![\w.@])@{handle}(?![\w@-]|\.\w)", re.IGNORECASE)
+    for handle in _START_MENTIONS + _BOT_MENTIONS
+}
+
+
+def _mentions(plain_text: str, handle: str) -> bool:
+    """True when the text holds the @mention of this handle anywhere."""
+    return bool(_MENTION_RE[handle].search(plain_text or ""))
+
+
+def _starts_with_mention(plain_text: str, handle: str) -> bool:
+    """True when the text begins with the @mention of this handle."""
+    return bool(_MENTION_RE[handle].match(plain_text or ""))
 
 # The sentence raven_ai_agent/api.py _send_raven_alert posts (as a non-bot
 # Raven Message) for a sensor threshold breach:
@@ -414,8 +434,8 @@ def _is_sensor_alert(plain_text: str) -> bool:
 def _agent_addressed(plain_text: str) -> bool:
     """True when handle_raven_message would hand this text to an agent.
 
-    Kept as wide as the routing below (a substring match there is a substring
-    match here), so the E.2 switch sits in front of every branch.
+    The same @mentions as the routing below (TASKS-473 F.4: mentions only,
+    no bare words), so the E.2 switch sits in front of every branch.
 
     One exception (TASKS-472, second read, finding 2): a sensor threshold
     alert is a notice for people, not a question. Its "IoT" would match the
@@ -424,8 +444,9 @@ def _agent_addressed(plain_text: str) -> bool:
     """
     if _is_sensor_alert(plain_text):
         return False
-    low = (plain_text or "").lower()
-    return low.startswith(_AGENT_PREFIXES) or any(s in low for s in _AGENT_SUBSTRINGS)
+    return any(_starts_with_mention(plain_text, h) for h in _START_MENTIONS) or any(
+        _mentions(plain_text, h) for h in _BOT_MENTIONS
+    )
 
 
 def _reply_settings_unreadable(channel_id: str, exc) -> None:
@@ -509,7 +530,7 @@ def handle_raven_message(doc=None, method=None):
         # When AI Agent Settings.agent_pipeline_v2_enabled is on, @ai messages
         # are acknowledged instantly and processed by RaymondLucyAgentV2 in a
         # background job. Legacy pipeline below remains untouched when off.
-        if plain_text.lower().startswith("@ai"):
+        if _starts_with_mention(plain_text, "ai"):
             try:
                 from raven_ai_agent.api import pipeline_v2
                 if pipeline_v2.is_enabled():
@@ -530,7 +551,7 @@ def handle_raven_message(doc=None, method=None):
         # ==================== PRE-PROCESSOR: Data Quality Scanner ====================
         # Run scanner FIRST for scan/validate commands - pre-flight validation
         # This bypasses routing complexity and ensures data quality checks run before operations
-        if plain_text.lower().startswith("@ai"):
+        if _starts_with_mention(plain_text, "ai"):
             query = plain_text[3:].strip()
             q_lower = query.lower()
             
@@ -574,7 +595,7 @@ def handle_raven_message(doc=None, method=None):
         # ==================== END PRE-PROCESSOR ====================
 
         # Check for @ai trigger (now on plain text) — route to correct agent by intent
-        if plain_text.lower().startswith("@ai"):
+        if _starts_with_mention(plain_text, "ai"):
             # Detect intent to route to specialized agents
             q_lower = query.lower()
 
@@ -699,42 +720,42 @@ def handle_raven_message(doc=None, method=None):
                 bot_name = None
 
         # Check for @sales_order_bot mention
-        elif "sales_order_bot" in plain_text.lower():
+        elif _mentions(plain_text, "sales_order_bot"):
             query = plain_text.replace("@sales_order_bot", "").strip()
             if not query:
                 query = "help"
             bot_name = "sales_order_bot"
 
         # Check for @sales_order_follow_up bot
-        elif "sales_order_follow_up" in plain_text.lower():
+        elif _mentions(plain_text, "sales_order_follow_up"):
             query = plain_text.lower().replace("@sales_order_follow_up", "").strip()
             if not query:
                 query = "help"
             bot_name = "sales_order_follow_up"
 
         # Check for @rnd_bot
-        elif "rnd_bot" in plain_text.lower():
+        elif _mentions(plain_text, "rnd_bot"):
             query = plain_text.lower().replace("@rnd_bot", "").strip()
             if not query:
                 query = "help"
             bot_name = "rnd_bot"
 
         # Check for @executive bot
-        elif "executive" in plain_text.lower():
+        elif _mentions(plain_text, "executive"):
             query = plain_text.lower().replace("@executive", "").strip()
             if not query:
                 query = "helicopter"
             bot_name = "executive"
 
         # Check for @iot bot
-        elif "iot" in plain_text.lower():
+        elif _mentions(plain_text, "iot"):
             query = plain_text.lower().replace("@iot", "").strip()
             if not query:
                 query = "help"
             bot_name = "iot"
 
         # Check for @manufacturing or @mfg bot
-        elif "manufacturing" in plain_text.lower() or "@mfg" in plain_text.lower():
+        elif _mentions(plain_text, "manufacturing") or _mentions(plain_text, "mfg"):
             query = plain_text
             for tag in ["@manufacturing", "@Manufacturing", "@mfg", "@MFG"]:
                 query = query.replace(tag, "")
@@ -754,7 +775,7 @@ def handle_raven_message(doc=None, method=None):
             if not query:
                 query = "help"
             bot_name = "payment_bot"
-        elif plain_text.lower().startswith("@payment"):
+        elif _starts_with_mention(plain_text, "payment"):
             query = plain_text
             for tag in ["@payment", "@Payment"]:
                 query = query.replace(tag, "")
@@ -764,7 +785,7 @@ def handle_raven_message(doc=None, method=None):
             bot_name = "payment_bot"
 
         # Check for @workflow or @orchestrator or @pipeline bot
-        elif any(kw in plain_text.lower() for kw in ["@workflow", "@orchestrator", "@pipeline"]):
+        elif any(_mentions(plain_text, h) for h in ("workflow", "orchestrator", "pipeline")):
             query = plain_text
             for tag in ["@workflow", "@Workflow", "@orchestrator", "@Orchestrator", "@pipeline", "@Pipeline"]:
                 query = query.replace(tag, "")

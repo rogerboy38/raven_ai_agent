@@ -241,10 +241,12 @@ class TestSensorAlertReachesNoAgent:
     @pytest.mark.parametrize(
         "text",
         [
-            "iot alert from dev-7:\n  HIGH TEMP: 41.0C on dev-7",  # not the exact case
+            # TASKS-473 F.4: bare words route nothing, so each near miss
+            # carries the @iot mention; the alert exclusion stays this narrow.
+            "iot alert from dev-7:\n  HIGH TEMP: 41.0C on dev-7 @iot",  # not the exact case
             "@iot IoT ALERT from dev-7:\n  HIGH TEMP: 41.0C on dev-7",  # addressed to @iot
-            "IoT ALERT from dev-7: what does it mean?",  # no alert line
-            "Please explain this IoT ALERT from dev-7:\n  HIGH TEMP",  # not at the start
+            "IoT ALERT from dev-7: what does it mean? @iot",  # no alert line
+            "Please explain this IoT ALERT from dev-7:\n  HIGH TEMP @iot",  # not at the start
         ],
     )
     def test_only_the_exact_alert_sentence_is_excluded(self, fm, minimax_stub, text):
@@ -261,7 +263,11 @@ class TestSensorAlertReachesNoAgent:
             )
             is False
         )
-        assert agent_mod._agent_addressed("IoT ALERT from dev-7: is it hot?") is True
+        assert (
+            agent_mod._agent_addressed("IoT ALERT from dev-7: is it hot? @iot") is True
+        )
+        # TASKS-473 F.4: without the mention the bare "IoT" addresses nobody.
+        assert agent_mod._agent_addressed("IoT ALERT from dev-7: is it hot?") is False
         assert agent_mod._agent_addressed("@iot status") is True
 
 
