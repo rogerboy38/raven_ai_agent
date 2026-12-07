@@ -58,24 +58,13 @@ class MiniMaxProvider(LLMProvider):
     def __init__(self, settings: Dict):
         super().__init__(settings)
 
-        # Prefer Coding Plan key (sk-cp-...) when available; fall back to regular.
-        # The message names minimax_api_key, the field AI Agent Settings has;
-        # minimax_cp_key is read only where a site added it.
+        # TASKS-475b ruling 2: the DocType's key field only. A Coding Plan
+        # (sk-cp-) key goes in that same field.
         api_key = resolve_secret(
             settings,
             db_field="minimax_api_key",
-            settings_keys=("minimax_cp_key", "minimax_api_key"),
-            label="MiniMax API key (CP or regular)",
-            required=False,
+            label="MiniMax API key",
         )
-        if not api_key:
-            # Try the regular key field if the CP field is empty in DB.
-            api_key = resolve_secret(
-                settings,
-                db_field="minimax_api_key",
-                settings_keys=("minimax_api_key",),
-                label="MiniMax API key",
-            )
 
         # group_id is not encrypted; it comes from AI Agent Settings only, never
         # site config (TASKS-472 E.4).

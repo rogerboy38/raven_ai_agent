@@ -560,8 +560,7 @@ class TestMiniMaxNamesTheRealField:
         with pytest.raises(ValueError):
             minimax.MiniMaxProvider({})
         assert fields and set(fields) == {"minimax_api_key"}
-        # a Coding Plan key a site stores in its own minimax_cp_key is still used
-        assert (
-            minimax.MiniMaxProvider({"minimax_cp_key": "sk-cp-TEST-6666"}).api_key
-            == "sk-cp-TEST-6666"
-        )
+        # TASKS-475b ruling 2: a key stored only in a site's own
+        # minimax_cp_key is no longer read
+        with pytest.raises(ValueError):
+            minimax.MiniMaxProvider({"minimax_cp_key": "sk-cp-TEST-6666"})

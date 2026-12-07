@@ -140,12 +140,14 @@ PROVIDERS = ("openai", "deepseek", "claude", "minimax", "ollama")
 # The secrets each provider needs. Only the providers in use (default and
 # fallback) have theirs read, so a stale ciphertext of an unused provider can
 # neither stop the agent nor hide the fields beside it.
+# TASKS-475b ruling 2: only fields AI Agent Settings has. MiniMax uses its
+# DocType key alone; Ollama takes no key, so nothing is read for it.
 SECRET_FIELDS = {
     "openai": ("openai_api_key",),
     "deepseek": ("deepseek_api_key",),
     "claude": ("claude_api_key",),
-    "minimax": ("minimax_cp_key", "minimax_api_key"),
-    "ollama": ("ollama_api_key",),
+    "minimax": ("minimax_api_key",),
+    "ollama": (),
 }
 
 # Plain fields handed to the providers and agents as they are. Fields the

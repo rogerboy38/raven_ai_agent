@@ -5,6 +5,11 @@ from typing import Dict, List, Optional, Generator
 from openai import OpenAI
 from .base import LLMProvider
 
+# TASKS-475b ruling 2: Ollama takes no key and none is read. The OpenAI SDK
+# refuses an empty key and reads OPENAI_API_KEY from the environment when
+# given None, so it gets this fixed placeholder, which is not a secret.
+NO_KEY = "ollama"
+
 
 class OllamaProvider(LLMProvider):
     """Local Ollama provider through its OpenAI-compatible /v1 API"""
@@ -19,9 +24,7 @@ class OllamaProvider(LLMProvider):
         base_url = (settings.get("ollama_base_url") or "").strip()
         if not base_url:
             raise ValueError("Ollama base URL not configured. Set AI Agent Settings.ollama_base_url.")
-        # Ollama ignores the key, but the OpenAI SDK requires a non-empty string
-        api_key = settings.get("ollama_api_key") or "ollama"
-        self.client = OpenAI(base_url=base_url, api_key=api_key)
+        self.client = OpenAI(base_url=base_url, api_key=NO_KEY)
         self.default_model = settings.get("ollama_model") or self.DEFAULT_MODEL
 
     def chat(

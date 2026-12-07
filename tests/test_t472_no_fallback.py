@@ -176,12 +176,8 @@ BROKEN_CASES = [
         "minimax_api_key",
         "ValidationError",
     ),
-    (
-        "decrypt-cp",
-        dict(broken=("minimax_cp_key",)),
-        "minimax_cp_key",
-        "ValidationError",
-    ),
+    # TASKS-475b ruling 2: minimax_cp_key is no longer read, so its broken
+    # ciphertext stops nothing (tests/test_t475b_r2_ghost_fields.py).
     ("no-default", dict(fields={"default_provider": ""}), "default_provider", None),
     (
         "unknown-default",
