@@ -117,7 +117,10 @@ class TestV2FallbackWithinTheStage:
         assert stage.answers == ["fallback answer"]
         assert res["success"] is True and "fallback answer" in res["response"]
         rows, refs = _refs(fm)
-        assert rows and {r["title"] for r in rows} == {"AI provider error (minimax)"}
+        # TASKS-473b point 2: the failing embedding stub writes its own row
+        # (same ref); the provider rows are the chat ones.
+        chat = [r for r in rows if "model: text-embedding-3-small" not in r["message"]]
+        assert chat and {r["title"] for r in chat} == {"AI provider error (minimax)"}
         assert len(set(refs)) == 1, "more than one ref for one request"
 
     def test_intelligence_prestep_asks_the_fallback_when_the_default_fails(
@@ -176,7 +179,10 @@ class TestV2FallbackWithinTheStage:
             agent, seen = _agent_with_planner(fm)
             res = agent.process_query(QUERY)
         rows, refs = _refs(fm)
-        assert len(rows) == 2 and set(refs) == {agent.error_ref}
+        chat = [
+            r for r in rows if "model: text-embedding-3-small" not in r["message"]
+        ]  # TASKS-473b point 2
+        assert len(chat) == 2 and set(refs) == {agent.error_ref}
         assert res["success"] is False and res["error_ref"] == agent.error_ref
         assert f"`{agent.error_ref}`" in res["response"]
         assert len(sent) == 1 and client.chat.completions.create.call_count == 1

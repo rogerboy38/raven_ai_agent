@@ -363,10 +363,14 @@ class TestV2OneRefPerFailure:
         ):
             res = self._route(lambda q, p: None)
         rows, refs = _refs(fm)
-        assert [r["title"] for r in rows] == [
+        # TASKS-473b point 2: the failing embedding (memory search) writes its
+        # own row, with the same ref; the chat rows are the provider ones.
+        chat = [r for r in rows if "model: text-embedding-3-small" not in r["message"]]
+        assert [r["title"] for r in chat] == [
             "AI provider error (minimax)",
             "AI provider error (openai)",
         ]
+        assert len(rows) - len(chat) == 1
         assert len(set(refs)) == 1 and res["error_ref"] == refs[0]
         assert f"`{refs[0]}`" in res["response"]
         assert len(sent) == 1 and client.chat.completions.create.call_count == 1
