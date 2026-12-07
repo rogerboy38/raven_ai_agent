@@ -269,23 +269,6 @@ class TestTheReporterCarriesNoText:
         for marker in MARKERS:
             assert marker not in built
 
-    def test_the_helpdesk_issue_is_not_raised_by_the_user(
-        self, reporter_on, monkeypatch
-    ):
-        from raven_ai_agent.bug_reporter.destinations import helpdesk
-
-        inserted = []
-
-        def get_doc(d):
-            inserted.append(d)
-            return MagicMock(name="doc")
-
-        monkeypatch.setattr(helpdesk, "_doctype_exists", lambda n: n == "Issue")
-        monkeypatch.setattr(reporter_on, "get_doc", get_doc)
-        helpdesk.publish({"fp": "f", "user": USER, "query": QUERY_TEXT})
-        assert inserted and inserted[0]["raised_by"] == "Administrator"
-        assert "6620" not in repr(inserted)
-
     def test_the_worker_failure_row_carries_the_class_only(
         self, reporter_on, monkeypatch
     ):
@@ -456,3 +439,267 @@ def test_the_collector_formats_no_traceback_and_reads_no_message():
     names |= {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
     assert "format_exc" not in names and "traceback" not in names
     assert "get_traceback" not in names
+
+
+# ------------------------------------------- the help-desk ticket (F1) -----
+# TASKS-475 second read F1. ``raised_by`` "Administrator" alone broke the
+# Issue tier: the worker runs as the user who queued it, Frappe sets a new
+# document's owner to the session user, and ``raised_by`` (Data, options
+# Email) is exempt from the e-mail check only when the owner AND the value are
+# Guest or Administrator. Every Issue then failed the check (caught, logged
+# as a warning) and none was created. Leaving ``raised_by`` empty does not
+# help: ERPNext's Issue.validate fills it from the session user.
+#
+# The insert below is not mocked away: it runs the steps Frappe 16 and
+# ERPNext run, in their order, with Frappe's own e-mail check (its pattern
+# copied; test_the_rule_copied_here_is_the_installed_one compares the copy
+# with the installed source when that source is there).
+STANDARD_USERS = ("Guest", "Administrator")  # frappe.STANDARD_USERS
+EMAIL_MATCH_PATTERN = re.compile(  # frappe.utils.EMAIL_MATCH_PATTERN
+    r"[a-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[a-z0-9!#$%&'*+/=?^_`{|}~-]+)*@"
+    r"(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]*[a-z0-9])?",
+    re.IGNORECASE,
+)
+
+
+class InvalidEmailAddressError(Exception):
+    """frappe.InvalidEmailAddressError"""
+
+
+def _validate_email_address(email_str, throw=False):
+    """frappe.utils.validate_email_address, as installed (Frappe 16)."""
+    from email.utils import getaddresses
+
+    email_str = (email_str or "").strip().replace("\n", ",").replace("\r", ",")
+    out = []
+    for name, addr in getaddresses([email_str]):
+        if not addr or not EMAIL_MATCH_PATTERN.match(addr):
+            if throw:
+                raise InvalidEmailAddressError(f"{addr or name} is not valid")
+            continue
+        out.append(addr)
+    return ", ".join(out)
+
+
+class Session:
+    """frappe.session is frappe.local.session: one object."""
+
+    def __init__(self, user):
+        self.user = user
+
+
+class TicketDoc(dict):
+    """``frappe.get_doc({...})`` of an Issue (or HD Ticket); ``insert`` runs
+    what Frappe's Document.insert runs that bears on the user:
+
+    1. ``set_user_and_timestamp``: owner = modified_by = session user (an
+       owner set before the insert is overwritten);
+    2. ``run_before_save_methods`` -> Issue.validate: an empty ``raised_by``
+       is filled from the session user;
+    3. ``_validate`` -> ``_validate_data_fields``: ``raised_by`` (Data,
+       options Email) skips the check only when owner and value are both
+       standard users; otherwise each address must be a valid e-mail.
+    """
+
+    def __init__(self, fm, data, created):
+        super().__init__(data)
+        self._fm = fm
+        self._created = created
+        self.name = None
+
+    def insert(self, ignore_permissions=False):
+        user = self._fm.session.user
+        self["owner"] = self["modified_by"] = user
+        if self["doctype"] == "Issue" and not self.get("raised_by"):
+            self["raised_by"] = user
+        value = self.get("raised_by")
+        if value and not (self["owner"] in STANDARD_USERS and value in STANDARD_USERS):
+            for address in re.split(r"[,\n]", value):
+                if address.strip():
+                    _validate_email_address(address, throw=True)
+        self.name = f"{self['doctype']}-0001"
+        self._created.append(dict(self))
+        return self
+
+
+@pytest.fixture()
+def ticket_site(reporter_on, monkeypatch):
+    """A worker running as the user who queued the job; Issue installed."""
+    from raven_ai_agent.bug_reporter.destinations import helpdesk
+
+    session = Session(USER)
+    created = []
+    set_user_calls = []
+
+    def set_user(username):
+        set_user_calls.append(username)
+        session.user = username
+
+    monkeypatch.setattr(reporter_on, "session", session, raising=False)
+    monkeypatch.setattr(reporter_on.local, "session", session, raising=False)
+    monkeypatch.setattr(reporter_on, "set_user", set_user, raising=False)
+    monkeypatch.setattr(
+        reporter_on, "get_doc", lambda d: TicketDoc(reporter_on, d, created)
+    )
+    monkeypatch.setattr(helpdesk, "_doctype_exists", lambda n: n == "Issue")
+    return types.SimpleNamespace(
+        fm=reporter_on,
+        helpdesk=helpdesk,
+        session=session,
+        created=created,
+        set_user_calls=set_user_calls,
+    )
+
+
+PAYLOAD_WITH_TEXT = {
+    "fp": "f",
+    "env": "test",
+    "bot": "sales_order_bot",
+    "intent": "agent_v2_llm",
+    "ref": "ref-f1",
+    "exception": {"type": "RuntimeError"},
+    "user": USER,
+    "query": QUERY_TEXT,
+}
+
+
+class TestTheHelpdeskTicketIsCreatedAsAdministrator:
+    def test_the_issue_is_created_with_no_user(self, ticket_site):
+        url = ticket_site.helpdesk.publish(dict(PAYLOAD_WITH_TEXT))
+        assert len(ticket_site.created) == 1, "no Issue was created"
+        issue = ticket_site.created[0]
+        assert issue["doctype"] == "Issue"
+        assert issue["owner"] == "Administrator"
+        assert issue["modified_by"] == "Administrator"
+        assert issue["raised_by"] == "Administrator"
+        assert url == "http://site.invalid/app/issue/Issue-0001"
+        for marker in MARKERS:
+            assert marker not in repr(issue), marker
+        assert not ticket_site.fm.logger.return_value.warning.called
+
+    def test_the_session_user_is_restored(self, ticket_site):
+        ticket_site.helpdesk.publish(dict(PAYLOAD_WITH_TEXT))
+        assert ticket_site.session.user == USER
+        assert ticket_site.set_user_calls == ["Administrator", USER]
+
+    def test_the_session_user_is_restored_when_the_insert_raises(
+        self, ticket_site, monkeypatch
+    ):
+        def boom(*a, **kw):
+            raise RuntimeError("insert failed")
+
+        monkeypatch.setattr(TicketDoc, "insert", boom)
+        assert ticket_site.helpdesk.publish(dict(PAYLOAD_WITH_TEXT)) is None
+        assert ticket_site.session.user == USER
+
+    def test_the_session_user_is_restored_when_publishing_raises(
+        self, ticket_site, monkeypatch
+    ):
+        def boom(*a, **kw):
+            raise RuntimeError("format failed")
+
+        monkeypatch.setattr(ticket_site.helpdesk, "_format_html", boom)
+        with pytest.raises(RuntimeError):
+            ticket_site.helpdesk.publish(dict(PAYLOAD_WITH_TEXT))
+        assert ticket_site.session.user == USER
+
+    def test_the_hd_ticket_is_created_as_administrator_too(
+        self, ticket_site, monkeypatch
+    ):
+        monkeypatch.setattr(
+            ticket_site.helpdesk, "_doctype_exists", lambda n: n == "HD Ticket"
+        )
+        ticket_site.helpdesk.publish(dict(PAYLOAD_WITH_TEXT))
+        assert [d["doctype"] for d in ticket_site.created] == ["HD Ticket"]
+        assert ticket_site.created[0]["owner"] == "Administrator"
+        assert USER not in repr(ticket_site.created)
+
+    def test_the_rule_reproduced_here_refuses_the_old_insert(self, ticket_site):
+        """Run as the user, the old Issue (raised_by Administrator) fails the
+        check, and an empty raised_by brings the user back."""
+        doc = TicketDoc(
+            ticket_site.fm,
+            {"doctype": "Issue", "raised_by": "Administrator"},
+            ticket_site.created,
+        )
+        with pytest.raises(InvalidEmailAddressError):
+            doc.insert(ignore_permissions=True)
+        empty = TicketDoc(ticket_site.fm, {"doctype": "Issue"}, ticket_site.created)
+        empty.insert(ignore_permissions=True)
+        assert empty["raised_by"] == USER
+
+
+def _installed(*parts):
+    """A file of an app installed beside this Python's env (bench layout)."""
+    import sys
+
+    path = os.path.join(os.path.dirname(sys.prefix), "apps", *parts)
+    return path if os.path.isfile(path) else None
+
+
+def test_the_rule_copied_here_is_the_installed_one():
+    """The copied rule against the installed Frappe and ERPNext source."""
+    base_document = _installed("frappe", "frappe", "model", "base_document.py")
+    document = _installed("frappe", "frappe", "model", "document.py")
+    utils = _installed("frappe", "frappe", "utils", "__init__.py")
+    issue = _installed("erpnext", "erpnext", "support", "doctype", "issue", "issue.py")
+    if not (base_document and document and utils and issue):
+        pytest.skip("Frappe / ERPNext source not found")
+
+    def squash(path):
+        with open(path, encoding="utf-8") as fh:
+            return re.sub(r"\s+", " ", fh.read())
+
+    assert (
+        'if data_field_options == "Email": if (self.owner in frappe.STANDARD_USERS)'
+        " and (data in frappe.STANDARD_USERS): continue for email_address in"
+        " split_emails(data): validate_email_address(email_address, throw=True)"
+    ) in squash(base_document)
+    assert "self.modified_by = frappe.session.user" in squash(
+        document
+    ) and "self.owner = self.modified_by" in squash(document)
+    assert "if not self.raised_by: self.raised_by = frappe.session.user" in squash(
+        issue
+    )
+    tree = ast.parse(open(utils, encoding="utf-8").read())
+    keep = [
+        n
+        for n in tree.body
+        if (isinstance(n, ast.FunctionDef) and n.name == "validate_email_address")
+        or (
+            isinstance(n, ast.Assign)
+            and getattr(n.targets[0], "id", "") == "EMAIL_MATCH_PATTERN"
+        )
+    ]
+    assert len(keep) == 2
+
+    class Thrown(Exception):
+        pass
+
+    def throw(msg, exc=None):
+        raise Thrown(msg)
+
+    from email.utils import getaddresses
+
+    shim = types.SimpleNamespace(
+        throw=throw,
+        _=lambda s: s,
+        utils=types.SimpleNamespace(escape_html=str),
+        InvalidEmailAddressError=Thrown,
+    )
+    ns = {"re": re, "getaddresses": getaddresses, "frappe": shim}
+    exec(compile(ast.Module(body=keep, type_ignores=[]), utils, "exec"), ns)
+    assert ns["EMAIL_MATCH_PATTERN"].pattern == EMAIL_MATCH_PATTERN.pattern
+    for value in ("Administrator", "Guest", USER, "", "a@b.invalid, c"):
+        assert ns["validate_email_address"](value) == _validate_email_address(value)
+        try:
+            ns["validate_email_address"](value, throw=True)
+            real = "ok"
+        except Thrown:
+            real = "raised"
+        try:
+            _validate_email_address(value, throw=True)
+            copy = "ok"
+        except InvalidEmailAddressError:
+            copy = "raised"
+        assert real == copy, value

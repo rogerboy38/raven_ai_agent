@@ -62,7 +62,28 @@ def publish(payload: Dict[str, Any], cross_link_url: Optional[str] = None) -> Op
     """Create an HD Ticket or Issue.  Returns the doc URL or None.
 
     Best-effort.  Caller wraps in try/except.
+
+    TASKS-475 second read F1: the ticket is created as Administrator, so it
+    carries no user. Frappe sets a new document's ``owner`` to the session
+    user at insert (an ``owner`` set beforehand is overwritten), and
+    ``raised_by`` (Data, options Email) is exempt from the e-mail check only
+    when the owner AND the value are Guest or Administrator. ERPNext's Issue
+    also fills an empty ``raised_by`` from the session user. Run as the user
+    who queued the job, the Issue would either carry that user or fail the
+    check and never be created. The previous session user is restored in
+    ``finally``. This runs in the ``publish_bug`` worker job only.
     """
+    previous_user = frappe.session.user
+    frappe.set_user("Administrator")
+    try:
+        return _publish_as_administrator(payload, cross_link_url)
+    finally:
+        frappe.set_user(previous_user)
+
+
+def _publish_as_administrator(
+    payload: Dict[str, Any], cross_link_url: Optional[str]
+) -> Optional[str]:
     subject = (
         f"[{payload.get('env')}][bug:{payload.get('fp')}] "
         f"{payload.get('bot') or '?'}/{payload.get('intent') or '?'} "
@@ -92,7 +113,7 @@ def publish(payload: Dict[str, Any], cross_link_url: Optional[str] = None) -> Op
                 "doctype": "Issue",
                 "subject": subject,
                 "description": body,
-                "raised_by": "Administrator",  # TASKS-475 G.2: no user carried
+                "raised_by": "Administrator",  # TASKS-475 G.2 / F1: no user carried
                 "priority": _issue_priority(payload.get("severity")),
             }).insert(ignore_permissions=True)
             return _site_url("Issue", doc.name)
