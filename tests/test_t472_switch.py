@@ -118,6 +118,12 @@ class TestSwitchOff:
         assert not any(m.called for m in seen.values())
         assert not fm.enqueue.called
 
+    def test_a_switch_that_cannot_be_read_is_never_on(self, fm):
+        fm.db.get_single_value = MagicMock(side_effect=RuntimeError("db down"))
+        seen = _run_off(fm, "@ai what are my open orders")
+        assert not any(m.called for m in seen.values())
+        assert not fm.enqueue.called
+
     def test_a_message_for_no_agent_reads_no_settings(self, fm):
         _switch(fm, enabled=1)
         from raven_ai_agent.api import agent as agent_mod
