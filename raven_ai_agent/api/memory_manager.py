@@ -61,13 +61,19 @@ class MemoryMixin:
             # Bot user doesn't have permission to access AI Memory
             return ""
 
-    def search_memories(self, query: str, limit: int = 5) -> List[Dict]:
-        """RAG: Search relevant memories using vector similarity with citations"""
+    def search_memories(self, query: str, limit: int = 5, ref: str = None) -> List[Dict]:
+        """RAG: Search relevant memories using vector similarity with citations
+
+        ``ref`` (TASKS-473b point 2): the request's ref, when the caller has
+        one; an embedding failure writes its one Error Log row with it, and
+        the keyword search below answers instead.
+        """
         # Try vector search first
         memories = []
         try:
             from raven_ai_agent.utils.vector_store import VectorStore
             vector_store = VectorStore(api_key=self._embedding_key())
+            vector_store.ref = ref
             memories = vector_store.search_similar(
                 user=self.user,
                 query=query,

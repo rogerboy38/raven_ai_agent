@@ -25,13 +25,29 @@ class VectorStoreUnavailable(ValueError):
     as before, for the callers that catch one)."""
 
 
+class EmbeddingFailed(Exception):
+    """An embedding request failed and its one Error Log row is written.
+
+    TASKS-473b point 2. Carries the ref and the status only: the SDK's own
+    message can echo the request, so it is not kept (raised ``from None``).
+    """
+
+    def __init__(self, ref: str, status: str):
+        self.ref = ref
+        self.status = status
+        super().__init__(f"embedding request failed (ref {ref}, {status})")
+
+
 class VectorStore:
     """Vector store for semantic memory search"""
     
     EMBEDDING_MODEL = "text-embedding-3-small"
     EMBEDDING_DIMENSIONS = 1536
     
-    def __init__(self, api_key: str = None):
+    def __init__(self, api_key: str = None, ref: str = None):
+        # TASKS-473b point 2: the request's ref, when the caller has one, for
+        # the row an embedding failure writes; else each failure gets its own.
+        self.ref = ref
         # TASKS-472 E.4: embeddings go to OpenAI only when OpenAI is the
         # default or fallback provider as set, with the key decrypted from AI
         # Agent Settings. The old read (`settings.openai_api_key`) handed the
@@ -45,21 +61,36 @@ class VectorStore:
             raise VectorStoreUnavailable("Vector search needs OpenAI as the default or fallback provider, with its key")
         self.client = OpenAI(api_key=api_key)
     
+    def _embed(self, input, pick):
+        """One embedding request; a failure writes ONE Error Log row.
+
+        TASKS-473b point 2. The row is written here, at the call site, after
+        the SDK has done its own retries: one failed request is one row
+        (E.5 style: provider, model, status, ref, exception class; no key,
+        no text), however many attempts the SDK made. A response that cannot
+        be read is a failure too ("parse error").
+        """
+        try:
+            response = self.client.embeddings.create(
+                model=self.EMBEDDING_MODEL,
+                input=input
+            )
+            return pick(response)
+        except Exception as exc:
+            from raven_ai_agent.api import ai_settings, llm_call
+            ref = self.ref or ai_settings.new_ref()
+            status = llm_call.log_provider_error(
+                "openai", self.EMBEDDING_MODEL, exc, ref
+            )
+            raise EmbeddingFailed(ref, status) from None
+
     def get_embedding(self, text: str) -> List[float]:
         """Generate embedding for text"""
-        response = self.client.embeddings.create(
-            model=self.EMBEDDING_MODEL,
-            input=text
-        )
-        return response.data[0].embedding
+        return self._embed(text, lambda r: r.data[0].embedding)
     
     def get_embeddings_batch(self, texts: List[str]) -> List[List[float]]:
         """Generate embeddings for multiple texts"""
-        response = self.client.embeddings.create(
-            model=self.EMBEDDING_MODEL,
-            input=texts
-        )
-        return [item.embedding for item in response.data]
+        return self._embed(texts, lambda r: [item.embedding for item in r.data])
     
     @staticmethod
     def cosine_similarity(a: List[float], b: List[float]) -> float:
@@ -229,6 +260,24 @@ def _switched_off():
     return ai_settings.api_switched_off()
 
 
+def _embedding_failed_answer(exc: "EmbeddingFailed") -> Dict:
+    """TASKS-473b point 2: what the APIs return after an embedding failure.
+
+    Its row is already written; the caller gets the bilingual provider
+    answer with that row's ref, and no exception (which Frappe would log a
+    second time, with the request in the traceback).
+    """
+    from raven_ai_agent.api import llm_call
+
+    failed = llm_call.ProviderCallFailed(exc.ref, [exc.status])
+    return {
+        "success": False,
+        "error": "PROVIDER_ERROR",
+        "error_ref": exc.ref,
+        "response": llm_call.provider_failed_reply(failed),
+    }
+
+
 def _store_or_answer():
     """(VectorStore, None), or (None, the answer) when it cannot be built.
 
@@ -260,7 +309,10 @@ def vector_search(user: str, query: str, limit: int = 5) -> List[Dict]:
     store, answer = _store_or_answer()
     if answer is not None:
         return answer
-    return store.search_similar(user, query, limit=int(limit))
+    try:
+        return store.search_similar(user, query, limit=int(limit))
+    except EmbeddingFailed as exc:
+        return _embedding_failed_answer(exc)
 
 
 @frappe.whitelist()
@@ -278,7 +330,10 @@ def store_with_embedding(
     store, answer = _store_or_answer()
     if answer is not None:
         return answer
-    return store.store_memory_with_embedding(user, content, importance, memory_type, source)
+    try:
+        return store.store_memory_with_embedding(user, content, importance, memory_type, source)
+    except EmbeddingFailed as exc:
+        return _embedding_failed_answer(exc)
 
 
 @frappe.whitelist()
@@ -290,7 +345,10 @@ def backfill_embeddings(user: str = None) -> Dict:
     store, answer = _store_or_answer()
     if answer is not None:
         return answer
-    count = store.update_missing_embeddings(user)
+    try:
+        count = store.update_missing_embeddings(user)
+    except EmbeddingFailed as exc:
+        return _embedding_failed_answer(exc)
     return {"updated": count}
 
 

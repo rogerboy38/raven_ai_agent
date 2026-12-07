@@ -153,7 +153,7 @@ class RaymondLucyAgentV2:
         try:
             from raven_ai_agent.api.agent import RaymondLucyAgent
             v1 = RaymondLucyAgent(self.user)
-            hits = v1.search_memories(query, limit=k) or []
+            hits = v1.search_memories(query, limit=k, ref=getattr(self, "error_ref", None)) or []
             normalised = []
             for h in hits:
                 if not isinstance(h, dict):
@@ -319,7 +319,7 @@ class RaymondLucyAgentV2:
         # Build context using V1 methods
         morning_briefing = v1_agent.get_morning_briefing()
         erpnext_context = v1_agent.get_erpnext_context(query)
-        relevant_memories = v1_agent.search_memories(query)
+        relevant_memories = v1_agent.search_memories(query, ref=getattr(self, "error_ref", None))
         memories_text = "\n".join([f"- {m['content']}" for m in relevant_memories])
         
         # ── Agentic-Design-Patterns: complexity-aware path ─────────────
