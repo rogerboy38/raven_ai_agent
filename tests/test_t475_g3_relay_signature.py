@@ -1,0 +1,236 @@
+"""TASKS-475 G.3: the relay refuses unsigned requests and a site without a secret.
+
+VM3 (A3): with the agent on, a guest request to ``api/openai_webhook.handler``
+with no ``X-Signature``, or on a site with no ``webhook_secret``, raised
+(``hmac.compare_digest(None, ...)`` / ``None.encode()``): a 500 and an Error
+Log row each time, whose traceback carried the request.
+
+The rule, in the order the handler checks:
+
+1. ``enabled`` 0 (or unreadable): 503 ``{"status": "refused", "reason":
+   "AI agent switched off"}`` before anything is read (unchanged);
+2. no ``webhook_secret`` set on the site: 503 ``{"status": "refused",
+   "reason": "relay not configured"}``, the body and the signature not read;
+3. a missing or wrong ``X-Signature``: 401 ``{"status": "refused",
+   "reason": "invalid signature"}``;
+4. a body it cannot read: 400 "bad request" (unchanged);
+5. then the key and the provider.
+
+Steps 2 and 3 write no Error Log row, show no message, read no key and call
+no provider; the handler returns, it never raises.
+
+DB-free (tests/conftest.py mocks frappe). ``requests.post`` is a stub. No
+test opens a socket.
+"""
+
+import hashlib
+import hmac
+import json
+from unittest.mock import MagicMock
+
+import pytest
+
+SECRET = "relay-signature-secret-2207"
+KEY = "sk-relay-SIGNATURE-1990"
+PROMPT = "the signed relay prompt 8128"
+OFF = {"status": "refused", "reason": "AI agent switched off"}
+NOT_CONFIGURED = {"status": "refused", "reason": "relay not configured"}
+UNSIGNED = {"status": "refused", "reason": "invalid signature"}
+BAD_REQUEST = {"status": "refused", "reason": "bad request"}
+
+
+def _sign(payload, secret=SECRET):
+    return hmac.new(secret.encode(), payload, hashlib.sha256).hexdigest()
+
+
+class Conf(dict):
+    """``frappe.get_conf()``: a dict whose missing keys read None as attributes."""
+
+    def __getattr__(self, name):
+        return self.get(name)
+
+
+@pytest.fixture()
+def fm(monkeypatch):
+    import frappe
+
+    state = {"enabled": 1}
+    payload = json.dumps({"prompt": PROMPT}).encode()
+    request = MagicMock(name="request")
+    request.get_data.return_value = payload
+    key_doc = MagicMock(name="third_party_api")
+    key_doc.get_password.return_value = KEY
+
+    def gsv(doctype, field, *a, **kw):
+        return {"enabled": state["enabled"]}.get(field)
+
+    monkeypatch.setattr(
+        frappe, "logger", MagicMock(return_value=MagicMock()), raising=False
+    )
+    monkeypatch.setattr(frappe, "log_error", MagicMock(name="log_error"), raising=False)
+    monkeypatch.setattr(
+        frappe, "throw", MagicMock(side_effect=Exception), raising=False
+    )
+    monkeypatch.setattr(frappe, "msgprint", MagicMock(name="msgprint"), raising=False)
+    monkeypatch.setattr(frappe.db, "get_single_value", MagicMock(side_effect=gsv))
+    monkeypatch.setattr(frappe.local, "response", {}, raising=False)
+    monkeypatch.setattr(frappe.local, "message_log", [], raising=False)
+    monkeypatch.setattr(frappe, "request", request, raising=False)
+    monkeypatch.setattr(
+        frappe,
+        "get_conf",
+        MagicMock(return_value=Conf(webhook_secret=SECRET)),
+        raising=False,
+    )
+    monkeypatch.setattr(
+        frappe,
+        "get_request_header",
+        MagicMock(return_value=_sign(payload)),
+        raising=False,
+    )
+    monkeypatch.setattr(
+        frappe, "get_doc", MagicMock(return_value=key_doc), raising=False
+    )
+    # a parse_json that reads bytes, so a signed request can reach the provider
+    monkeypatch.setattr(frappe, "parse_json", json.loads, raising=False)
+    frappe._t475_state = state
+    return frappe
+
+
+@pytest.fixture()
+def relay(monkeypatch):
+    from raven_ai_agent.api import openai_webhook
+
+    post = MagicMock(name="requests.post")
+    post.return_value.status_code = 200
+    post.return_value.json.return_value = {"choices": []}
+    monkeypatch.setattr(openai_webhook.requests, "post", post)
+    return openai_webhook, post
+
+
+def _nothing_else(fm, post):
+    assert not post.called, "the provider was called"
+    assert not fm.get_doc.called, "the relay key was read"
+    assert not fm.log_error.called, fm.log_error.call_args_list
+    assert not fm.throw.called and not fm.msgprint.called
+    assert fm.local.message_log == []
+
+
+# ------------------------------------------------------------ 401 ----------
+class TestUnsignedIs401:
+    @pytest.mark.parametrize(
+        "header",
+        [None, "", "0" * 64, "not-hex", "é" * 64, 12345],
+        ids=["missing", "empty", "zeros", "not-hex", "non-ascii", "not-a-string"],
+    )
+    def test_a_missing_or_wrong_signature(self, fm, relay, header):
+        mod, post = relay
+        fm.get_request_header.return_value = header
+        out = mod.handler()
+        assert out == UNSIGNED
+        assert fm.local.response["http_status_code"] == 401
+        _nothing_else(fm, post)
+
+    def test_the_signature_of_another_body(self, fm, relay):
+        mod, post = relay
+        fm.get_request_header.return_value = _sign(b'{"prompt": "other"}')
+        assert mod.handler() == UNSIGNED
+        _nothing_else(fm, post)
+
+    def test_a_signature_made_with_another_secret(self, fm, relay):
+        mod, post = relay
+        payload = fm.request.get_data.return_value
+        fm.get_request_header.return_value = _sign(payload, "another-secret")
+        assert mod.handler() == UNSIGNED
+        _nothing_else(fm, post)
+
+    @pytest.mark.parametrize("form", ["upper", "padded"])
+    def test_the_right_signature_in_another_form_is_refused(self, fm, relay, form):
+        mod, post = relay
+        sig = _sign(fm.request.get_data.return_value)
+        fm.get_request_header.return_value = (
+            sig.upper() if form == "upper" else f" {sig} "
+        )
+        assert mod.handler() == UNSIGNED
+        _nothing_else(fm, post)
+
+    def test_a_body_that_is_not_bytes(self, fm, relay):
+        mod, post = relay
+        fm.request.get_data.return_value = None
+        assert mod.handler() == UNSIGNED
+        _nothing_else(fm, post)
+
+    def test_unsigned_and_unreadable_is_401_not_400(self, fm, relay):
+        mod, post = relay
+        fm.request.get_data.return_value = b"not json"
+        fm.get_request_header.return_value = None
+        assert mod.handler() == UNSIGNED
+        _nothing_else(fm, post)
+
+
+# ------------------------------------------------------------ 503 ----------
+class TestNoSecretIs503:
+    @pytest.mark.parametrize(
+        "conf",
+        [
+            Conf(),
+            Conf(webhook_secret=None),
+            Conf(webhook_secret=""),
+            Conf(webhook_secret="   "),
+            Conf(webhook_secret=12345),
+        ],
+        ids=["absent", "none", "empty", "blank", "not-a-string"],
+    )
+    def test_every_request_is_refused(self, fm, relay, conf):
+        mod, post = relay
+        fm.get_conf.return_value = conf
+        out = mod.handler()
+        assert out == NOT_CONFIGURED
+        assert fm.local.response["http_status_code"] == 503
+        assert not fm.request.get_data.called and not fm.get_request_header.called
+        _nothing_else(fm, post)
+
+    def test_a_config_that_cannot_be_read(self, fm, relay):
+        mod, post = relay
+        fm.get_conf.side_effect = RuntimeError("no site config")
+        assert mod.handler() == NOT_CONFIGURED
+        assert fm.local.response["http_status_code"] == 503
+        _nothing_else(fm, post)
+
+    def test_no_secret_comes_before_the_signature(self, fm, relay):
+        mod, post = relay
+        fm.get_conf.return_value = Conf()
+        fm.get_request_header.return_value = None
+        assert mod.handler() == NOT_CONFIGURED
+
+
+# ------------------------------------------------ the rulings that stay -----
+class TestTheOrder:
+    @pytest.mark.parametrize("value", [0, "0"])
+    def test_switched_off_is_503_before_the_secret(self, fm, relay, value):
+        mod, post = relay
+        fm._t475_state["enabled"] = value
+        fm.get_conf.return_value = Conf()
+        fm.get_request_header.return_value = None
+        assert mod.handler() == OFF
+        assert fm.local.response["http_status_code"] == 503
+        assert not fm.get_conf.called and not fm.request.get_data.called
+        _nothing_else(fm, post)
+
+    def test_signed_but_unreadable_is_still_400(self, fm, relay):
+        mod, post = relay
+        body = b"[1, 2]"
+        fm.request.get_data.return_value = body
+        fm.get_request_header.return_value = _sign(body)
+        assert mod.handler() == BAD_REQUEST
+        assert fm.local.response["http_status_code"] == 400
+        _nothing_else(fm, post)
+
+    def test_signed_and_readable_is_relayed(self, fm, relay):
+        mod, post = relay
+        assert mod.handler() == {"choices": []}
+        assert post.call_count == 1
+        assert post.call_args.kwargs["json"]["messages"] == [
+            {"role": "user", "content": PROMPT}
+        ]
+        assert not fm.log_error.called and "http_status_code" not in fm.local.response

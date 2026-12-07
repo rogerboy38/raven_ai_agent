@@ -202,10 +202,11 @@ class TestUnchangedOtherwise:
         }
 
     def test_a_bad_signature_is_refused_as_before_with_no_row(self, fm, relay):
+        # TASKS-475 G.3: a plain 401 now instead of a raise; still no row.
         mod, post = relay
         fm.get_request_header.return_value = "0" * 64
-        with pytest.raises(Exception):
-            mod.handler()
+        assert mod.handler()["reason"] == "invalid signature"
+        assert fm.local.response["http_status_code"] == 401
         assert not post.called and not fm.log_error.called
 
     def test_each_failure_gets_its_own_ref(self, fm, relay):

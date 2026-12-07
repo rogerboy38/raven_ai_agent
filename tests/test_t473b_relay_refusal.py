@@ -19,7 +19,8 @@ body ``parse_json`` can read, so their tests below (and in
 ``parse_json`` with a shim that reads bytes. On a real request those paths
 are unreachable now.
 
-The switch (503) still comes first and a bad signature is refused as before.
+The switch (503) still comes first and a bad signature is refused (401 since
+TASKS-475 G.3).
 DB-free; ``requests.post`` is a stub. No test opens a socket.
 """
 
@@ -204,13 +205,14 @@ class TestOrderAndOtherPathsUnchanged:
         assert not post.called and not fm.log_error.called
 
     def test_a_bad_signature_is_still_refused_by_the_check(self, fm, relay):
+        # TASKS-475 G.3: refused with 401 and a plain status (it used to
+        # raise through frappe.throw); still no row and no provider call.
         mod, post = relay
         fm.get_request_header.return_value = "0" * 64
-        with pytest.raises(Exception):
-            mod.handler()
-        assert fm.throw.call_args.args == ("Invalid signature", fm.AuthenticationError)
+        out = mod.handler()
+        assert out == {"status": "refused", "reason": "invalid signature"}
+        assert fm.local.response["http_status_code"] == 401
         assert not post.called and not fm.log_error.called
-        assert "http_status_code" not in fm.local.response
 
     def test_a_readable_prompt_object_is_relayed(self, reads_bytes, relay):
         mod, post = relay

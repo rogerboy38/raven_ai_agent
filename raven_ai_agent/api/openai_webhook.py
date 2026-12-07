@@ -70,6 +70,51 @@ def _bad_request():
     return dict(RELAY_BAD_REQUEST)
 
 
+# TASKS-475 G.3: an unsigned request and a site without a secret are refused
+# with a plain status and no Error Log row (they used to raise: a 500 and a
+# row each time, and the row's traceback carried the request). Order of the
+# checks: enabled (503 "AI agent switched off") -> webhook_secret set (503
+# "relay not configured") -> X-Signature present and right (401 "invalid
+# signature") -> a readable body (400 "bad request") -> the key -> the
+# provider.
+RELAY_NOT_CONFIGURED = {"status": "refused", "reason": "relay not configured"}
+RELAY_UNSIGNED = {"status": "refused", "reason": "invalid signature"}
+
+
+def _refuse(code, body):
+    frappe.local.response["http_status_code"] = code
+    return dict(body)
+
+
+def _webhook_secret():
+    """The site's ``webhook_secret`` as bytes; None when it is not set.
+
+    Only a non-empty string counts: a missing key, None, "" (or blank) and
+    a value that is not a string are "not set".
+    """
+    try:
+        secret = getattr(frappe.get_conf(), "webhook_secret", None)
+    except Exception:
+        return None
+    if not isinstance(secret, str) or not secret.strip():
+        return None
+    return secret.encode()
+
+
+def _signature_ok(secret, payload):
+    """True only for an ``X-Signature`` equal to the body's HMAC-SHA256 hex."""
+    try:
+        signature = frappe.get_request_header("X-Signature")
+        if not isinstance(signature, str) or not signature:
+            return False
+        if not isinstance(payload, (bytes, bytearray)):
+            return False
+        computed = hmac.new(secret, bytes(payload), hashlib.sha256).hexdigest()
+        return hmac.compare_digest(signature.encode("utf-8"), computed.encode())
+    except Exception:
+        return False
+
+
 def _relay_switched_off():
     from raven_ai_agent.api import ai_settings
 
@@ -85,19 +130,15 @@ def handler():
     if off is not None:
         return off
 
-    # Security: Verify HMAC signature
-    secret = frappe.get_conf().webhook_secret
-    signature = frappe.get_request_header("X-Signature")
+    # Security: Verify HMAC signature (TASKS-475 G.3). No webhook_secret on
+    # the site: 503, before the body is read. A missing or wrong signature:
+    # 401. Neither writes a row, shows a message or calls the provider.
+    secret = _webhook_secret()
+    if secret is None:
+        return _refuse(503, RELAY_NOT_CONFIGURED)
     payload = frappe.request.get_data()
-    
-    computed_sig = hmac.new(
-        secret.encode(),
-        payload,
-        hashlib.sha256
-    ).hexdigest()
-    
-    if not hmac.compare_digest(signature, computed_sig):
-        frappe.throw("Invalid signature", frappe.AuthenticationError)
+    if not _signature_ok(secret, payload):
+        return _refuse(401, RELAY_UNSIGNED)
 
     # Process OpenAI request
     data = _read_body(payload)
