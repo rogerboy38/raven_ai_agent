@@ -20,7 +20,8 @@ def _install_stubs():
     if "frappe" not in sys.modules:
         fake = types.ModuleType("frappe")
         fake.conf = {}
-        fake.logger = lambda: types.SimpleNamespace(debug=lambda *a, **kw: None)
+        fake.logger = lambda: types.SimpleNamespace(debug=lambda *a, **kw: None,
+                                                  warning=lambda *a, **kw: None)
         fake.log_error = lambda *a, **kw: None
         pw = types.ModuleType("frappe.utils.password")
         pw.get_decrypted_password = lambda *a, **kw: None
@@ -81,32 +82,33 @@ class TestProviderSelection(unittest.TestCase):
 
 
 class TestMiniMaxModelFallback(unittest.TestCase):
-    """The key implies the model; a stale stored value must not outrank it."""
+    """TASKS-472 E.3 (27cba29): the model is AI Agent Settings.minimax_model when
+    it is in MiniMaxProvider.MODELS, else MiniMax-M3. The key prefix no longer
+    chooses: the retired IDs the prefix used to pick answer HTTP 404."""
 
     def mm(self, **settings):
         settings.setdefault("minimax_group_id", "1")
         return MiniMaxProvider(settings)
 
-    def test_coding_plan_key_chooses_m21(self):
+    def test_coding_plan_key_does_not_choose_the_model(self):
         self.assertEqual(self.mm(minimax_api_key="sk-cp-abc123").default_model,
-                         "MiniMax-M2.1")
+                         "MiniMax-M3")
 
-    def test_regular_key_chooses_m2(self):
+    def test_regular_key_does_not_choose_the_model(self):
         self.assertEqual(self.mm(minimax_api_key="abc123").default_model,
-                         "MiniMax-M2")
+                         "MiniMax-M3")
 
-    def test_stale_stored_model_does_not_beat_the_cp_key(self):
-        # This is the regression: the shipped Select options were
-        # "abab6.5-chat/abab5.5-chat", so a saved value was guaranteed stale
-        # and used to win.
-        self.assertEqual(
-            self.mm(minimax_api_key="sk-cp-abc", minimax_model="abab6.5-chat").default_model,
-            "MiniMax-M2.1")
+    def test_listed_stored_model_wins_for_either_key(self):
+        for key in ("sk-cp-abc", "abc"):
+            self.assertEqual(
+                self.mm(minimax_api_key=key, minimax_model="MiniMax-M3.1-Flash").default_model,
+                "MiniMax-M3.1-Flash")
 
-    def test_stale_stored_model_does_not_beat_a_regular_key(self):
-        self.assertEqual(
-            self.mm(minimax_api_key="abc", minimax_model="abab5.5-chat").default_model,
-            "MiniMax-M2")
+    def test_retired_stored_model_falls_back_to_m3(self):
+        for stale in ("abab6.5-chat", "MiniMax-M2.1", "MiniMax-M2"):
+            self.assertEqual(
+                self.mm(minimax_api_key="sk-cp-abc", minimax_model=stale).default_model,
+                "MiniMax-M3")
 
     def test_model_equals_default_model_on_construction(self):
         p = self.mm(minimax_api_key="sk-cp-x")

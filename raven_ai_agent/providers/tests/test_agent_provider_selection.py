@@ -37,8 +37,8 @@ class TestAgentProviderSelection(unittest.TestCase):
         a = self.agent_with({"default_provider": "MiniMax",
                              "minimax_api_key": "sk-cp-abc", "minimax_group_id": "1"})
         self.assertIsInstance(a.provider, MiniMaxProvider)
-        # and the key-derived model, not a stored one
-        self.assertEqual(a.provider.default_model, "MiniMax-M2.1")
+        # TASKS-472 E.3: the key prefix no longer chooses the model
+        self.assertEqual(a.provider.default_model, "MiniMax-M3")
 
     def test_openai_is_selected_when_named(self):
         a = self.agent_with({"default_provider": "OpenAI", "openai_api_key": "sk-test"})
@@ -72,7 +72,7 @@ class TestAgentProviderSelection(unittest.TestCase):
         mm = self.agent_with({"default_provider": "MiniMax", "minimax_api_key": "sk-cp-abc",
                               "minimax_group_id": "1", "model": "gpt-4o-mini"})
         self.assertIsNone(mm.model, "an OpenAI model name must not reach MiniMax")
-        self.assertEqual(mm.provider.default_model, "MiniMax-M2.1")
+        self.assertEqual(mm.provider.default_model, "MiniMax-M3")
 
         oa = self.agent_with({"default_provider": "OpenAI", "openai_api_key": "sk-test",
                               "model": "gpt-4o"})
