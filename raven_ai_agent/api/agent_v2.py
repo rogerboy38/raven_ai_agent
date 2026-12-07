@@ -552,36 +552,55 @@ def process_message_v2(message: str, conversation_history: str = None, provider:
 
 @frappe.whitelist()
 def get_available_providers() -> Dict:
-    """List available and configured providers"""
-    settings = frappe.get_single("AI Agent Settings")
-    
+    """List available and configured providers.
+
+    TASKS-475 second read F4: the switch first. Off (or unreadable, E.4),
+    it answers like every whitelisted API and reads no settings and no secret.
+    On, a stored secret that will not decrypt answers that provider as not
+    configured and ``unreadable``: no 500, Frappe's message is taken out of
+    the message log, and the first such failure writes the one E.4 row
+    (through ``error_rows``) whose ref comes back as ``error_ref``. Booleans
+    only: no secret leaves.
+    """
+    from raven_ai_agent.api import ai_settings
+
+    off = ai_settings.api_switched_off()
+    if off is not None:
+        return off
+    try:
+        settings = frappe.get_single(ai_settings.SETTINGS_DOCTYPE)
+    except Exception as exc:
+        return ai_settings.unreadable_api_response(
+            ai_settings.AISettingsUnavailable(ai_settings.SETTINGS_DOCTYPE, exc)
+        )
+
+    error_ref = None
+
+    def provider(name, fieldname, models):
+        nonlocal error_ref
+        out = {"name": name, "configured": False, "models": models}
+        try:
+            out["configured"] = bool(ai_settings._read_secret(settings, fieldname))
+        except ai_settings.AISettingsUnavailable as exc:
+            out["unreadable"] = True
+            if error_ref is None:
+                error_ref = ai_settings.report_settings_failure(exc)
+        return out
+
     providers = {
-        "openai": {
-            "name": "OpenAI",
-            "configured": bool(settings.get_password("openai_api_key") if hasattr(settings, "openai_api_key") else None),
-            "models": ["gpt-4o", "gpt-4o-mini", "gpt-4-turbo"]
-        },
-        "deepseek": {
-            "name": "DeepSeek",
-            "configured": bool(settings.get_password("deepseek_api_key") if hasattr(settings, "deepseek_api_key") else None),
-            "models": ["deepseek-chat", "deepseek-reasoner"]
-        },
-        "claude": {
-            "name": "Claude",
-            "configured": bool(settings.get_password("claude_api_key") if hasattr(settings, "claude_api_key") else None),
-            "models": ["claude-3-5-sonnet", "claude-3-opus"]
-        },
-        "minimax": {
-            "name": "MiniMax",
-            "configured": bool(settings.get_password("minimax_api_key") if hasattr(settings, "minimax_api_key") else None),
-            "models": ["MiniMax-M3", "MiniMax-M3.1-Flash"]
-        }
+        "openai": provider("OpenAI", "openai_api_key", ["gpt-4o", "gpt-4o-mini", "gpt-4-turbo"]),
+        "deepseek": provider("DeepSeek", "deepseek_api_key", ["deepseek-chat", "deepseek-reasoner"]),
+        "claude": provider("Claude", "claude_api_key", ["claude-3-5-sonnet", "claude-3-opus"]),
+        "minimax": provider("MiniMax", "minimax_api_key", ["MiniMax-M3", "MiniMax-M3.1-Flash"]),
     }
-    
-    return {
+
+    out = {
         "default": getattr(settings, "default_provider", "OpenAI"),
-        "providers": providers
+        "providers": providers,
     }
+    if error_ref is not None:
+        out["error_ref"] = error_ref
+    return out
 
 
 
