@@ -370,3 +370,100 @@ class TestMultimodalNoEnvironmentKey:
         fm.get_doc = MagicMock(return_value=doc)
         assert MultimodalIngest("user-one").client is None
         assert openai_stub == []
+
+
+# ---------------------------------------------------------------------------
+# Finding 6: V2 writes the "not configured" row when no provider can be built
+# ---------------------------------------------------------------------------
+
+QUERY = "what is the weather of the plant today"
+
+
+def _keyless(fm, **fields):
+    doc = SettingsDoc(**fields)
+    doc.secrets = {}
+    fm.get_single = MagicMock(return_value=doc)
+    fm.get_roles = MagicMock(return_value=[])
+    fm.get_all = MagicMock(return_value=[])
+    fm.get_list = MagicMock(return_value=[])
+    return doc
+
+
+def _rows(fm):
+    return [(c.kwargs.get("title"), c.kwargs.get("message", "")) for c in fm.log_error.call_args_list]
+
+
+class TestV2ProviderNotBuilt:
+    def test_one_not_configured_row_and_the_fixed_bilingual_reply(self, fm, minimax_stub):
+        sent, _ = minimax_stub
+        _keyless(fm)
+        from raven_ai_agent.api.agent_v2 import RaymondLucyAgentV2
+        from raven_ai_agent.api.llm_call import ProviderCallFailed, provider_failed_reply
+
+        res = RaymondLucyAgentV2("user-one").process_query(QUERY)
+        assert sent == []
+        rows = _rows(fm)
+        assert len(rows) == 1
+        title, message = rows[0]
+        assert title == "AI provider error (minimax)"
+        assert "status: not configured" in message and "exception: ValueError" in message
+        ref = message.split("ref: ")[1].split("\n")[0]
+        assert res["success"] is False and res["provider"] == "unavailable"
+        assert res["response"] == provider_failed_reply(ProviderCallFailed(ref, ["not configured"]))
+        assert "Detail" not in res["response"] and "minimax_api_key" not in res["response"]
+        assert "No se pudo" not in res["response"] and "no está configurado" in res["response"]
+
+    def test_default_and_fallback_unbuilt_give_two_rows_with_one_ref(self, fm, minimax_stub):
+        _keyless(fm, fallback_provider="OpenAI")
+        from raven_ai_agent.api.agent_v2 import RaymondLucyAgentV2
+
+        res = RaymondLucyAgentV2("user-one").process_query(QUERY)
+        rows = _rows(fm)
+        assert [t for t, _ in rows] == ["AI provider error (minimax)", "AI provider error (openai)"]
+        refs = {m.split("ref: ")[1].split("\n")[0] for _, m in rows}
+        assert len(refs) == 1 and f"`{refs.pop()}`" in res["response"]
+
+    def test_v1_and_v2_answer_alike(self, fm, minimax_stub):
+        _keyless(fm)
+        from raven_ai_agent.api.agent import RaymondLucyAgent
+        from raven_ai_agent.api.agent_v2 import RaymondLucyAgentV2
+
+        v2 = RaymondLucyAgentV2("user-one").process_query(QUERY)["response"]
+        v1 = RaymondLucyAgent("user-one").process_query(QUERY)["response"]
+        (_, m2), (_, m1) = _rows(fm)
+        ref2, ref1 = (m.split("ref: ")[1].split("\n")[0] for m in (m2, m1))
+        assert v2.replace(ref2, "REF") == v1.replace(ref1, "REF")
+        assert m2.replace(ref2, "REF") == m1.replace(ref1, "REF")
+
+    def test_building_the_agent_alone_writes_no_row(self, fm, minimax_stub):
+        _keyless(fm)
+        from raven_ai_agent.api.agent_v2 import RaymondLucyAgentV2
+
+        agent = RaymondLucyAgentV2("user-one")
+        assert agent.provider is None and not fm.log_error.called
+
+
+class TestMiniMaxNamesTheRealField:
+    def test_the_not_configured_message_names_minimax_api_key(self, fm):
+        from raven_ai_agent.providers import minimax
+
+        with pytest.raises(ValueError) as exc:
+            minimax.MiniMaxProvider({"minimax_model": "MiniMax-M3"})
+        assert "minimax_api_key" in str(exc.value) and "minimax_cp_key" not in str(exc.value)
+
+    def test_no_secret_lookup_names_a_field_the_doctype_lacks(self, fm, monkeypatch):
+        from raven_ai_agent.providers import minimax
+
+        fields = []
+        real = minimax.resolve_secret
+
+        def spy(settings, **kw):
+            fields.append(kw["db_field"])
+            return real(settings, **kw)
+
+        monkeypatch.setattr(minimax, "resolve_secret", spy)
+        with pytest.raises(ValueError):
+            minimax.MiniMaxProvider({})
+        assert fields and set(fields) == {"minimax_api_key"}
+        # a Coding Plan key a site stores in its own minimax_cp_key is still used
+        assert minimax.MiniMaxProvider({"minimax_cp_key": "sk-cp-TEST-6666"}).api_key == "sk-cp-TEST-6666"

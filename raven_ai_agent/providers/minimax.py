@@ -59,9 +59,11 @@ class MiniMaxProvider(LLMProvider):
         super().__init__(settings)
 
         # Prefer Coding Plan key (sk-cp-...) when available; fall back to regular.
+        # The message names minimax_api_key, the field AI Agent Settings has;
+        # minimax_cp_key is read only where a site added it.
         api_key = resolve_secret(
             settings,
-            db_field="minimax_cp_key",
+            db_field="minimax_api_key",
             settings_keys=("minimax_cp_key", "minimax_api_key"),
             label="MiniMax API key (CP or regular)",
             required=False,

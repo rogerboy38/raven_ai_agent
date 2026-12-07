@@ -61,6 +61,10 @@ class RaymondLucyAgentV2:
         self.cost_monitor = CostMonitor()
         self.provider = None
         self._provider_error = None
+        # (provider, exception) for each provider that could not be built; the
+        # "not configured" rows are written when an answer needs a provider
+        # (_provider_unavailable_response), as V1's call_llm does.
+        self._provider_build_failures = []
         from raven_ai_agent.api.llm_call import LoggedProvider
         try:
             # Logged (TASKS-472 E.5): calls made on it by the patterns layer
@@ -68,6 +72,7 @@ class RaymondLucyAgentV2:
             self.provider = LoggedProvider(get_provider(provider_name.lower(), self.settings), provider_name.lower())
             frappe.logger().info(f"[AI Agent V2] Using provider: {provider_name}")
         except Exception as e:
+            self._provider_build_failures.append((provider_name.lower(), e))
             # Fallback to configured fallback provider
             fallback = self.settings.get("fallback_provider")
             if fallback and fallback != provider_name:
@@ -75,6 +80,7 @@ class RaymondLucyAgentV2:
                     frappe.logger().warning(f"[AI Agent V2] Primary provider failed, using fallback: {fallback}")
                     self.provider = LoggedProvider(get_provider(fallback.lower(), self.settings), fallback.lower())
                 except Exception as e2:
+                    self._provider_build_failures.append((fallback.lower(), e2))
                     self._provider_error = f"primary: {e} | fallback: {e2}"
             else:
                 self._provider_error = str(e)
@@ -153,17 +159,35 @@ class RaymondLucyAgentV2:
         return self.provider.name if self.provider is not None else "unavailable"
 
     def _provider_unavailable_response(self) -> Dict:
+        """No provider could be built: the same row and reply as V1's call_llm.
+
+        TASKS-472 (second read, finding 6): one provider-error row per
+        provider in use that could not be built (status "not configured",
+        the exception class only, one ref shared by the rows), and the fixed
+        bilingual sentence with that ref. The exception text is never shown.
+        """
+        from raven_ai_agent.api import ai_settings
+        from raven_ai_agent.api.llm_call import (
+            NOT_CONFIGURED,
+            ProviderCallFailed,
+            _model_for,
+            log_provider_error,
+            provider_failed_reply,
+        )
+
+        ref = ai_settings.new_ref()
+        failures = self._provider_build_failures or [
+            ("unavailable", RuntimeError("no provider"))
+        ]
+        statuses = [
+            log_provider_error(
+                name, _model_for(self.settings, name), exc, ref, status=NOT_CONFIGURED
+            )
+            for name, exc in failures
+        ]
         return {
             "success": False,
-            "response": (
-                "⚠️ No LLM provider is configured, so I can only run skill commands "
-                "right now. / No hay proveedor LLM configurado; por ahora solo puedo "
-                "ejecutar comandos de skills.\n\n"
-                "Admin: check the Default AI Provider and its key in AI Agent "
-                "Settings. / Administrador: revise el proveedor de IA "
-                "predeterminado y su clave en AI Agent Settings.\n"
-                f"Detail: {self._provider_error}"
-            ),
+            "response": provider_failed_reply(ProviderCallFailed(ref, statuses)),
             "autonomy_level": 1,
             "context_used": {"provider_error": True},
             "provider": "unavailable",
