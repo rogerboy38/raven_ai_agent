@@ -133,6 +133,100 @@ class LoggedProvider:
         )
 
 
+class FallbackProvider(LoggedProvider):
+    """The request's provider: ``default_provider``, then ``fallback_provider``.
+
+    TASKS-473 (second read, finding 1). V2's semantic stage and intelligence
+    pre-step call ``chat`` on this one object. When the default fails (its
+    row written with the request's ``ref``), the same call is made to the
+    fallback (built on first need; a fallback that cannot be built writes its
+    "not configured" row with that ref). Only when both fail is the call
+    counted in ``exhausted``: the caller stops there, with that one ref.
+    Without a fallback, a failing call is counted at once.
+    """
+
+    def __init__(
+        self,
+        inner,
+        name: str,
+        ref: str = None,
+        failures: list = None,
+        exhausted: list = None,
+        fallback_name: str = None,
+        settings: dict = None,
+        factory=None,
+    ):
+        super().__init__(inner, name, ref, failures)
+        self.exhausted = exhausted
+        self._fallback_name = fallback_name
+        self._settings = settings or {}
+        self._factory = factory
+        self._fallback = None
+        self._fallback_built = False
+
+    def fallback(self):
+        """The fallback as a LoggedProvider (built once), or None."""
+        if not self._fallback_name or self._factory is None:
+            return None
+        if not self._fallback_built:
+            self._fallback_built = True
+            name = self._fallback_name
+            try:
+                self._fallback = LoggedProvider(
+                    self._factory(name, self._settings), name, self.ref, self.failures
+                )
+            except Exception as exc:
+                status = log_provider_error(
+                    name,
+                    requested_model(self._settings, name),
+                    exc,
+                    self.ref or ai_settings.new_ref(),
+                    status=NOT_CONFIGURED,
+                )
+                if isinstance(self.failures, list):
+                    self.failures.append(status)
+        return self._fallback
+
+    def _count_exhausted(self, exc):
+        if isinstance(self.exhausted, list):
+            self.exhausted.append(classify(exc))
+
+    def chat(
+        self, messages, model=None, temperature=0.3, max_tokens=2000, stream=False
+    ):
+        try:
+            return super().chat(
+                messages,
+                model=model,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                stream=stream,
+            )
+        except Exception as first:
+            fallback = self.fallback()
+            if fallback is None:
+                self._count_exhausted(first)
+                raise
+        try:
+            # The fallback asks for its own model: ``model`` named the default's.
+            return fallback.chat(
+                messages, temperature=temperature, max_tokens=max_tokens, stream=stream
+            )
+        except Exception as exc:
+            self._count_exhausted(exc)
+            raise
+
+    def chat_with_reasoning(self, messages, temperature=0.3, max_tokens=4000):
+        # DeepSeek's reasoning call has no fallback: a failure is final.
+        try:
+            return super().chat_with_reasoning(
+                messages, temperature=temperature, max_tokens=max_tokens
+            )
+        except Exception as exc:
+            self._count_exhausted(exc)
+            raise
+
+
 def _model_for(settings: dict, name: str):
     """`model` in AI Agent Settings is the OpenAI model name (edc23f9)."""
     return settings.get("model") if name == "openai" else None

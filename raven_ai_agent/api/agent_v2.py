@@ -67,19 +67,30 @@ class RaymondLucyAgentV2:
         # stage asks a provider again, and the user is shown this ref.
         self.error_ref = ai_settings.new_ref()
         self.provider_failures = []
+        # TASKS-473 (second read, finding 1): the calls (semantic stage,
+        # intelligence pre-step) on which the default AND the fallback both
+        # failed. Only then does the request stop with error_ref.
+        self.provider_exhausted = []
         # (provider, exception) for each provider that could not be built; the
         # "not configured" rows are written when an answer needs a provider
         # (_provider_unavailable_response), as V1's call_llm does.
         self._provider_build_failures = []
-        from raven_ai_agent.api.llm_call import LoggedProvider
+        from raven_ai_agent.api.llm_call import FallbackProvider
         try:
             # Logged (TASKS-472 E.5): calls made on it by the patterns layer
-            # and the dispatcher's semantic stage write their rows too.
-            self.provider = LoggedProvider(
+            # and the dispatcher's semantic stage write their rows too. A
+            # failing call is asked again of the fallback provider, within
+            # the same stage and with the same ref (finding 1).
+            others = [n for n in in_use if n != provider_name.lower()]
+            self.provider = FallbackProvider(
                 get_provider(provider_name.lower(), self.settings),
                 provider_name.lower(),
                 self.error_ref,
                 self.provider_failures,
+                exhausted=self.provider_exhausted,
+                fallback_name=others[0] if others else None,
+                settings=self.settings,
+                factory=get_provider,
             )
             frappe.logger().info(f"[AI Agent V2] Using provider: {provider_name}")
         except Exception as e:
@@ -89,11 +100,13 @@ class RaymondLucyAgentV2:
             if fallback and fallback != provider_name:
                 try:
                     frappe.logger().warning(f"[AI Agent V2] Primary provider failed, using fallback: {fallback}")
-                    self.provider = LoggedProvider(
+                    # Already the fallback: a failing call is final.
+                    self.provider = FallbackProvider(
                         get_provider(fallback.lower(), self.settings),
                         fallback.lower(),
                         self.error_ref,
                         self.provider_failures,
+                        exhausted=self.provider_exhausted,
                     )
                 except Exception as e2:
                     self._provider_build_failures.append((fallback.lower(), e2))
@@ -351,8 +364,9 @@ class RaymondLucyAgentV2:
                 frappe.logger().debug(
                     f"[AI Agent V2] IntelligenceLayer pre-step skipped: {exc}"
                 )
-        if self.provider_failures:
-            # TASKS-473 F.5 (5): a provider call above failed and wrote its
+        if getattr(self, "provider_exhausted", None):
+            # TASKS-473 F.5 (5): a provider call above failed on the default
+            # and on the fallback (second read, finding 1), each writing its
             # row with error_ref; stop here instead of asking again.
             return self.provider_failure_response()
 

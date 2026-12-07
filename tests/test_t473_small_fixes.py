@@ -400,7 +400,9 @@ class TestV2OneRefPerFailure:
         from raven_ai_agent.api.agent_v2 import RaymondLucyAgentV2
 
         agent = RaymondLucyAgentV2("user-one")
+        # an earlier stage's call failed on the default and the fallback
         agent.provider_failures.append("HTTP 404")
+        agent.provider_exhausted.append("HTTP 404")
         res = agent.process_query(QUERY)
         assert sent == [] and res["error_ref"] == agent.error_ref
         assert f"`{agent.error_ref}`" in res["response"]
