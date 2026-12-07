@@ -4,6 +4,11 @@
     the intelligence pre-step, the same call is asked of the fallback
     provider within that stage, with the request's one ref. Only when both
     fail does the request stop, with the failure reply and that ref.
+(2) A mention after a paragraph break (Shift+Enter in Raven's editor makes
+    a new paragraph) routes: block elements are separated by a line break
+    in the routing text. The sensor alert is still refused exactly.
+(3) "@iot_sensor_bot", the IoT bot's own Raven name (the mention Raven's
+    @-picker inserts), routes to IoT like "@iot", in the gate and the routing.
 
 DB-free (tests/conftest.py mocks frappe). The fixtures are those of
 test_t473_small_fixes: MiniMax is the real provider class with
@@ -372,4 +377,57 @@ class TestSensorAlertStillRefused:
     )
     def test_the_alert_routes_nothing(self, fm, text):
         assert _route_html(text)[0] == set()
+        assert not fm.get_doc.called and not fm.db.get_single_value.called
+
+
+# ------------------------------------------------------------------- (3) --
+PICKER = (
+    '<p><span class="mention" data-type="userMention" data-id="iot_sensor_bot"'
+    ' data-label="iot_sensor_bot">@iot_sensor_bot</span> status</p>'
+)
+
+
+class TestIotSensorBotHandle:
+    @pytest.mark.parametrize(
+        "html",
+        [
+            "<p>@iot_sensor_bot status</p>",
+            "<p>@IoT_Sensor_Bot status</p>",
+            "<p>please ask @iot_sensor_bot status</p>",
+            "<p>Hi team</p><p>@iot_sensor_bot status</p>",
+            PICKER,
+        ],
+    )
+    def test_routes_to_iot_with_the_handle_stripped(self, fm, html):
+        reached, mocks = _route_html(html)
+        assert reached == {"iot"}
+        query = mocks["iot"].return_value.process_command.call_args.args[0]
+        assert "@" not in query and query.endswith("status")
+
+    def test_alone_asks_for_help(self, fm):
+        reached, mocks = _route_html("<p>@iot_sensor_bot</p>")
+        assert reached == {"iot"}
+        assert mocks["iot"].return_value.process_command.call_args.args[0] == "help"
+
+    def test_the_gate_says_yes(self):
+        from raven_ai_agent.api.agent import _agent_addressed, _message_plain_text
+
+        assert _agent_addressed("@iot_sensor_bot status") is True
+        assert _agent_addressed(_message_plain_text(PICKER)) is True
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "@iot_sensor_bots status",
+            "@iot_sensor status",
+            "x@iot_sensor_bot status",
+            "write to @iot_sensor_bot.invalid",
+            "iot_sensor_bot status",
+        ],
+    )
+    def test_near_misses_route_nothing(self, fm, text):
+        from raven_ai_agent.api.agent import _agent_addressed
+
+        assert _agent_addressed(text) is False
+        assert _route_html(f"<p>{text}</p>")[0] == set()
         assert not fm.get_doc.called and not fm.db.get_single_value.called

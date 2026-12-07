@@ -399,9 +399,11 @@ class RaymondLucyAgent(
 # routes nothing. A mention is "@" + handle as a whole token, any case: not
 # inside a word or an address ("@aircraft", "@iot_x", "x@iot", "@iot.invalid").
 _START_MENTIONS = ("ai", "payment")
+# "iot_sensor_bot" (second read, finding 3) is the IoT bot's own Raven name,
+# the mention Raven's @-picker inserts; it routes like "@iot".
 _BOT_MENTIONS = (
     "sales_order_bot", "sales_order_follow_up", "rnd_bot", "executive", "iot",
-    "manufacturing", "mfg", "workflow", "orchestrator", "pipeline",
+    "iot_sensor_bot", "manufacturing", "mfg", "workflow", "orchestrator", "pipeline",
 )
 _MENTION_RE = {
     handle: re.compile(rf"(?<![\w.@])@{handle}(?![\w@-]|\.\w)", re.IGNORECASE)
@@ -792,9 +794,11 @@ def handle_raven_message(doc=None, method=None):
                 query = "helicopter"
             bot_name = "executive"
 
-        # Check for @iot bot
-        elif _mentions(plain_text, "iot"):
-            query = plain_text.lower().replace("@iot", "").strip()
+        # Check for @iot bot (or @iot_sensor_bot, its own Raven name: finding 3)
+        elif _mentions(plain_text, "iot") or _mentions(plain_text, "iot_sensor_bot"):
+            query = (
+                plain_text.lower().replace("@iot_sensor_bot", "").replace("@iot", "").strip()
+            )
             if not query:
                 query = "help"
             bot_name = "iot"
