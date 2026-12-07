@@ -162,6 +162,12 @@ BARE_WORDS = [
     "@ai-bot status",
     "hello @ai",
     "hello @payment",
+    "@workflows run",
+    "@pipelines status",
+    "@orchestrators",
+    "@mfgs",
+    "@rnd_bots",
+    "@sales_order_bots",
 ]
 
 
@@ -209,6 +215,13 @@ class TestBareWordsRouteNothing:
             if c.args and isinstance(c.args[0], dict)
         ]
         assert posted == [] and not fm.get_doc.return_value.send_message.called
+
+    @pytest.mark.parametrize("text", BARE_WORDS)
+    def test_the_routing_takes_no_bare_word_with_pipeline_v2_on(self, fm, text):
+        fm._t473_state["v2"] = 1
+        with patch("raven_ai_agent.api.agent._agent_addressed", return_value=True):
+            reached = _route(fm, text)
+        assert reached == set(), f"{text!r} reached {reached}"
 
     def test_bare_word_with_unreadable_settings_gets_no_error_reply(self, fm):
         fm.get_single.side_effect = RuntimeError("db gone")
