@@ -6,6 +6,10 @@ it is refused with a plain status (HTTP 503 and ``{"status": "refused"}``)
 before anything is read from the request: no signature check, no key read,
 nothing relayed. Its hard-coded base URL stays as it was.
 
+The "on" tests reach the post only through a ``parse_json`` shim that reads
+bytes; since the ruling of 7 Dec a real request (bytes, which Frappe's
+``parse_json`` does not parse) is refused with 400 and relays nothing.
+
 ``RAVEN_INTELLIGENCE_LAYER`` is read nowhere: the intelligence layer is on
 only when AI Agent Settings.intelligence_layer_enabled is set.
 
@@ -60,6 +64,10 @@ def fm(monkeypatch):
     monkeypatch.setattr(
         frappe, "get_request_header", MagicMock(return_value=sig), raising=False
     )
+    # A parse_json that reads BYTES. Frappe 16.17.5's parses only str, so on a
+    # real request the relay refuses the body with 400 before any of the
+    # paths below (ruling of 7 Dec, test_t473b_relay_refusal.py). This shim
+    # is the only way to reach them: they are unreachable on a real request.
     monkeypatch.setattr(frappe, "parse_json", json.loads, raising=False)
     monkeypatch.setattr(
         frappe, "get_doc", MagicMock(return_value=key_doc), raising=False

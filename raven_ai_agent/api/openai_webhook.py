@@ -29,6 +29,15 @@ RELAY_MODEL = "gpt-4"
 RELAY_PROVIDER = "openai relay"
 RELAY_FAILED = {"status": "failed", "reason": "AI provider error"}
 
+# TASKS-473b (ruling of 7 Dec, relay honest refusal): a body the relay cannot
+# read as a JSON object with a prompt (bytes that parse_json leaves unparsed,
+# invalid JSON, not an object, no prompt) is refused with HTTP 400 and this
+# plain status: no key read, no provider call, no row. The relay passes
+# request.get_data() (bytes) and Frappe's parse_json parses only str, so a
+# real request is refused here. The bytes are deliberately NOT decoded: the
+# relay stays non-relaying (its removal is a backlog point).
+RELAY_BAD_REQUEST = {"status": "refused", "reason": "bad request"}
+
 
 class RelayHTTPError(Exception):
     """The provider answered with an HTTP error status."""
@@ -43,6 +52,22 @@ def _log_relay_failure(exc, ref, status=None):
 def _relay_failed(ref):
     frappe.local.response["http_status_code"] = 502
     return dict(RELAY_FAILED, ref=ref)
+
+
+def _read_body(payload):
+    """The parsed body if it is a JSON object with a prompt, else None."""
+    try:
+        data = frappe.parse_json(payload)
+    except Exception:
+        return None
+    if not isinstance(data, dict) or data.get("prompt") in (None, ""):
+        return None
+    return data
+
+
+def _bad_request():
+    frappe.local.response["http_status_code"] = 400
+    return dict(RELAY_BAD_REQUEST)
 
 
 def _relay_switched_off():
@@ -75,7 +100,9 @@ def handler():
         frappe.throw("Invalid signature", frappe.AuthenticationError)
 
     # Process OpenAI request
-    data = frappe.parse_json(payload)
+    data = _read_body(payload)
+    if data is None:
+        return _bad_request()
 
     from raven_ai_agent.api import ai_settings, llm_call
 

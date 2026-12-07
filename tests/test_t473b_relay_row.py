@@ -13,6 +13,12 @@ timeout, an answer that is not JSON) now answers HTTP 502 and
 ``{"status": "failed", "reason": "AI provider error", "ref": <the row's ref>}``,
 so Frappe does not log it a second time with the request in the traceback.
 
+Every path here needs a body ``parse_json`` can read, so the fixture uses a
+shim that reads bytes. Frappe 16.17.5's ``parse_json`` does not, so since
+the ruling of 7 Dec a real request is refused with 400, with no row and no
+post (``test_t473b_relay_refusal.py``): these paths are unreachable on a
+real request.
+
 DB-free; ``requests.post`` is a stub. No test opens a socket.
 """
 
@@ -59,6 +65,10 @@ def fm(monkeypatch):
     monkeypatch.setattr(
         frappe, "get_request_header", MagicMock(return_value=sig), raising=False
     )
+    # A parse_json that reads BYTES. Frappe 16.17.5's parses only str, so on a
+    # real request the relay refuses the body with 400 before any of the
+    # paths below (ruling of 7 Dec, test_t473b_relay_refusal.py). This shim
+    # is the only way to reach them: they are unreachable on a real request.
     monkeypatch.setattr(frappe, "parse_json", json.loads, raising=False)
     monkeypatch.setattr(
         frappe, "get_doc", MagicMock(return_value=key_doc), raising=False
