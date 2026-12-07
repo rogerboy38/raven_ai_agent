@@ -18,6 +18,7 @@ Resolution order (first non-empty, non-masked value wins), exactly as at
 
 Returns None when nothing resolves; it never raises.
 """
+
 from __future__ import annotations
 
 import os

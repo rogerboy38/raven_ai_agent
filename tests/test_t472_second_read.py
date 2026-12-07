@@ -33,7 +33,9 @@ def clean_token_env(monkeypatch):
         "ANTHROPIC_API_KEY",
     ):
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setattr(frappe, "logger", MagicMock(return_value=MagicMock()), raising=False)
+    monkeypatch.setattr(
+        frappe, "logger", MagicMock(return_value=MagicMock()), raising=False
+    )
     monkeypatch.setattr(frappe, "conf", {}, raising=False)
     calls = []
     pw = types.ModuleType("frappe.utils.password")
@@ -66,18 +68,36 @@ class TestBugReporterToken:
 
     def test_site_config_key_is_a_source(self, clean_token_env, monkeypatch):
         frappe, _, _ = clean_token_env
-        monkeypatch.setattr(frappe, "conf", {"bug_reporter_github_token": FAKE_PAT}, raising=False)
+        monkeypatch.setattr(
+            frappe, "conf", {"bug_reporter_github_token": FAKE_PAT}, raising=False
+        )
         assert _both() == (FAKE_PAT, FAKE_PAT)
 
-    def test_decrypted_field_is_the_last_source_and_never_raises(self, clean_token_env, monkeypatch):
+    def test_decrypted_field_is_the_last_source_and_never_raises(
+        self, clean_token_env, monkeypatch
+    ):
         _, pw, calls = clean_token_env
         monkeypatch.setattr(
             pw,
             "get_decrypted_password",
-            lambda d, n, f, raise_exception=True: calls.append((d, n, f, raise_exception)) or FAKE_PAT,
+            lambda d, n, f, raise_exception=True: calls.append(
+                (d, n, f, raise_exception)
+            )
+            or FAKE_PAT,
         )
         assert _both() == (FAKE_PAT, FAKE_PAT)
-        assert calls == [("AI Agent Settings", "AI Agent Settings", "bug_reporter_github_token", False)] * 2
+        assert (
+            calls
+            == [
+                (
+                    "AI Agent Settings",
+                    "AI Agent Settings",
+                    "bug_reporter_github_token",
+                    False,
+                )
+            ]
+            * 2
+        )
 
     def test_masked_stars_and_nothing_set_give_none(self, clean_token_env, monkeypatch):
         monkeypatch.setenv("GITHUB_TOKEN", "********")
@@ -100,9 +120,16 @@ class TestProviderSecretsStayStrict:
         params = set(inspect.signature(resolve_secret).parameters)
         assert not params & {"env_vars", "site_config_keys", "db_doctype"}
 
-    def test_env_and_site_config_do_not_reach_a_provider(self, clean_token_env, monkeypatch):
+    def test_env_and_site_config_do_not_reach_a_provider(
+        self, clean_token_env, monkeypatch
+    ):
         frappe, pw, calls = clean_token_env
-        for name in ("GITHUB_TOKEN", "OPENAI_API_KEY", "RAVEN_OPENAI_API_KEY", "MINIMAX_API_KEY"):
+        for name in (
+            "GITHUB_TOKEN",
+            "OPENAI_API_KEY",
+            "RAVEN_OPENAI_API_KEY",
+            "MINIMAX_API_KEY",
+        ):
             monkeypatch.setenv(name, "sk-from-env")
         monkeypatch.setattr(
             frappe,
@@ -116,7 +143,10 @@ class TestProviderSecretsStayStrict:
             assert resolve_secret({}, db_field=field, required=False) is None
             with pytest.raises(ValueError):
                 resolve_secret({field: "********"}, db_field=field)
-        assert resolve_secret({"openai_api_key": "sk-set"}, db_field="openai_api_key") == "sk-set"
+        assert (
+            resolve_secret({"openai_api_key": "sk-set"}, db_field="openai_api_key")
+            == "sk-set"
+        )
         assert calls == []  # no quiet database read either
 
     def test_no_provider_module_imports_the_bug_reporter_token(self):
@@ -126,7 +156,9 @@ class TestProviderSecretsStayStrict:
 
         for path in pathlib.Path(providers.__file__).parent.glob("*.py"):
             text = path.read_text()
-            assert "bug_reporter" not in text and "resolve_github_token" not in text, path.name
+            assert (
+                "bug_reporter" not in text and "resolve_github_token" not in text
+            ), path.name
 
 
 # ---------------------------------------------------------------------------
@@ -143,7 +175,9 @@ def _alert_text_from_the_sensor_code(frappe):
     inserted = []
     frappe.db.get_value = MagicMock(return_value="chan-iot")
     frappe.get_doc = MagicMock(side_effect=lambda d: inserted.append(d) or MagicMock())
-    reading = MagicMock(device_name="dev-7", temperature="41.5", humidity="90", battery_level="10")
+    reading = MagicMock(
+        device_name="dev-7", temperature="41.5", humidity="90", battery_level="10"
+    )
     sensor_api._check_thresholds(reading)
     assert len(inserted) == 1 and inserted[0]["doctype"] == "Raven Message"
     return inserted[0]["text"]
@@ -166,13 +200,17 @@ def _bot_replies(fm):
 
 
 class TestSensorAlertReachesNoAgent:
-    def test_the_real_alert_text_reaches_no_provider_and_gets_no_reply(self, fm, minimax_stub):
+    def test_the_real_alert_text_reaches_no_provider_and_gets_no_reply(
+        self, fm, minimax_stub
+    ):
         sent, _ = minimax_stub
         text = _alert_text_from_the_sensor_code(fm)
         assert text.startswith("IoT ALERT from dev-7:\n  ")
         bot = MagicMock(name="bot")
         fm.get_doc = MagicMock(return_value=bot)
-        fm.get_single = MagicMock(side_effect=AssertionError("settings read for an alert"))
+        fm.get_single = MagicMock(
+            side_effect=AssertionError("settings read for an alert")
+        )
         _post_raw(text)
         assert sent == []
         assert not bot.send_message.called
@@ -186,7 +224,10 @@ class TestSensorAlertReachesNoAgent:
     def test_alert_is_ignored_with_v2_on_too(self, fm, minimax_stub):
         sent, _ = minimax_stub
         fm.db.get_single_value = MagicMock(
-            side_effect=lambda dt, f, *a, **k: {"enabled": 1, "agent_pipeline_v2_enabled": 1}.get(f)
+            side_effect=lambda dt, f, *a, **k: {
+                "enabled": 1,
+                "agent_pipeline_v2_enabled": 1,
+            }.get(f)
         )
         _send("IoT ALERT from dev-7:\n  LOW BATTERY: 10% on dev-7")
         assert sent == [] and not _bot_replies(fm) and not fm.enqueue.called
@@ -214,7 +255,12 @@ class TestSensorAlertReachesNoAgent:
     def test_the_exclusion_sits_in_the_gate_not_in_the_routing(self):
         from raven_ai_agent.api import agent as agent_mod
 
-        assert agent_mod._agent_addressed("IoT ALERT from dev-7:\n  HIGH TEMP: 41.0C on dev-7") is False
+        assert (
+            agent_mod._agent_addressed(
+                "IoT ALERT from dev-7:\n  HIGH TEMP: 41.0C on dev-7"
+            )
+            is False
+        )
         assert agent_mod._agent_addressed("IoT ALERT from dev-7: is it hot?") is True
         assert agent_mod._agent_addressed("@iot status") is True
 
@@ -231,7 +277,10 @@ OPENAI_KEY = "sk-openai-SET-3333"
 
 def _switch(fm, enabled):
     fm.db.get_single_value = MagicMock(
-        side_effect=lambda dt, f, *a, **k: {"enabled": enabled, "agent_pipeline_v2_enabled": 0}.get(f)
+        side_effect=lambda dt, f, *a, **k: {
+            "enabled": enabled,
+            "agent_pipeline_v2_enabled": 0,
+        }.get(f)
     )
 
 
@@ -246,7 +295,9 @@ def openai_stub(monkeypatch, fm):
 
     def make(*a, **kw):
         client = MagicMock(name="OpenAI-client")
-        client.embeddings.create.return_value = MagicMock(data=[MagicMock(embedding=[1.0, 0.0, 0.0])])
+        client.embeddings.create.return_value = MagicMock(
+            data=[MagicMock(embedding=[1.0, 0.0, 0.0])]
+        )
         built.append({"kwargs": kw, "client": client})
         return client
 
@@ -272,11 +323,15 @@ def _vector_api_calls():
 
     return {
         "vector_search": lambda: vs.vector_search("user-one", "what did we decide"),
-        "store_with_embedding": lambda: vs.store_with_embedding("user-one", "a fact to keep"),
+        "store_with_embedding": lambda: vs.store_with_embedding(
+            "user-one", "a fact to keep"
+        ),
         "backfill_embeddings": lambda: vs.backfill_embeddings("user-one"),
         "find_duplicate_memories": lambda: vs.find_duplicate_memories("user-one"),
         "enhanced_search": lambda: es.enhanced_search("user-one", "what did we decide"),
-        "semantic_search_api": lambda: es.semantic_search_api("user-one", "what did we decide"),
+        "semantic_search_api": lambda: es.semantic_search_api(
+            "user-one", "what did we decide"
+        ),
     }
 
 
@@ -292,7 +347,9 @@ VECTOR_APIS = [
 
 class TestVectorApisHonourTheSwitch:
     @pytest.mark.parametrize("api", VECTOR_APIS)
-    def test_switched_off_no_client_no_embedding_and_the_off_answer(self, fm, openai_stub, api):
+    def test_switched_off_no_client_no_embedding_and_the_off_answer(
+        self, fm, openai_stub, api
+    ):
         from raven_ai_agent.api import ai_settings
 
         _switch(fm, 0)
@@ -326,11 +383,19 @@ class TestVectorStoreKeyOnlyForOpenAIAsSet:
     """R11: the OpenAI key goes to VectorStore only when OpenAI is default or fallback."""
 
     @pytest.mark.parametrize("default", ["MiniMax", "DeepSeek", "Claude"])
-    def test_other_default_and_no_fallback_refuses_without_a_client(self, fm, openai_stub, default):
+    def test_other_default_and_no_fallback_refuses_without_a_client(
+        self, fm, openai_stub, default
+    ):
         from raven_ai_agent.utils.vector_store import VectorStore
 
         doc = SettingsDoc(default_provider=default)
-        doc.secrets.update({"openai_api_key": OPENAI_KEY, "deepseek_api_key": "d", "claude_api_key": "c"})
+        doc.secrets.update(
+            {
+                "openai_api_key": OPENAI_KEY,
+                "deepseek_api_key": "d",
+                "claude_api_key": "c",
+            }
+        )
         fm.get_single = MagicMock(return_value=doc)
         with pytest.raises(ValueError):
             VectorStore()
@@ -390,15 +455,23 @@ def _keyless(fm, **fields):
 
 
 def _rows(fm):
-    return [(c.kwargs.get("title"), c.kwargs.get("message", "")) for c in fm.log_error.call_args_list]
+    return [
+        (c.kwargs.get("title"), c.kwargs.get("message", ""))
+        for c in fm.log_error.call_args_list
+    ]
 
 
 class TestV2ProviderNotBuilt:
-    def test_one_not_configured_row_and_the_fixed_bilingual_reply(self, fm, minimax_stub):
+    def test_one_not_configured_row_and_the_fixed_bilingual_reply(
+        self, fm, minimax_stub
+    ):
         sent, _ = minimax_stub
         _keyless(fm)
         from raven_ai_agent.api.agent_v2 import RaymondLucyAgentV2
-        from raven_ai_agent.api.llm_call import ProviderCallFailed, provider_failed_reply
+        from raven_ai_agent.api.llm_call import (
+            ProviderCallFailed,
+            provider_failed_reply,
+        )
 
         res = RaymondLucyAgentV2("user-one").process_query(QUERY)
         assert sent == []
@@ -406,20 +479,34 @@ class TestV2ProviderNotBuilt:
         assert len(rows) == 1
         title, message = rows[0]
         assert title == "AI provider error (minimax)"
-        assert "status: not configured" in message and "exception: ValueError" in message
+        assert (
+            "status: not configured" in message and "exception: ValueError" in message
+        )
         ref = message.split("ref: ")[1].split("\n")[0]
         assert res["success"] is False and res["provider"] == "unavailable"
-        assert res["response"] == provider_failed_reply(ProviderCallFailed(ref, ["not configured"]))
-        assert "Detail" not in res["response"] and "minimax_api_key" not in res["response"]
-        assert "No se pudo" not in res["response"] and "no está configurado" in res["response"]
+        assert res["response"] == provider_failed_reply(
+            ProviderCallFailed(ref, ["not configured"])
+        )
+        assert (
+            "Detail" not in res["response"] and "minimax_api_key" not in res["response"]
+        )
+        assert (
+            "No se pudo" not in res["response"]
+            and "no está configurado" in res["response"]
+        )
 
-    def test_default_and_fallback_unbuilt_give_two_rows_with_one_ref(self, fm, minimax_stub):
+    def test_default_and_fallback_unbuilt_give_two_rows_with_one_ref(
+        self, fm, minimax_stub
+    ):
         _keyless(fm, fallback_provider="OpenAI")
         from raven_ai_agent.api.agent_v2 import RaymondLucyAgentV2
 
         res = RaymondLucyAgentV2("user-one").process_query(QUERY)
         rows = _rows(fm)
-        assert [t for t, _ in rows] == ["AI provider error (minimax)", "AI provider error (openai)"]
+        assert [t for t, _ in rows] == [
+            "AI provider error (minimax)",
+            "AI provider error (openai)",
+        ]
         refs = {m.split("ref: ")[1].split("\n")[0] for _, m in rows}
         assert len(refs) == 1 and f"`{refs.pop()}`" in res["response"]
 
@@ -449,7 +536,9 @@ class TestMiniMaxNamesTheRealField:
 
         with pytest.raises(ValueError) as exc:
             minimax.MiniMaxProvider({"minimax_model": "MiniMax-M3"})
-        assert "minimax_api_key" in str(exc.value) and "minimax_cp_key" not in str(exc.value)
+        assert "minimax_api_key" in str(exc.value) and "minimax_cp_key" not in str(
+            exc.value
+        )
 
     def test_no_secret_lookup_names_a_field_the_doctype_lacks(self, fm, monkeypatch):
         from raven_ai_agent.providers import minimax
@@ -466,4 +555,7 @@ class TestMiniMaxNamesTheRealField:
             minimax.MiniMaxProvider({})
         assert fields and set(fields) == {"minimax_api_key"}
         # a Coding Plan key a site stores in its own minimax_cp_key is still used
-        assert minimax.MiniMaxProvider({"minimax_cp_key": "sk-cp-TEST-6666"}).api_key == "sk-cp-TEST-6666"
+        assert (
+            minimax.MiniMaxProvider({"minimax_cp_key": "sk-cp-TEST-6666"}).api_key
+            == "sk-cp-TEST-6666"
+        )
