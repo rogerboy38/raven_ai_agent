@@ -623,15 +623,6 @@ MODULES_FIRST = MODULES[0]
 ALLOWED_READS = {"get_roles", "msgprint", "PermissionError"}
 
 
-def _message(cls):
-    from raven_ai_agent.api import agent_role
-
-    return {
-        AGENT: agent_role.ROLE_REFUSAL,
-        SMGR: agent_role.SYSTEM_MANAGER_REFUSAL,
-    }[cls]
-
-
 class TestRefusalComesFirst:
     @pytest.mark.parametrize("key", NON_GUEST)
     def test_a_caller_without_the_role_gets_403_before_any_read(self, monkeypatch, key):
@@ -641,10 +632,10 @@ class TestRefusalComesFirst:
         fn = getattr(mod, fn_name)
         from raven_ai_agent.api import agent_role
 
-        expected = {
-            AGENT: agent_role.ROLE_REFUSAL,
-            SMGR: agent_role.SYSTEM_MANAGER_REFUSAL,
-        }[TABLE[key]]
+        if TABLE[key] == AGENT:
+            expected = agent_role.ROLE_REFUSAL
+        else:
+            expected = agent_role.SYSTEM_MANAGER_REFUSAL
         del reads[:]
         with pytest.raises(_PermissionError) as exc:
             fn(*_dummy_args(fn))
