@@ -133,6 +133,28 @@ class TestVectorStoreReadsTheSettings:
             vector_store.VectorStore(api_key="")
         assert sdk == []
 
+    @pytest.mark.parametrize("default, fallback", [("minimax", ""), ("claude", "")])
+    def test_a_key_in_the_settings_is_not_enough_without_openai_in_use(
+        self, env, sdk, monkeypatch, default, fallback
+    ):
+        # The store checks the providers itself: even if the settings carried
+        # an OpenAI key while OpenAI is not in use, no client is built.
+        from raven_ai_agent.api import ai_settings
+        from raven_ai_agent.utils import vector_store
+
+        monkeypatch.setattr(
+            ai_settings,
+            "load_settings",
+            lambda: {
+                "default_provider": default,
+                "fallback_provider": fallback,
+                "openai_api_key": SETTINGS_KEY,
+            },
+        )
+        with pytest.raises(vector_store.VectorStoreUnavailable):
+            vector_store.VectorStore()
+        assert sdk == []
+
     def test_settings_that_do_not_load_build_no_client(self, env, sdk):
         from raven_ai_agent.api import ai_settings
         from raven_ai_agent.utils import vector_store
