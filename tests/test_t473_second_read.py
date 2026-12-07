@@ -262,3 +262,114 @@ class TestFallbackProviderUnit:
         with pytest.raises(RuntimeError):
             p.chat(messages=[])
         assert exhausted == ["HTTP 500"]
+
+
+# ------------------------------------------------------------------- (2) --
+# Raven's editor makes Shift+Enter a new paragraph: a mention at the start of
+# a later paragraph must still be read as a mention.
+from test_t473_mentions import AGENTS  # noqa: E402
+
+
+def _route_html(html):
+    """Run the hook on this message HTML; return the stubs reached."""
+    from contextlib import ExitStack
+
+    from raven_ai_agent.api import agent as agent_mod
+
+    doc = MagicMock()
+    doc.name = "MSG-1"
+    doc.text = html
+    doc.is_bot_message = 0
+    doc.channel_id = "chan-1"
+    doc.owner = "user-one"
+    with ExitStack() as stack:
+        mocks = {n: stack.enter_context(patch(t)) for n, t in AGENTS.items()}
+        for name in ("followup", "rnd", "executive", "mfg", "payment", "workflow"):
+            mocks[name].return_value.process_command.return_value = "stub answer"
+        mocks["iot"].return_value.process_command.return_value = {
+            "success": True,
+            "response": "stub answer",
+        }
+        mocks["router"].return_value.route.return_value = {
+            "handled": True,
+            "response": "stub answer",
+            "skill": "stub",
+        }
+        agent_mod.handle_raven_message(doc, "after_insert")
+    return {n for n, m in mocks.items() if m.called}, mocks
+
+
+LATER_PARAGRAPH = [
+    ("<p>Hi team</p><p>@iot status</p>", "iot"),
+    ("<p>see below</p><p>@executive overview</p>", "executive"),
+    ("<p>@ai</p><p>what are my open orders</p>", "router"),
+    ("<p>Hi team<br>@iot status</p>", "iot"),
+    ("<p>first</p><p></p><p>@mfg status</p>", "mfg"),
+    ("<ul><li>one</li><li>@workflow run</li></ul>", "workflow"),
+]
+
+
+class TestMentionAfterAParagraphBreak:
+    @pytest.mark.parametrize("html, reached", LATER_PARAGRAPH)
+    def test_routes(self, fm, html, reached):
+        assert _route_html(html)[0] == {reached}
+
+    @pytest.mark.parametrize("html, _reached", LATER_PARAGRAPH)
+    def test_the_gate_says_yes(self, html, _reached):
+        from raven_ai_agent.api.agent import _agent_addressed, _message_plain_text
+
+        assert _agent_addressed(_message_plain_text(html)) is True
+
+    def test_paragraphs_are_separated_by_a_line_break(self):
+        from raven_ai_agent.api.agent import _message_plain_text
+
+        assert _message_plain_text("<p>Hi team</p><p>@iot status</p>") == (
+            "Hi team\n@iot status"
+        )
+
+    def test_inline_elements_get_no_break(self):
+        from raven_ai_agent.api.agent import _message_plain_text
+
+        html = '<p>ask <span class="mention">@iot</span> <strong>now</strong></p>'
+        assert _message_plain_text(html) == "ask @iot now"
+
+    def test_v2_gets_the_query_of_the_later_paragraph(self, fm):
+        fm._t473_state["v2"] = 1
+        reached, mocks = _route_html("<p>@ai</p><p>what are my open orders</p>")
+        assert reached == {"v2_dispatch"}
+        assert mocks["v2_dispatch"].call_args.kwargs["query"] == (
+            "what are my open orders"
+        )
+
+    @pytest.mark.parametrize(
+        "html",
+        [
+            "<p>x@iot status</p>",
+            "<p>Hi team</p><p>x@iot status</p>",
+            "<p>write to me@iot.invalid</p>",
+            "<p>Hi team</p><p>iot status</p>",
+        ],
+    )
+    def test_still_no_mention_inside_a_word_or_a_bare_word(self, fm, html):
+        assert _route_html(html)[0] == set()
+        assert not fm.get_doc.called and not fm.db.get_single_value.called
+
+
+ALERT = "IoT ALERT from dev-7:\n  HIGH TEMP: 41.0C on dev-7\n  LOW HUMIDITY: 12%"
+
+
+class TestSensorAlertStillRefused:
+    def test_the_alert_text_reads_back_exactly(self):
+        # the alert is plain text (_send_raven_alert), so nothing is added
+        from raven_ai_agent.api.agent import _is_sensor_alert, _message_plain_text
+
+        assert _message_plain_text(ALERT) == ALERT
+        assert _is_sensor_alert(_message_plain_text(ALERT)) is True
+
+    @pytest.mark.parametrize(
+        "text",
+        [ALERT, "IoT ALERT from @iot dev-7:\n  HIGH TEMP: 41.0C on dev-7"],
+    )
+    def test_the_alert_routes_nothing(self, fm, text):
+        assert _route_html(text)[0] == set()
+        assert not fm.get_doc.called and not fm.db.get_single_value.called

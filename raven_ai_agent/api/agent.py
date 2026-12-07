@@ -418,6 +418,28 @@ def _starts_with_mention(plain_text: str, handle: str) -> bool:
     """True when the text begins with the @mention of this handle."""
     return bool(_MENTION_RE[handle].match(plain_text or ""))
 
+
+# Elements after which the plain text gets a line break (second read,
+# finding 2). Raven's editor makes Shift+Enter a new paragraph, so
+# "<p>Hi team</p><p>@iot status</p>" must read "Hi team\n@iot status", not
+# "Hi team@iot status" (which is no mention). Inline elements (a mention's
+# <span>, <strong>, ...) get no break, so a sentence reads as before.
+_BLOCK_TAGS = (
+    "p", "div", "br", "li", "ul", "ol", "blockquote", "pre", "tr",
+    "h1", "h2", "h3", "h4", "h5", "h6",
+)
+
+
+def _message_plain_text(html: str) -> str:
+    """A Raven Message's HTML as the plain text the routing reads."""
+    from bs4 import BeautifulSoup
+
+    soup = BeautifulSoup(html or "", "html.parser")
+    for tag in soup.find_all(_BLOCK_TAGS):
+        tag.insert_after("\n")
+    return soup.get_text().strip()
+
+
 # The sentence raven_ai_agent/api.py _send_raven_alert posts (as a non-bot
 # Raven Message) for a sensor threshold breach:
 #     "IoT ALERT from <device>:\n  <alert>\n  <alert>..."
@@ -508,8 +530,6 @@ def handle_raven_message(doc=None, method=None):
         doc: Raven Message document or document name (for after_insert hook or direct call)
         method: The method that triggered the hook (e.g., "after_insert")
     """
-    from bs4 import BeautifulSoup
-
     try:
         # Handle direct call with message name string instead of doc object
         if isinstance(doc, str):
@@ -523,8 +543,9 @@ def handle_raven_message(doc=None, method=None):
         if not doc.text:
             return
 
-        # Strip HTML to get plain text (Raven wraps messages in <p> tags)
-        plain_text = BeautifulSoup(doc.text, "html.parser").get_text().strip()
+        # Strip HTML to get plain text (Raven wraps messages in <p> tags); a
+        # line break between paragraphs (TASKS-473 second read, finding 2).
+        plain_text = _message_plain_text(doc.text)
 
         # TASKS-472 E.2: the on/off switch. A message that no agent would take
         # leaves here as before, without reading any settings. A message for
