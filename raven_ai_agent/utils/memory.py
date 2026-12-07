@@ -7,16 +7,13 @@ def generate_daily_summaries():
     """Scheduled job: Generate daily summaries for all users with memories"""
     from raven_ai_agent.api import ai_settings
 
-    # TASKS-473 F.2: AI Agent Settings.enabled first; off (or unreadable)
-    # means nothing is read, nothing is sent to a provider, nothing is stored.
-    if not ai_settings.job_may_run():
+    # TASKS-473 F.2 and TASKS-473b (a): AI Agent Settings.enabled AND
+    # daily_summary_enabled; either off (or unreadable) means nothing is read,
+    # nothing is sent to a provider, nothing is stored. The old field
+    # generate_daily_summaries is hidden and gates nothing.
+    if not ai_settings.daily_summary_may_run():
         return
 
-    settings = frappe.get_single("AI Agent Settings")
-    
-    if not settings.generate_daily_summaries:
-        return
-    
     # Get users with memories from today
     users = frappe.db.sql("""
         SELECT DISTINCT user FROM `tabAI Memory`

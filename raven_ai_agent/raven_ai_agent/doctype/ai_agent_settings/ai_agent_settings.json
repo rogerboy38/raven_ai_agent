@@ -36,6 +36,7 @@
   "cb_2",
   "memory_retention_days",
   "generate_daily_summaries",
+  "daily_summary_enabled",
   "sb_raven",
   "raven_enabled",
   "raven_trigger",
@@ -242,7 +243,15 @@
    "default": "1",
    "fieldname": "generate_daily_summaries",
    "fieldtype": "Check",
+   "hidden": 1,
    "label": "Generate Daily Summaries"
+  },
+  {
+   "default": "0",
+   "description": "Once a day, send each user's AI Memory of that day to the AI provider for a summary. Runs only when Enabled is also on. / Una vez al día, envía la memoria de IA del día de cada usuario al proveedor de IA para un resumen. Solo corre cuando Enabled también está activado.",
+   "fieldname": "daily_summary_enabled",
+   "fieldtype": "Check",
+   "label": "Daily Summaries Enabled"
   },
   {
    "fieldname": "sb_raven",

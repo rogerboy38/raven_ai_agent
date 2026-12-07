@@ -56,14 +56,16 @@ def fm(monkeypatch):
     import frappe
     import requests
 
-    state = {"enabled": 1, "raise": False}
+    state = {"enabled": 1, "raise": False, "daily": 1}
 
     def gsv(doctype, field, *a, **kw):
         if field == "enabled" and state["raise"]:
             raise RuntimeError("db gone")
-        return {"enabled": state["enabled"], "crm_digest_channel": "chan-crm"}.get(
-            field
-        )
+        return {
+            "enabled": state["enabled"],
+            "daily_summary_enabled": state["daily"],  # TASKS-473b (a)
+            "crm_digest_channel": "chan-crm",
+        }.get(field)
 
     monkeypatch.setattr(
         frappe, "logger", MagicMock(return_value=MagicMock()), raising=False
@@ -202,8 +204,9 @@ class TestDailySummaryJob:
     def test_on_with_the_summaries_setting_off_reads_no_memories(
         self, fm, minimax_stub
     ):
+        # TASKS-473b (a): the switch is daily_summary_enabled now.
         sent, _ = minimax_stub
-        fm.get_single.return_value = SettingsDoc(generate_daily_summaries=0)
+        fm._t473_state["daily"] = 0
         from raven_ai_agent.utils import memory
 
         memory.generate_daily_summaries()

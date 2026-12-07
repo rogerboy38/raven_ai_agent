@@ -57,6 +57,25 @@ class AISettingsUnavailable(Exception):
         )
 
 
+def _read_check(fieldname: str) -> bool:
+    """A Check field of AI Agent Settings, read strictly: True only for 1.
+
+    None (never saved) is 0. A read that raises, or a value that is not a
+    check value, is ``AISettingsUnavailable``, never "on".
+    """
+    try:
+        value = frappe.db.get_single_value(SETTINGS_DOCTYPE, fieldname)
+    except Exception as exc:
+        raise AISettingsUnavailable(fieldname, exc) from None
+    if value in _ON:
+        return True
+    if value in _OFF:
+        return False
+    raise AISettingsUnavailable(
+        fieldname, f"unexpected value of type {type(value).__name__}"
+    )
+
+
 def is_enabled() -> bool:
     """True only when ``AI Agent Settings.enabled`` is 1.
 
@@ -64,17 +83,7 @@ def is_enabled() -> bool:
     ``AISettingsUnavailable`` when the read fails or the value is not a check
     value: the caller must stop, never route.
     """
-    try:
-        value = frappe.db.get_single_value(SETTINGS_DOCTYPE, "enabled")
-    except Exception as exc:
-        raise AISettingsUnavailable("enabled", exc) from None
-    if value in _ON:
-        return True
-    if value in _OFF:
-        return False
-    raise AISettingsUnavailable(
-        "enabled", f"unexpected value of type {type(value).__name__}"
-    )
+    return _read_check("enabled")
 
 
 def job_may_run() -> bool:
@@ -85,6 +94,21 @@ def job_may_run() -> bool:
     """
     try:
         return is_enabled()
+    except AISettingsUnavailable as exc:
+        report_settings_failure(exc)
+        return False
+
+
+def daily_summary_may_run() -> bool:
+    """TASKS-473b (a): the daily summary job runs only when ``enabled`` is 1
+    AND ``daily_summary_enabled`` is 1.
+
+    ``enabled`` is read first: off, and ``daily_summary_enabled`` is not read.
+    The old field ``generate_daily_summaries`` is hidden and gates nothing.
+    A value that cannot be read is never on: one Error Log row (E.4), False.
+    """
+    try:
+        return is_enabled() and _read_check("daily_summary_enabled")
     except AISettingsUnavailable as exc:
         report_settings_failure(exc)
         return False
