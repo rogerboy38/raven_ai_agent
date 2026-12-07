@@ -65,6 +65,8 @@ def reporter_on(fm, monkeypatch):
         ),
         raising=False,
     )
+    # TASKS-475b ruling 3: the reporter job switches to Administrator
+    monkeypatch.setattr(fm, "set_user", MagicMock(name="set_user"), raising=False)
     return fm
 
 

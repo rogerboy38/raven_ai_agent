@@ -217,6 +217,8 @@ def ctx(request, monkeypatch):
         "form_dict": form_dict,
         "request": local.request,
         "session": types.SimpleNamespace(user=USER),
+        # TASKS-475b ruling 3: the reporter job switches to Administrator
+        "set_user": lambda user: setattr(frappe.session, "user", user),
         "flags": types.SimpleNamespace(read_only=False),
         "db": MagicMock(name="db"),
         "logger": MagicMock(return_value=MagicMock()),

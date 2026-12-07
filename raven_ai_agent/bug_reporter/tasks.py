@@ -49,7 +49,24 @@ def _config(key: str, fallback):
 
 def publish_bug(payload: Dict[str, Any]) -> None:
     """Top-level entry point.  Wrapped in try/except so a worker failure
-    never escalates beyond the worker."""
+    never escalates beyond the worker.
+
+    TASKS-475b ruling 3: the whole job runs as Administrator, so the bug
+    record and its occurrence rows (owner and modified_by), the URL and
+    auto-pause updates, the ticket and the worker-failure row name no user.
+    Frappe sets owner and modified_by from the session user at insert and
+    save (a value set beforehand is overwritten), so the session is switched
+    rather than the fields set. The previous user is restored in ``finally``.
+    """
+    previous_user = frappe.session.user
+    frappe.set_user("Administrator")
+    try:
+        _publish_as_administrator(payload)
+    finally:
+        frappe.set_user(previous_user)
+
+
+def _publish_as_administrator(payload: Dict[str, Any]) -> None:
     try:
         _do_publish(payload)
     except Exception as exc:  # noqa: BLE001
