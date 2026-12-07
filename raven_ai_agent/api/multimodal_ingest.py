@@ -34,32 +34,66 @@ class MultimodalIngest:
         'video/webm': 'video',
     }
     
-    def __init__(self, user: str = None):
+    def __init__(self, user: str = None, settings: dict = None):
         self.user = user
+        # TASKS-475 G.1: no SDK client is built here any more. The provider
+        # calls go through llm_call.call_llm with AI Agent Settings as set.
         self.client = None
-        self._init_client()
-    
+        self.settings = settings
+        self.error_ref = None
+        self.switched_off = False
+        if self.settings is None:
+            self._init_client()
+
     def _init_client(self):
-        """Initialize LLM client with vision support"""
+        """AI Agent Settings, after its switch (TASKS-475 G.1).
+
+        ``enabled`` is read first: off, nothing else is read and every ingest
+        answers that the agent is off. On, the settings are read strictly
+        (``ai_settings.load_settings``): the providers as set, their secrets
+        only. The old ``api_key``/``base_url`` fields, the environment and
+        site config are never read. Settings that cannot be read: one Error
+        Log row (E.4) and every ingest answers with its ref.
+        """
+        from raven_ai_agent.api import ai_settings
+
         try:
-            from openai import OpenAI
-            
-            # Settings only: no environment-variable key to fall back to
-            # (TASKS-472 E.4). Without settings there is no client.
-            try:
-                settings = frappe.get_doc("AI Agent Settings")
-                api_key = settings.get_password("api_key")
-                base_url = settings.get("base_url") or "https://api.openai.com/v1"
-            except Exception:
-                api_key, base_url = None, None
-            
-            if not api_key:
-                frappe.logger().warning("MultimodalIngest: No API key found")
+            if not ai_settings.is_enabled():
+                self.switched_off = True
                 return
-                
-            self.client = OpenAI(api_key=api_key, base_url=base_url)
-        except Exception as e:
-            frappe.logger().error(f"MultimodalIngest: Failed to init client: {e}")
+            self.settings = ai_settings.load_settings()
+        except ai_settings.AISettingsUnavailable as exc:
+            self.error_ref = ai_settings.report_settings_failure(exc)
+
+    def _not_ready(self) -> Optional[Dict]:
+        """None when the provider may be asked; otherwise the answer."""
+        from raven_ai_agent.api import ai_settings
+
+        if self.settings:
+            return None
+        if self.error_ref:
+            return {
+                "error": ai_settings.settings_unreadable_reply(self.error_ref),
+                "error_ref": self.error_ref,
+            }
+        return {"error": ai_settings.AGENT_DISABLED_REPLY}
+
+    def _llm(self, messages: List[Dict], max_tokens: int) -> Dict:
+        """One provider call through call_llm; {"text": ...} or {"error": ...}.
+
+        A provider failure has already written its Error Log row (E.5); the
+        answer carries the bilingual sentence and the row's ref, never the
+        provider's own message.
+        """
+        from raven_ai_agent.api import llm_call
+
+        try:
+            text, _used = llm_call.call_llm(
+                self.settings, messages, max_tokens=max_tokens, temperature=0.3
+            )
+        except llm_call.ProviderCallFailed as exc:
+            return {"error": llm_call.provider_failed_reply(exc), "error_ref": exc.ref}
+        return {"text": text}
     
     def ingest_file(self, file_data: str, file_type: str, content: str = None) -> Dict:
         """
@@ -73,6 +107,10 @@ class MultimodalIngest:
         Returns:
             Dict with extracted text, entities, topics, summary
         """
+        not_ready = self._not_ready()  # TASKS-475 G.1: off reads and sends nothing
+        if not_ready is not None:
+            return not_ready
+
         category = self.SUPPORTED_TYPES.get(file_type, 'unknown')
         
         if category == 'unknown':
@@ -91,8 +129,9 @@ class MultimodalIngest:
     
     def _process_image(self, image_data: str, context: str = None) -> Dict:
         """Process image using vision-capable LLM"""
-        if not self.client:
-            return {"error": "LLM client not initialized"}
+        not_ready = self._not_ready()
+        if not_ready is not None:
+            return not_ready
         
         # Determine if image_data is URL or base64
         if image_data.startswith('http'):
@@ -117,28 +156,19 @@ Respond with JSON:
     "summary": "<2-3 sentence summary>"
 }}"""
         
-        try:
-            response = self.client.chat.completions.create(
-                model="gpt-4o",  # Vision-capable model
-                messages=[
-                    {
-                        "role": "user",
-                        "content": [
-                            {"type": "text", "text": prompt},
-                            {"type": "image_url", "image_url": {"url": image_url}}
-                        ]
-                    }
-                ],
-                max_tokens=1000,
-                temperature=0.3
-            )
-            
-            result_text = response.choices[0].message.content
-            return self._parse_json_response(result_text)
-            
-        except Exception as e:
-            frappe.logger().error(f"Image processing error: {e}")
-            return {"error": str(e)}
+        messages = [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": prompt},
+                    {"type": "image_url", "image_url": {"url": image_url}}
+                ]
+            }
+        ]
+        out = self._llm(messages, max_tokens=1000)  # TASKS-475 G.1
+        if "error" in out:
+            return out
+        return self._parse_json_response(out["text"])
     
     def _process_pdf(self, pdf_url: str, context: str = None) -> Dict:
         """Process PDF document - tries multiple methods"""
@@ -254,8 +284,9 @@ Respond with JSON: {{"po_number": "", "customer": "", "date": "", "items": [], "
     
     def _extract_from_text(self, text: str, prompt: str) -> Dict:
         """Extract structured data from text using LLM"""
-        if not self.client:
-            return {"error": "LLM client not initialized"}
+        not_ready = self._not_ready()
+        if not_ready is not None:
+            return not_ready
         
         # Truncate text if too long
         max_chars = 8000
@@ -267,22 +298,14 @@ Respond with JSON: {{"po_number": "", "customer": "", "date": "", "items": [], "
 
 {prompt}"""
         
-        try:
-            response = self.client.chat.completions.create(
-                model="gpt-4o",
-                messages=[
-                    {"role": "system", "content": "You extract structured data from documents. Always respond with valid JSON."},
-                    {"role": "user", "content": full_prompt}
-                ],
-                max_tokens=1500,
-                temperature=0.3
-            )
-            
-            result_text = response.choices[0].message.content
-            return self._parse_json_response(result_text)
-            
-        except Exception as e:
-            return {"error": f"LLM extraction failed: {str(e)}"}
+        messages = [
+            {"role": "system", "content": "You extract structured data from documents. Always respond with valid JSON."},
+            {"role": "user", "content": full_prompt}
+        ]
+        out = self._llm(messages, max_tokens=1500)  # TASKS-475 G.1
+        if "error" in out:
+            return out
+        return self._parse_json_response(out["text"])
     
     def _process_audio(self, audio_data: str, context: str = None) -> Dict:
         """Process audio file (transcription)"""

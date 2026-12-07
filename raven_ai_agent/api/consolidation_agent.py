@@ -23,20 +23,38 @@ class ConsolidationAgent:
 
     def __init__(self, user: str = None, model: str = None):
         self.user = user
-        self.model = model or "gpt-4o"
+        # TASKS-475 G.1: kept for callers; the request names the model of the
+        # provider as set (llm_call.call_llm), not this one.
+        self.model = model
+        # No SDK client and no settings read here: AI Agent Settings is read
+        # in run_consolidation, after its switch.
         self.client = None
-        self._init_client()
+        self.settings = None
+        self.error_ref = None
 
-    def _init_client(self):
-        """Initialize LLM client"""
+    def _load(self):
+        """TASKS-475 G.1: ``enabled`` first, then AI Agent Settings strictly.
+
+        Returns None when the run may go on, else the value the run returns.
+        Off: nothing else is read, no memory is touched, no provider called.
+        Unreadable: one Error Log row (E.4) and its ref. The old
+        ``api_key``/``base_url`` fields, the environment and site config are
+        never read; the providers as set are used through call_llm.
+        """
+        from raven_ai_agent.api import ai_settings
+
+        if not ai_settings.job_may_run():
+            return {"status": "disabled", "processed": 0}
         try:
-            from openai import OpenAI
-            settings = frappe.get_doc("AI Agent Settings")
-            api_key = settings.get_password("api_key")
-            base_url = settings.get("base_url") or "https://api.openai.com/v1"
-            self.client = OpenAI(api_key=api_key, base_url=base_url)
-        except Exception as e:
-            frappe.logger().error(f"ConsolidationAgent: Failed to init client: {e}")
+            self.settings = ai_settings.load_settings()
+        except ai_settings.AISettingsUnavailable as exc:
+            self.error_ref = ai_settings.report_settings_failure(exc)
+            return {
+                "status": "settings_unreadable",
+                "processed": 0,
+                "error_ref": self.error_ref,
+            }
+        return None
 
     def run_consolidation(self, user: str = None, limit: int = 50):
         """
@@ -47,6 +65,10 @@ class ConsolidationAgent:
             limit: Max memories to process per run
         """
         self.user = user
+
+        stop = self._load()  # TASKS-475 G.1: the switch before anything else
+        if stop is not None:
+            return stop
 
         # Get unconsolidated memories
         filters = {"consolidated": 0}
@@ -172,7 +194,7 @@ class ConsolidationAgent:
 
     def _generate_insights(self, memories: List[Dict], connections: Dict[str, List[str]]) -> List[str]:
         """Use LLM to generate cross-cutting insights from connected memories"""
-        if not self.client or len(memories) < 3:
+        if not self.settings or len(memories) < 3:
             return []
 
         # Prepare memory summary for LLM
@@ -215,14 +237,15 @@ Focus on:
                 {"role": "user", "content": prompt}
             ]
 
-            response = self.client.chat.completions.create(
-                model=self.model,
-                messages=messages,
-                max_tokens=1000,
-                temperature=0.3
-            )
+            # TASKS-475 G.1: the providers as set, each failure logged (E.5).
+            from raven_ai_agent.api import llm_call
 
-            result_text = response.choices[0].message.content
+            try:
+                result_text, _used = llm_call.call_llm(
+                    self.settings, messages, max_tokens=1000, temperature=0.3
+                )
+            except llm_call.ProviderCallFailed:
+                return []
 
             # Parse JSON
             try:
@@ -272,4 +295,11 @@ def run_consolidation_job():
 @frappe.whitelist()
 def consolidate_all_users():
     """API endpoint to trigger consolidation for all users"""
+    # TASKS-475 G.1: the switch first; off answers that the agent is off
+    # (unreadable: one Error Log row and the bilingual answer).
+    from raven_ai_agent.api import ai_settings
+
+    off = ai_settings.api_switched_off()
+    if off is not None:
+        return off
     return run_consolidation_job()

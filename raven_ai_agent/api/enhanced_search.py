@@ -28,15 +28,14 @@ class EnhancedSearch:
         self._init_client()
     
     def _init_client(self):
-        """Initialize LLM client"""
-        try:
-            from openai import OpenAI
-            settings = frappe.get_doc("AI Agent Settings")
-            api_key = settings.get_password("api_key")
-            base_url = settings.get("base_url") or "https://api.openai.com/v1"
-            self.client = OpenAI(api_key=api_key, base_url=base_url)
-        except Exception:
-            pass
+        """No client (TASKS-475 G.1).
+
+        This used to read the old ``api_key`` secret (and ``base_url``) that
+        AI Agent Settings no longer has and build an OpenAI client from it.
+        Nothing here ever called that client, so nothing is read and no
+        client is built: ``self.client`` stays None.
+        """
+        self.client = None
     
     def search_with_scoring(self, query: str, limit: int = 10, 
                            min_confidence: float = 0.3) -> List[Dict]:

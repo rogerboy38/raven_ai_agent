@@ -42,6 +42,14 @@ def on_file_added(doc, method):
     
     # Check if attached to Sales Order
     if doc.attached_to_doctype == 'Sales Order':
+        # TASKS-475 G.1: AI Agent Settings.enabled before anything is queued.
+        # The checks above read no settings, so any other File reads none and
+        # writes no row. Off: nothing queued, nothing shown. A switch that
+        # cannot be read: one Error Log row (E.4), nothing queued.
+        from raven_ai_agent.api import ai_settings
+
+        if not ai_settings.job_may_run():
+            return
         frappe.enqueue(
             "raven_ai_agent.api.po_extractor.extract_po_from_attachment",
             file_docname=doc.name,
@@ -57,6 +65,14 @@ def extract_po_from_attachment(file_docname, sales_order_name):
     """
     Extract PO data from attachment (background job)
     """
+    # TASKS-475 G.1: the switch first, also for a job queued before the agent
+    # was switched off and for a direct API call: nothing is read, no
+    # provider is called and the Sales Order is not touched.
+    from raven_ai_agent.api import ai_settings
+
+    off = ai_settings.api_switched_off()
+    if off is not None:
+        return off
     try:
         # Get file
         file_doc = frappe.get_doc("File", file_docname)
@@ -218,6 +234,12 @@ def manual_extract(sales_order_name):
     """
     Manually trigger PO extraction for a Sales Order
     """
+    # TASKS-475 G.1: the switch first; off queues nothing.
+    from raven_ai_agent.api import ai_settings
+
+    off = ai_settings.api_switched_off()
+    if off is not None:
+        return off
     # Find PDF attachments
     files = frappe.get_list("File", 
         filters={
