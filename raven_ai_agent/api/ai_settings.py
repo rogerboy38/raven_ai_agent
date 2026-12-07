@@ -77,6 +77,19 @@ def is_enabled() -> bool:
     )
 
 
+def job_may_run() -> bool:
+    """TASKS-473 F.2: the first thing a scheduled job of the agent asks.
+
+    True only when ``enabled`` is 1. Off: False, and the job does nothing.
+    A switch that cannot be read is never on: one Error Log row (E.4), False.
+    """
+    try:
+        return is_enabled()
+    except AISettingsUnavailable as exc:
+        report_settings_failure(exc)
+        return False
+
+
 def api_switched_off():
     """None when the agent may run; otherwise the value a whitelisted API returns.
 

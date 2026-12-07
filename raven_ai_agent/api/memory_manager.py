@@ -202,19 +202,26 @@ Importance scoring guide:
 """
 
         import json
+        from raven_ai_agent.api import ai_settings, llm_call
+
+        neutral = {"importance_score": 0.5, "entities": "", "topics": ""}
+        # TASKS-473 F.2: AI Agent Settings.enabled first (off: no provider
+        # call, neutral metadata), and the call goes through call_llm, so a
+        # provider error writes its Error Log row (E.5).
+        if not ai_settings.job_may_run():
+            return neutral
+
         messages = [
             {"role": "system", "content": "You are a memory analysis system. Extract structured metadata from memory content."},
             {"role": "user", "content": analysis_prompt}
         ]
 
-        response = self.client.chat.completions.create(
-            model=self.model,
-            messages=messages,
-            max_tokens=300,
-            temperature=0.3
-        )
-
-        result_text = response.choices[0].message.content
+        try:
+            result_text, _used = llm_call.call_llm(
+                self.settings, messages, max_tokens=300, temperature=0.3
+            )
+        except llm_call.ProviderCallFailed:
+            return neutral
 
         # Parse JSON response
         try:
@@ -247,14 +254,17 @@ Importance scoring guide:
             {"role": "user", "content": json.dumps(conversation[-20:], default=str)}
         ]
 
-        try:
-            response = self.client.chat.completions.create(
-                model=self.model,
-                messages=messages,
-                max_tokens=200
-            )
+        # TASKS-473 F.2: through call_llm (default, then fallback provider);
+        # a provider error writes its Error Log row (E.5) and nothing is
+        # stored. AI Agent Settings.enabled is checked again here, for any
+        # caller other than the daily job.
+        from raven_ai_agent.api import ai_settings, llm_call
 
-            summary = response.choices[0].message.content
+        if not ai_settings.job_may_run():
+            return
+
+        try:
+            summary, _used = llm_call.call_llm(self.settings, messages, max_tokens=200)
 
             # Store summary
             doc = frappe.get_doc({

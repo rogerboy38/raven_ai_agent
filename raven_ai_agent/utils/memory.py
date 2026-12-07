@@ -5,6 +5,13 @@ from datetime import datetime, timedelta
 
 def generate_daily_summaries():
     """Scheduled job: Generate daily summaries for all users with memories"""
+    from raven_ai_agent.api import ai_settings
+
+    # TASKS-473 F.2: AI Agent Settings.enabled first; off (or unreadable)
+    # means nothing is read, nothing is sent to a provider, nothing is stored.
+    if not ai_settings.job_may_run():
+        return
+
     settings = frappe.get_single("AI Agent Settings")
     
     if not settings.generate_daily_summaries:
@@ -16,8 +23,12 @@ def generate_daily_summaries():
         WHERE DATE(creation) = CURDATE()
     """, as_dict=True)
     
-    for user_data in users:
-        generate_user_summary(user_data.user)
+    try:
+        for user_data in users:
+            generate_user_summary(user_data.user)
+    except ai_settings.AISettingsUnavailable as exc:
+        # The agent's settings did not load (E.4): one row, and the job stops.
+        ai_settings.report_settings_failure(exc)
 
 
 def generate_user_summary(user: str):

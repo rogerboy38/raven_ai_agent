@@ -77,6 +77,12 @@ class OpportunityMoverAgent(CRMAgentBase):
 
 # Scheduler & hook entrypoints
 def scan_stalled_opportunities():
+    # TASKS-473 F.2: AI Agent Settings.enabled first; off (or unreadable)
+    # means no scan, no stage move, no audit row.
+    from raven_ai_agent.api import ai_settings
+
+    if not ai_settings.job_may_run():
+        return
     OpportunityMoverAgent().scan()
 
 

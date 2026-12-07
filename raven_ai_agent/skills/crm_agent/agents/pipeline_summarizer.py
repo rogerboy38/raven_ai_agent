@@ -99,4 +99,10 @@ class PipelineSummarizerAgent(CRMAgentBase):
 
 # Scheduler entrypoint
 def run_daily_digest():
+    # TASKS-473 F.2: AI Agent Settings.enabled first; off (or unreadable)
+    # means no snapshot, no digest, nothing posted.
+    from raven_ai_agent.api import ai_settings
+
+    if not ai_settings.job_may_run():
+        return
     PipelineSummarizerAgent().run_now()
