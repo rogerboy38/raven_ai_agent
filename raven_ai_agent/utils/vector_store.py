@@ -9,6 +9,22 @@ from typing import List, Dict, Optional
 from openai import OpenAI
 
 
+# TASKS-473 F.5 (8): what the whitelisted APIs below answer, in English and
+# Spanish, when embeddings have no provider: OpenAI is neither the default nor
+# the fallback provider in AI Agent Settings, or it has no key.
+VECTOR_NOT_CONFIGURED_REPLY = (
+    "Vector search needs OpenAI as the default or fallback provider in AI "
+    "Agent Settings, with its key. / "
+    "La búsqueda vectorial necesita OpenAI como proveedor predeterminado o de "
+    "respaldo en AI Agent Settings, con su clave."
+)
+
+
+class VectorStoreUnavailable(ValueError):
+    """No provider for embeddings as AI Agent Settings stand (a ValueError,
+    as before, for the callers that catch one)."""
+
+
 class VectorStore:
     """Vector store for semantic memory search"""
     
@@ -26,7 +42,7 @@ class VectorStore:
             if "openai" in ai_settings.providers_in_use(settings):
                 api_key = settings.get("openai_api_key")
         if not api_key:
-            raise ValueError("Vector search needs OpenAI as the default or fallback provider, with its key")
+            raise VectorStoreUnavailable("Vector search needs OpenAI as the default or fallback provider, with its key")
         self.client = OpenAI(api_key=api_key)
     
     def get_embedding(self, text: str) -> List[float]:
@@ -213,13 +229,37 @@ def _switched_off():
     return ai_settings.api_switched_off()
 
 
+def _store_or_answer():
+    """(VectorStore, None), or (None, the answer) when it cannot be built.
+
+    TASKS-473 F.5 (8): switched on, the APIs answer instead of raising. No
+    provider for embeddings gives the bilingual VECTOR_NOT_CONFIGURED_REPLY;
+    AI Agent Settings that cannot be read give one Error Log row and the
+    bilingual "could not be read" answer (E.4).
+    """
+    from raven_ai_agent.api import ai_settings
+
+    try:
+        return VectorStore(), None
+    except ai_settings.AISettingsUnavailable as exc:
+        return None, ai_settings.unreadable_api_response(exc)
+    except VectorStoreUnavailable:
+        return None, {
+            "success": False,
+            "error": "VECTOR_PROVIDER_NOT_CONFIGURED",
+            "response": VECTOR_NOT_CONFIGURED_REPLY,
+        }
+
+
 @frappe.whitelist()
 def vector_search(user: str, query: str, limit: int = 5) -> List[Dict]:
     """API endpoint for vector search"""
     off = _switched_off()
     if off is not None:
         return off
-    store = VectorStore()
+    store, answer = _store_or_answer()
+    if answer is not None:
+        return answer
     return store.search_similar(user, query, limit=int(limit))
 
 
@@ -235,7 +275,9 @@ def store_with_embedding(
     off = _switched_off()
     if off is not None:
         return off
-    store = VectorStore()
+    store, answer = _store_or_answer()
+    if answer is not None:
+        return answer
     return store.store_memory_with_embedding(user, content, importance, memory_type, source)
 
 
@@ -245,7 +287,9 @@ def backfill_embeddings(user: str = None) -> Dict:
     off = _switched_off()
     if off is not None:
         return off
-    store = VectorStore()
+    store, answer = _store_or_answer()
+    if answer is not None:
+        return answer
     count = store.update_missing_embeddings(user)
     return {"updated": count}
 
@@ -256,5 +300,7 @@ def find_duplicate_memories(user: str) -> List[Dict]:
     off = _switched_off()
     if off is not None:
         return off
-    store = VectorStore()
+    store, answer = _store_or_answer()
+    if answer is not None:
+        return answer
     return store.find_duplicates(user)

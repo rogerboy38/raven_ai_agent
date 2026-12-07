@@ -12,6 +12,9 @@
 (5) Pipeline V2: one ref per request, shared by every row a provider failure
     writes; after the first failure (here the semantic stage) no later stage
     asks a provider again, and the poster sees that ref.
+(8) Switched on, the whitelisted vector APIs answer in English and Spanish
+    when embeddings have no provider (OpenAI not the default or fallback, or
+    no key) instead of raising; unreadable settings give the E.4 answer.
 
 DB-free (tests/conftest.py mocks frappe). MiniMax is the real provider class
 with ``httpx.Client`` replaced by a stub. No test opens a socket.
@@ -401,3 +404,86 @@ class TestV2OneRefPerFailure:
         res = self._route(lambda q, p: None)
         assert res["success"] is True and "stub answer" in res["response"]
         assert len(sent) == 1 and not _rows(fm, "AI provider error")
+
+
+# ------------------------------------------------------------------- (8) --
+VECTOR_APIS = {
+    "vector_search": lambda vs: vs.vector_search("user-one", "a query"),
+    "store_with_embedding": lambda vs: vs.store_with_embedding("user-one", "a fact"),
+    "backfill_embeddings": lambda vs: vs.backfill_embeddings("user-one"),
+    "find_duplicate_memories": lambda vs: vs.find_duplicate_memories("user-one"),
+}
+
+
+@pytest.fixture()
+def openai_clients(monkeypatch):
+    from raven_ai_agent.utils import vector_store
+
+    built = []
+
+    def fake_openai(**kw):
+        client = MagicMock(name="openai-client")
+        client.embeddings.create.return_value = MagicMock(
+            data=[MagicMock(embedding=[0.1, 0.2])]
+        )
+        built.append((kw, client))
+        return client
+
+    monkeypatch.setattr(vector_store, "OpenAI", fake_openai)
+    return built
+
+
+class TestVectorApisAnswerWhenNotConfigured:
+    @pytest.mark.parametrize("api", sorted(VECTOR_APIS))
+    @pytest.mark.parametrize(
+        "fields",
+        [
+            {"default_provider": "MiniMax"},
+            {"default_provider": "DeepSeek"},
+            {"default_provider": "OpenAI", "_no_key": True},
+        ],
+    )
+    def test_bilingual_answer_no_raise_no_client(self, fm, openai_clients, api, fields):
+        fields = dict(fields)
+        no_key = fields.pop("_no_key", False)
+        doc = SettingsDoc(**fields)
+        if no_key:
+            doc.secrets = {}
+        fm.get_single.return_value = doc
+        from raven_ai_agent.utils import vector_store as vs
+
+        out = VECTOR_APIS[api](vs)
+        assert out == {
+            "success": False,
+            "error": "VECTOR_PROVIDER_NOT_CONFIGURED",
+            "response": vs.VECTOR_NOT_CONFIGURED_REPLY,
+        }
+        assert " / " in out["response"] and "búsqueda vectorial" in out["response"]
+        assert openai_clients == [] and not fm.log_error.called
+
+    @pytest.mark.parametrize("api", sorted(VECTOR_APIS))
+    def test_unreadable_settings_answer_with_one_row(self, fm, openai_clients, api):
+        fm.get_single.return_value = SettingsDoc(broken={"minimax_api_key"})
+        from raven_ai_agent.utils import vector_store as vs
+
+        out = VECTOR_APIS[api](vs)
+        assert out["success"] is False and out["error"] == "AI_SETTINGS_UNREADABLE"
+        assert len(_rows(fm, "AI Agent Settings could not be read")) == 1
+        assert fm.local.message_log == [{"message": "earlier note"}]
+        assert openai_clients == []
+
+    def test_openai_as_set_still_searches(self, fm, openai_clients):
+        doc = SettingsDoc(default_provider="OpenAI")
+        doc.secrets["openai_api_key"] = "sk-openai-VEC-1212"
+        fm.get_single.return_value = doc
+        from raven_ai_agent.utils import vector_store as vs
+
+        assert vs.vector_search("user-one", "a query") == []
+        assert len(openai_clients) == 1
+        assert openai_clients[0][1].embeddings.create.call_count == 1
+
+    def test_the_store_still_raises_a_value_error_for_other_callers(self, fm):
+        from raven_ai_agent.utils import vector_store as vs
+
+        with pytest.raises(ValueError):
+            vs.VectorStore()
