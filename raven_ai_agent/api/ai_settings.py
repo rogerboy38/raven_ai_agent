@@ -159,19 +159,45 @@ def _provider_name(doc, fieldname: str, required: bool) -> str:
     return name
 
 
+def messages_shown():
+    """How many entries ``frappe.local.message_log`` holds now; None when it
+    holds no list."""
+    log = getattr(getattr(frappe, "local", None), "message_log", None)
+    return len(log) if isinstance(log, list) else None
+
+
+def forget_messages_since(shown) -> None:
+    """Trim ``frappe.local.message_log`` back to the ``shown`` entries it had.
+
+    TASKS-473 F.5 (2): Frappe's ``decrypt`` (and ``get_doc`` for a missing
+    document) ``frappe.throw``s, and the throw also queues a red message that
+    reaches the poster with the request. When the caller handles the failure
+    itself, that message is taken out again, as the lot app does: the entries
+    that were there before stay, in their order.
+    """
+    if shown is None:
+        return
+    log = getattr(getattr(frappe, "local", None), "message_log", None)
+    if isinstance(log, list) and len(log) > shown:
+        frappe.local.message_log = log[:shown]
+
+
 def _read_secret(doc, fieldname: str):
     """A stored secret, decrypted; None when nothing is stored.
 
     ``get_password(..., raise_exception=False)`` would return None for a
     ciphertext that fails to decrypt, which is exactly the silent case: so a
     field that holds a value is read with raise_exception=True and a failure
-    stops the load.
+    stops the load. Frappe's own "Failed to decrypt key ..." message is taken
+    out of the message log (F.5 (2)): only the bilingual reply is shown.
     """
     if not doc.get(fieldname):
         return None
+    shown = messages_shown()
     try:
         return doc.get_password(fieldname)
     except Exception as exc:
+        forget_messages_since(shown)
         raise AISettingsUnavailable(fieldname, exc) from None
 
 
