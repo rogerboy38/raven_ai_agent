@@ -5,8 +5,8 @@ A Hands-On Guide to Building Intelligent Systems*
 ([evoiz/Agentic-Design-Patterns](https://github.com/evoiz/Agentic-Design-Patterns))
 into the Raven agent.  All patterns are **provider-agnostic** — they take any
 `LLMProvider` (OpenAI, DeepSeek, Claude, MiniMax, Ollama) — and **opt-in** via
-`AI Agent Settings.intelligence_layer_enabled` or the env flag
-`RAVEN_INTELLIGENCE_LAYER=1`.
+`AI Agent Settings.intelligence_layer_enabled` only. That field is not in the
+DocType, so the layer is **off** (see Enabling).
 
 ```
 raven_ai_agent/patterns/
@@ -114,12 +114,15 @@ Register custom rules with `Guardrails().register(my_rule)`.  When autonomy is
 
 ## Enabling
 
-1. Add a checkbox **Intelligence Layer Enabled** to `AI Agent Settings`
-   *(field name: `intelligence_layer_enabled`)*, **or** export
-   `RAVEN_INTELLIGENCE_LAYER=1` in the bench environment.
-2. Restart the worker.  Logs will show
-   `[AI Agent V2] IntelligenceLayer activated`.
-3. New `context_used` keys in agent responses: `complexity`, `plan_preview`,
+The layer is off. The code switches it on only when
+`AI Agent Settings.intelligence_layer_enabled` is set, and the AI Agent
+Settings DocType has no such field (ruled: the layer stays off and no field is
+added). No environment variable switches it on.
+
+When the layer is on:
+
+1. Logs show `[AI Agent V2] IntelligenceLayer activated`.
+2. New `context_used` keys in agent responses: `complexity`, `plan_preview`,
    `reflection_accepted`, and `pattern: rag` for retrieval-grounded replies.
 
 ## Tests

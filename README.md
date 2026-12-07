@@ -387,9 +387,9 @@ Flow inside `handle_raven_message`:
                                           └─ attach `supervisor` telemetry to response
 ```
 
-When the env flag `RAVEN_INTELLIGENCE_LAYER` is unset, both `pre_supervise`
-and `supervise` are transparent passthroughs — every bot runs exactly as it
-does today.
+The layer is off (see *The layer is off* below): `pre_supervise` and
+`supervise` are transparent passthroughs — every bot runs exactly as it does
+today.
 
 Responses gain a new `supervisor` block with: `complexity`, `applied`
 (list of patterns that fired, e.g. `["reflection"]`), `bot`, and — when a
@@ -411,33 +411,14 @@ from raven_ai_agent.patterns import Guardrails
 Guardrails().register(my_rule_fn)
 ```
 
-### Enabling the layer
+### The layer is off
 
-Pick one:
+The layer is switched on only by `AI Agent Settings.intelligence_layer_enabled`.
+The AI Agent Settings DocType has no such field (ruled: the layer stays off and
+no field is added), so the value reads empty and the layer is off.
+No environment variable switches it on.
 
-**Option A — environment flag (recommended for ops):**
-Add to **every** `[program:...]` block in `/etc/supervisor/conf.d/frappe-bench.conf`:
-```
-environment=RAVEN_INTELLIGENCE_LAYER="1"
-```
-Then:
-```bash
-sudo supervisorctl reread
-sudo supervisorctl update
-sudo supervisorctl restart frappe-bench-web: frappe-bench-workers:
-```
-
-**Option B — per-site setting:**
-In ERPNext UI → *AI Agent Settings* → check **Intelligence Layer Enabled**.
-
-Verify the env var actually reached a worker:
-```bash
-ps -ef | grep -E "/home/frappe/frappe-bench/env/bin/gunicorn.*127\.0\.0\.1:8000" | grep -v grep
-sudo cat /proc/<gunicorn-pid>/environ | tr '\0' '\n' | grep RAVEN
-# expect: RAVEN_INTELLIGENCE_LAYER=1
-```
-
-The activation log line confirms the layer is live:
+When the layer is on, the activation log line shows it:
 ```
 [AI Agent V2] IntelligenceLayer activated
 ```
