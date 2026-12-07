@@ -259,6 +259,33 @@ class TestFallbackProviderUnit:
         assert exhausted == ["timeout"] and failures == ["HTTP 500"] * 2 + ["timeout"]
         assert len(_rows(fm, "AI provider error")) == 3
 
+    def test_a_fallback_that_cannot_be_built_counts_as_not_configured(self, fm):
+        from raven_ai_agent.api.llm_call import FallbackProvider
+
+        default = MagicMock(default_model="MiniMax-M3")
+        default.chat.side_effect = _server_error()
+        exhausted, failures = [], []
+        p = FallbackProvider(
+            default,
+            "minimax",
+            "ref-one",
+            failures,
+            exhausted=exhausted,
+            fallback_name="openai",
+            settings={"default_provider": "minimax", "fallback_provider": "openai"},
+            factory=MagicMock(side_effect=ValueError("no key")),
+        )
+        with pytest.raises(RuntimeError):
+            p.chat(messages=[])
+        assert failures == ["HTTP 500", "not configured"]
+        assert exhausted == ["HTTP 500"]
+        rows = _rows(fm, "AI provider error")
+        assert [r["title"] for r in rows] == [
+            "AI provider error (minimax)",
+            "AI provider error (openai)",
+        ]
+        assert all("ref: ref-one" in r["message"] for r in rows)
+
     def test_without_a_fallback_a_failure_is_exhausted_at_once(self, fm):
         default = MagicMock(default_model="MiniMax-M3")
         default.chat.side_effect = _server_error()
@@ -329,6 +356,10 @@ class TestMentionAfterAParagraphBreak:
         from raven_ai_agent.api.agent import _message_plain_text
 
         assert _message_plain_text("<p>Hi team</p><p>@iot status</p>") == (
+            "Hi team\n@iot status"
+        )
+        # the break comes after the block, before what follows it
+        assert _message_plain_text("<p>Hi team</p>@iot status") == (
             "Hi team\n@iot status"
         )
 
@@ -402,7 +433,8 @@ class TestIotSensorBotHandle:
         reached, mocks = _route_html(html)
         assert reached == {"iot"}
         query = mocks["iot"].return_value.process_command.call_args.args[0]
-        assert "@" not in query and query.endswith("status")
+        assert "@" not in query and "sensor_bot" not in query
+        assert query.endswith("status")
 
     def test_alone_asks_for_help(self, fm):
         reached, mocks = _route_html("<p>@iot_sensor_bot</p>")
