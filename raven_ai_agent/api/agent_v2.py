@@ -166,13 +166,15 @@ class RaymondLucyAgentV2:
             if self.provider is not None and name == self.provider.name:
                 continue
             try:
-                # Logged with this request's ref (TASKS-473 F.5 (5)).
-                secondaries[name] = LoggedProvider(
-                    get_provider(name, self.settings), name,
-                    self.error_ref, self.provider_failures,
-                )
+                inner = get_provider(name, self.settings)
             except Exception:
                 continue
+            # Logged with this request's ref (TASKS-473 F.5 (5)).
+            secondaries[name] = LoggedProvider(
+                inner, name,
+                getattr(self, "error_ref", None),
+                getattr(self, "provider_failures", None),
+            )
         return secondaries
     
     def _provider_name(self) -> str:

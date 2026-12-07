@@ -487,3 +487,27 @@ class TestVectorApisAnswerWhenNotConfigured:
 
         with pytest.raises(ValueError):
             vs.VectorStore()
+
+
+class TestV2SecondariesCarryTheRef:
+    def test_the_fallback_secondary_is_logged_with_the_request_ref(self, fm):
+        from unittest.mock import patch
+
+        from raven_ai_agent.api.agent_v2 import RaymondLucyAgentV2
+        from raven_ai_agent.api.llm_call import LoggedProvider
+
+        with patch("raven_ai_agent.api.agent_v2.get_provider") as gp:
+            a = RaymondLucyAgentV2.__new__(RaymondLucyAgentV2)
+            a.settings = {
+                "default_provider": "minimax",
+                "fallback_provider": "deepseek",
+            }
+            a.provider = MagicMock()
+            a.provider.name = "minimax"
+            a.error_ref = "ref-one"
+            a.provider_failures = []
+            out = a._collect_secondary_providers()
+        assert list(out) == ["deepseek"] and isinstance(out["deepseek"], LoggedProvider)
+        assert out["deepseek"].ref == "ref-one"
+        assert out["deepseek"].failures is a.provider_failures
+        assert out["deepseek"]._inner is gp.return_value
