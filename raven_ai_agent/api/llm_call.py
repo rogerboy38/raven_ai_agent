@@ -138,6 +138,34 @@ def _model_for(settings: dict, name: str):
     return settings.get("model") if name == "openai" else None
 
 
+def requested_model(settings: dict, name: str):
+    """The model a request to this provider names, from these settings.
+
+    TASKS-473 F.6: the Error Log row of a provider that could not even be
+    built names the model it would have asked for, chosen exactly as the
+    provider's own __init__ chooses its default_model (a built provider's
+    row takes the model from the provider itself).
+    """
+    from raven_ai_agent import providers
+
+    if name == "openai":
+        return settings.get("model") or providers.OpenAIProvider.DEFAULT_MODEL
+    if name == "deepseek":
+        return (
+            settings.get("deepseek_model") or providers.DeepSeekProvider.DEFAULT_MODEL
+        )
+    if name == "claude":
+        return settings.get("claude_model") or providers.ClaudeProvider.DEFAULT_MODEL
+    if name == "minimax":
+        configured = settings.get("minimax_model")
+        if configured and configured in providers.MiniMaxProvider.MODELS:
+            return configured
+        return providers.MiniMaxProvider.DEFAULT_MODEL
+    if name == "ollama":
+        return settings.get("ollama_model") or providers.OllamaProvider.DEFAULT_MODEL
+    return None
+
+
 def _plain_chat(provider, name, model, messages, max_tokens, temperature):
     return provider.chat(
         messages=messages, model=model, max_tokens=max_tokens, temperature=temperature
@@ -175,7 +203,13 @@ def call_llm(
             provider = LoggedProvider(factory(name, settings), name, ref)
         except Exception as exc:
             statuses.append(
-                log_provider_error(name, model, exc, ref, status=NOT_CONFIGURED)
+                log_provider_error(
+                    name,
+                    requested_model(settings, name),  # TASKS-473 F.6
+                    exc,
+                    ref,
+                    status=NOT_CONFIGURED,
+                )
             )
             continue
         try:

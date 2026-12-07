@@ -192,9 +192,9 @@ class RaymondLucyAgentV2:
         from raven_ai_agent.api.llm_call import (
             NOT_CONFIGURED,
             ProviderCallFailed,
-            _model_for,
             log_provider_error,
             provider_failed_reply,
+            requested_model,
         )
 
         ref = self.error_ref  # TASKS-473 F.5 (5)
@@ -203,7 +203,8 @@ class RaymondLucyAgentV2:
         ]
         statuses = [
             log_provider_error(
-                name, _model_for(self.settings, name), exc, ref, status=NOT_CONFIGURED
+                # TASKS-473 F.6: the model this provider would have asked for
+                name, requested_model(self.settings, name), exc, ref, status=NOT_CONFIGURED
             )
             for name, exc in failures
         ]

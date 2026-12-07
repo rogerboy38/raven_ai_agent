@@ -64,7 +64,9 @@ class ClaudeProvider(LLMProvider):
         )
         self.api_key = api_key
         self.client = Anthropic(api_key=api_key)
-        self.default_model = settings.get("claude_model", self.DEFAULT_MODEL)
+        # TASKS-473 F.6: an empty claude_model (AI Agent Settings always hands
+        # the key, possibly None) means the default, so a request names one.
+        self.default_model = settings.get("claude_model") or self.DEFAULT_MODEL
     
     def chat(
         self,
