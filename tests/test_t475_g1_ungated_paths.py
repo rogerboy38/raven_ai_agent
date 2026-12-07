@@ -121,6 +121,8 @@ def fm(monkeypatch):
 
     def get_single(doctype):
         assert doctype == "AI Agent Settings", doctype
+        if state.get("load_raise"):
+            raise RuntimeError("settings document gone")
         return doc
 
     monkeypatch.setattr(
@@ -366,6 +368,20 @@ class TestMultimodalIngest:
         assert len(_rows(fm)) == 1 and len(_rows(fm, SETTINGS_ROW)) == 1
         assert not provider.calls and not no_sdk
 
+    def test_settings_that_cannot_load_after_the_switch_write_one_row(
+        self, fm, no_sdk, provider
+    ):
+        from raven_ai_agent.api.multimodal_ingest import MultimodalIngest
+
+        fm._t475.state["load_raise"] = True
+        ingest = MultimodalIngest(user="u")
+        out = ingest._extract_from_text("t", "p")
+        rows = _rows(fm, SETTINGS_ROW)
+        assert len(rows) == 1 and len(_rows(fm)) == 1
+        assert out["error_ref"] == ingest.error_ref
+        assert ingest.error_ref in rows[0].kwargs["message"]
+        assert not provider.calls and not no_sdk
+
     def test_the_job_on_extracts_through_the_provider(
         self, fm, no_sdk, provider, monkeypatch
     ):
@@ -482,6 +498,25 @@ class TestConsolidation:
         rows = _rows(fm, PROVIDER_ROW)
         assert len(rows) == 1 and len(_rows(fm)) == 1
         assert "7731" not in str(rows[0])
+
+    @pytest.mark.parametrize("entry", ["job", "whitelisted"])
+    def test_settings_that_cannot_load_after_the_switch_write_one_row(
+        self, fm, no_sdk, provider, entry
+    ):
+        """The switch reads 1 but the document cannot load: one E.4 row
+        with its ref, no memory read, no provider call."""
+        from raven_ai_agent.api import consolidation_agent
+
+        fm._t475.state["load_raise"] = True
+        if entry == "job":
+            out = consolidation_agent.run_consolidation_job()
+        else:
+            out = consolidation_agent.consolidate_all_users()
+        rows = _rows(fm, SETTINGS_ROW)
+        assert len(rows) == 1 and len(_rows(fm)) == 1
+        assert out["status"] == "settings_unreadable"
+        assert out["error_ref"] in rows[0].kwargs["message"]
+        assert not fm.get_list.called and not provider.calls and not no_sdk
 
     def test_run_consolidation_itself_asks_the_switch(self, fm, no_sdk, provider):
         from raven_ai_agent.api.consolidation_agent import ConsolidationAgent
