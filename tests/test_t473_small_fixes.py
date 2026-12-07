@@ -351,8 +351,15 @@ class TestV2OneRefPerFailure:
         err.status_code = 500
         client = MagicMock()
         client.chat.completions.create.side_effect = err
-        with patch(
-            "raven_ai_agent.providers.openai_provider.OpenAI", return_value=client
+        # OpenAI is the fallback, so the memory search builds its embeddings
+        # client too: a stub as well, or the real SDK would try the network.
+        embed = MagicMock(name="embeddings-client")
+        embed.embeddings.create.side_effect = RuntimeError("stub: no embeddings")
+        with (
+            patch(
+                "raven_ai_agent.providers.openai_provider.OpenAI", return_value=client
+            ),
+            patch("raven_ai_agent.utils.vector_store.OpenAI", return_value=embed),
         ):
             res = self._route(lambda q, p: None)
         rows, refs = _refs(fm)
