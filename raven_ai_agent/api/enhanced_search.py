@@ -300,12 +300,24 @@ class EnhancedSearch:
         return memories
 
 
+def _switched_off():
+    """None when AI Agent Settings.enabled is 1; otherwise the value the
+    whitelisted APIs below return (ai_settings.api_switched_off), before any
+    client is built or any embedding is requested."""
+    from raven_ai_agent.api import ai_settings
+
+    return ai_settings.api_switched_off()
+
+
 @frappe.whitelist()
 def enhanced_search(user: str, query: str, limit: int = 10, 
                    min_confidence: float = 0.3) -> List[Dict]:
     """
     API endpoint for enhanced search
     """
+    off = _switched_off()  # TASKS-472, second read, finding 3
+    if off is not None:
+        return off
     search = EnhancedSearch(user=user)
     return search.search_with_scoring(query, limit, min_confidence)
 
@@ -315,5 +327,8 @@ def semantic_search_api(user: str, query: str, limit: int = 5) -> List[Dict]:
     """
     API endpoint for semantic search
     """
+    off = _switched_off()  # TASKS-472, second read, finding 3
+    if off is not None:
+        return off
     search = EnhancedSearch(user=user)
     return search.semantic_search(query, limit)

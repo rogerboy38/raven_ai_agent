@@ -217,3 +217,156 @@ class TestSensorAlertReachesNoAgent:
         assert agent_mod._agent_addressed("IoT ALERT from dev-7:\n  HIGH TEMP: 41.0C on dev-7") is False
         assert agent_mod._agent_addressed("IoT ALERT from dev-7: is it hot?") is True
         assert agent_mod._agent_addressed("@iot status") is True
+
+
+# ---------------------------------------------------------------------------
+# Finding 3: the whitelisted vector APIs honour the switch; embeddings only
+# for OpenAI as set; no environment key for the multimodal client
+# ---------------------------------------------------------------------------
+
+from test_t472_iot import SettingsDoc  # noqa: E402
+
+OPENAI_KEY = "sk-openai-SET-3333"
+
+
+def _switch(fm, enabled):
+    fm.db.get_single_value = MagicMock(
+        side_effect=lambda dt, f, *a, **k: {"enabled": enabled, "agent_pipeline_v2_enabled": 0}.get(f)
+    )
+
+
+@pytest.fixture()
+def openai_stub(monkeypatch, fm):
+    """Both ways the code builds an OpenAI client, recorded; no socket."""
+    import openai
+
+    from raven_ai_agent.utils import vector_store
+
+    built = []
+
+    def make(*a, **kw):
+        client = MagicMock(name="OpenAI-client")
+        client.embeddings.create.return_value = MagicMock(data=[MagicMock(embedding=[1.0, 0.0, 0.0])])
+        built.append({"kwargs": kw, "client": client})
+        return client
+
+    monkeypatch.setattr(vector_store, "OpenAI", make)
+    monkeypatch.setattr(openai, "OpenAI", make)
+    doc = SettingsDoc(default_provider="OpenAI")
+    doc.secrets["openai_api_key"] = OPENAI_KEY
+    fm.get_single = MagicMock(return_value=doc)
+    fm.get_doc = MagicMock(return_value=doc)
+    fm.get_list = MagicMock(return_value=[])
+    fm.get_all = MagicMock(return_value=[])
+    fm.db.sql = MagicMock(return_value=[])
+    return built
+
+
+def _embedding_calls(built):
+    return sum(b["client"].embeddings.create.call_count for b in built)
+
+
+def _vector_api_calls():
+    from raven_ai_agent.api import enhanced_search as es
+    from raven_ai_agent.utils import vector_store as vs
+
+    return {
+        "vector_search": lambda: vs.vector_search("user-one", "what did we decide"),
+        "store_with_embedding": lambda: vs.store_with_embedding("user-one", "a fact to keep"),
+        "backfill_embeddings": lambda: vs.backfill_embeddings("user-one"),
+        "find_duplicate_memories": lambda: vs.find_duplicate_memories("user-one"),
+        "enhanced_search": lambda: es.enhanced_search("user-one", "what did we decide"),
+        "semantic_search_api": lambda: es.semantic_search_api("user-one", "what did we decide"),
+    }
+
+
+VECTOR_APIS = [
+    "vector_search",
+    "store_with_embedding",
+    "backfill_embeddings",
+    "find_duplicate_memories",
+    "enhanced_search",
+    "semantic_search_api",
+]
+
+
+class TestVectorApisHonourTheSwitch:
+    @pytest.mark.parametrize("api", VECTOR_APIS)
+    def test_switched_off_no_client_no_embedding_and_the_off_answer(self, fm, openai_stub, api):
+        from raven_ai_agent.api import ai_settings
+
+        _switch(fm, 0)
+        fm.get_single = MagicMock(side_effect=AssertionError("settings read while off"))
+        out = _vector_api_calls()[api]()
+        assert openai_stub == [] and _embedding_calls(openai_stub) == 0
+        assert out == {
+            "success": False,
+            "response": ai_settings.AGENT_DISABLED_REPLY,
+            "error": "AI_AGENT_DISABLED",
+        }
+        assert not fm.log_error.called
+
+    @pytest.mark.parametrize("api", VECTOR_APIS)
+    def test_unreadable_switch_is_one_row_and_no_client(self, fm, openai_stub, api):
+        fm.db.get_single_value = MagicMock(side_effect=RuntimeError("db"))
+        out = _vector_api_calls()[api]()
+        assert openai_stub == []
+        assert out["success"] is False and fm.log_error.call_count == 1
+
+    def test_switched_on_vector_search_asks_for_one_embedding(self, fm, openai_stub):
+        _switch(fm, 1)
+        from raven_ai_agent.utils import vector_store as vs
+
+        assert vs.vector_search("user-one", "what did we decide") == []
+        assert _embedding_calls(openai_stub) == 1
+        assert openai_stub[0]["kwargs"] == {"api_key": OPENAI_KEY}
+
+
+class TestVectorStoreKeyOnlyForOpenAIAsSet:
+    """R11: the OpenAI key goes to VectorStore only when OpenAI is default or fallback."""
+
+    @pytest.mark.parametrize("default", ["MiniMax", "DeepSeek", "Claude"])
+    def test_other_default_and_no_fallback_refuses_without_a_client(self, fm, openai_stub, default):
+        from raven_ai_agent.utils.vector_store import VectorStore
+
+        doc = SettingsDoc(default_provider=default)
+        doc.secrets.update({"openai_api_key": OPENAI_KEY, "deepseek_api_key": "d", "claude_api_key": "c"})
+        fm.get_single = MagicMock(return_value=doc)
+        with pytest.raises(ValueError):
+            VectorStore()
+        assert openai_stub == []
+
+    def test_openai_as_fallback_gets_the_decrypted_key(self, fm, openai_stub):
+        from raven_ai_agent.utils.vector_store import VectorStore
+
+        doc = SettingsDoc(default_provider="MiniMax", fallback_provider="OpenAI")
+        doc.secrets["openai_api_key"] = OPENAI_KEY
+        fm.get_single = MagicMock(return_value=doc)
+        VectorStore()
+        assert [b["kwargs"] for b in openai_stub] == [{"api_key": OPENAI_KEY}]
+
+
+class TestMultimodalNoEnvironmentKey:
+    """R10: MultimodalIngest takes no key from the environment."""
+
+    @pytest.fixture()
+    def env_key(self, monkeypatch):
+        monkeypatch.setenv("OPENAI_API_KEY", "sk-from-env")
+        monkeypatch.setenv("OPENAI_BASE_URL", "http://provider.invalid/v1")
+
+    def test_settings_unreadable_gives_no_client(self, fm, openai_stub, env_key):
+        from raven_ai_agent.api.multimodal_ingest import MultimodalIngest
+
+        fm.get_doc = MagicMock(side_effect=RuntimeError("settings"))
+        assert MultimodalIngest("user-one").client is None
+        assert openai_stub == []
+
+    def test_no_settings_key_gives_no_client(self, fm, openai_stub, env_key):
+        from raven_ai_agent.api.multimodal_ingest import MultimodalIngest
+
+        doc = MagicMock()
+        doc.get_password.return_value = None
+        doc.get.return_value = None
+        fm.get_doc = MagicMock(return_value=doc)
+        assert MultimodalIngest("user-one").client is None
+        assert openai_stub == []

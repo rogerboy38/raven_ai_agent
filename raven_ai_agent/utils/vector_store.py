@@ -198,10 +198,27 @@ class VectorStore:
 
 
 # Frappe API wrappers
+#
+# TASKS-472 (second read, finding 3): each whitelisted wrapper honours AI Agent
+# Settings.enabled before it builds a VectorStore. Switched off, it returns the
+# same value as the agent's other whitelisted APIs (ai_settings.
+# api_switched_off: success False, error "AI_AGENT_DISABLED", the bilingual
+# sentence) and no embedding is requested; a switch that cannot be read gives
+# one Error Log row and the bilingual "could not be read" answer.
+
+
+def _switched_off():
+    from raven_ai_agent.api import ai_settings
+
+    return ai_settings.api_switched_off()
+
 
 @frappe.whitelist()
 def vector_search(user: str, query: str, limit: int = 5) -> List[Dict]:
     """API endpoint for vector search"""
+    off = _switched_off()
+    if off is not None:
+        return off
     store = VectorStore()
     return store.search_similar(user, query, limit=int(limit))
 
@@ -215,6 +232,9 @@ def store_with_embedding(
     source: str = None
 ) -> str:
     """API endpoint to store memory with embedding"""
+    off = _switched_off()
+    if off is not None:
+        return off
     store = VectorStore()
     return store.store_memory_with_embedding(user, content, importance, memory_type, source)
 
@@ -222,6 +242,9 @@ def store_with_embedding(
 @frappe.whitelist()
 def backfill_embeddings(user: str = None) -> Dict:
     """API endpoint to backfill missing embeddings"""
+    off = _switched_off()
+    if off is not None:
+        return off
     store = VectorStore()
     count = store.update_missing_embeddings(user)
     return {"updated": count}
@@ -230,5 +253,8 @@ def backfill_embeddings(user: str = None) -> Dict:
 @frappe.whitelist()
 def find_duplicate_memories(user: str) -> List[Dict]:
     """API endpoint to find duplicate memories"""
+    off = _switched_off()
+    if off is not None:
+        return off
     store = VectorStore()
     return store.find_duplicates(user)
