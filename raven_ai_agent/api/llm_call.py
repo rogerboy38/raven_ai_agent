@@ -13,6 +13,7 @@ AI Agent Settings, see ``ai_settings.providers_in_use``), and nothing else.
 """
 
 import frappe
+from raven_ai_agent.api import error_rows
 
 from raven_ai_agent.api import ai_settings
 
@@ -49,7 +50,7 @@ def log_provider_error(
     """Write the one Error Log row for a provider failure; return its status."""
     status = status or classify(exc)
     try:
-        frappe.log_error(
+        error_rows.log_error(
             title=f"{PROVIDER_ERROR_TITLE} ({provider})",
             message=(
                 f"provider: {provider}\n"

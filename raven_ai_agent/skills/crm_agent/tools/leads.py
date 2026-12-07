@@ -7,6 +7,7 @@ from __future__ import annotations
 from typing import Dict, List, Optional
 
 import frappe
+from raven_ai_agent.api import error_rows
 
 
 @frappe.whitelist()
@@ -36,7 +37,7 @@ def create_lead(
         doc.insert(ignore_permissions=False)
         return {"ok": True, "name": doc.name, "lead_name": doc.lead_name}
     except Exception as e:
-        frappe.log_error(message=frappe.get_traceback(), title="[crm-agent.leads] create_lead")
+        error_rows.log_error(title="[crm-agent.leads] create_lead")
         return {"ok": False, "error": str(e)}
 
 

@@ -5,6 +5,7 @@ Type: Whitelisted APIs
 """
 
 import frappe
+from raven_ai_agent.api import error_rows
 
 # ============================================================
 # Handler 1: /api/method/raven_webhook_handler.handle
@@ -23,7 +24,7 @@ def handle_webhook(**kwargs):
         
         return {"success": True, "message": "Webhook processed"}
     except Exception as e:
-        frappe.log_error(title="Raven Webhook Error")
+        error_rows.log_error(title="Raven Webhook Error")
         return {"success": False, "error": str(e)}
 
 # ============================================================

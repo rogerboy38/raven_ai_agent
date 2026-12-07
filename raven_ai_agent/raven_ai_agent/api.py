@@ -1,4 +1,5 @@
 import frappe
+from raven_ai_agent.api import error_rows
 from frappe import _
 import json
 from datetime import datetime
@@ -57,7 +58,7 @@ def submit_sensor_reading(**kwargs):
             "message": f"Sensor reading {doc.name} created successfully"
         }
     except Exception as e:
-        frappe.log_error(f"IoT Sensor Reading Error: {str(e)}", "IoT API Error")
+        error_rows.log_error(title="IoT API Error", message=f"IoT Sensor Reading Error\n{error_rows.safe_trace(e)}")
         return {"status": "error", "message": str(e)}
 
 
@@ -157,7 +158,7 @@ def _check_thresholds(doc):
         try:
             _send_raven_alert(doc.device_name, alerts)
         except Exception as e:
-            frappe.log_error(f"Raven alert error: {str(e)}", "IoT Raven Alert Error")
+            error_rows.log_error(title="IoT Raven Alert Error", message=f"Raven alert error\n{error_rows.safe_trace(e)}")
 
 
 def _send_raven_alert(device_name, alerts):

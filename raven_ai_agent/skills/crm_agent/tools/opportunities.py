@@ -7,6 +7,7 @@ from __future__ import annotations
 from typing import Dict, List, Optional
 
 import frappe
+from raven_ai_agent.api import error_rows
 
 
 # Static fallback list — used when the Opportunity DocType meta isn't available
@@ -96,7 +97,7 @@ def create_opportunity(
         opp.insert(ignore_permissions=False)
         return {"ok": True, "name": opp.name}
     except Exception as e:
-        frappe.log_error(message=frappe.get_traceback(), title="[crm-agent.opportunities] create_opportunity")
+        error_rows.log_error(title="[crm-agent.opportunities] create_opportunity")
         return {"ok": False, "error": str(e)}
 
 

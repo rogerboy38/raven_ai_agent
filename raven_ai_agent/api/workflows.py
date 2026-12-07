@@ -15,6 +15,7 @@ All @frappe.whitelist() endpoints are preserved here for API compatibility.
 Internal code should import directly from the new modules.
 """
 import frappe
+from raven_ai_agent.api import error_rows
 import json
 from typing import Dict, List, Optional
 from frappe.utils import nowdate, add_days, flt
@@ -631,7 +632,7 @@ class WorkflowExecutor:
             return {"success": True, "stages": stages,
                 "message": summary or f"No downstream documents for {so_name}"}
         except Exception as e:
-            frappe.log_error(f"get_workflow_status failed: {e}", "raven_ai_agent C-4")
+            error_rows.log_error(title="raven_ai_agent C-4", message=f"get_workflow_status failed\n{error_rows.safe_trace(e)}")
             return {"success": False, "message": f"workflow status lookup failed: {e}", "stages": []}
 
 

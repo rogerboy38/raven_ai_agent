@@ -330,7 +330,43 @@ def restore_frappe_exceptions():
                         setattr(frappe_attr, name, exc_class)
 
 
+@pytest.fixture(autouse=True)
+def error_rows_reach_log_error_mock(request, setup_frappe_mock):
+    """TASKS-475 G.2: the app writes every Error Log row through
+    ``raven_ai_agent.api.error_rows.log_error``, which builds the Error Log
+    document itself (``frappe.get_doc(...).insert()``) instead of calling
+    ``frappe.log_error``. The tests written before it read the rows from a
+    ``frappe.log_error`` mock, so here the helper's last step (the insert) is
+    replaced: the finished row (title, trace, references) is handed to
+    ``frappe.log_error`` of whatever module is ``frappe`` at that moment.
+    Title and message are what the helper would store as ``method`` and
+    ``error``. Tests marked ``error_rows_real`` (test_t475_g2_metadata) keep
+    the real insert and read the Error Log document, metadata included.
+    """
+    if request.node.get_closest_marker("error_rows_real"):
+        yield
+        return
+    from raven_ai_agent.api import error_rows
+
+    def forward(row, defer):
+        kw = {"title": row["method"], "message": row["error"]}
+        for key in ("reference_doctype", "reference_name"):
+            if row.get(key) is not None:
+                kw[key] = row[key]
+        if defer:
+            kw["defer_insert"] = True
+        return sys.modules["frappe"].log_error(**kw)
+
+    original = error_rows._insert_row
+    error_rows._insert_row = forward
+    yield
+    error_rows._insert_row = original
+
+
 def pytest_configure(config):
     """Initial setup - runs once before any tests"""
+    config.addinivalue_line(
+        "markers", "error_rows_real: keep error_rows' real Error Log insert (TASKS-475 G.2)"
+    )
     sys.modules["frappe"] = MOCK_FRAPPE
     sys.modules["frappe.exceptions"] = MOCK_FRAPPE.exceptions

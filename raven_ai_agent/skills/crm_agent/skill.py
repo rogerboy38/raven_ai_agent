@@ -13,6 +13,7 @@ import re
 from typing import Dict, Optional, List, Tuple
 
 import frappe
+from raven_ai_agent.api import error_rows
 from raven_ai_agent.skills.framework import SkillBase
 
 
@@ -131,10 +132,7 @@ class CRMAgentSkill(SkillBase):
             try:
                 result = handler(query=q, match=m, context=context)
             except Exception as e:
-                frappe.log_error(
-                    title=f"[crm-agent.skill] {intent_id} failed",
-                    message=frappe.get_traceback(),
-                )
+                error_rows.log_error(title=f"[crm-agent.skill] {intent_id} failed")
                 return {
                     "handled": True,
                     "response": f"⚠️ CRM error ({intent_id}): {e}",

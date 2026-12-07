@@ -5,6 +5,7 @@ Type: DocType Event (Sales Order)
 """
 
 import frappe
+from raven_ai_agent.api import error_rows
 from frappe import _
 from frappe.utils import nowdate, getdate, flt, cstr
 
@@ -50,9 +51,9 @@ def process_sales_order_pdf(pdf_content, sales_order_name=None):
         }
         
     except Exception as e:
-        frappe.log_error(
+        error_rows.log_error(
             title=_("PDF Processing Error"),
-            message=f"Error processing PDF for Sales Order: {str(e)}"
+            message=f"Error processing PDF for Sales Order\n{error_rows.safe_trace(e)}"
         )
         return {
             "status": "error",

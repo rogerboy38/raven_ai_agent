@@ -21,6 +21,7 @@ Backward compatibility:
   - Handler mixins (ManufacturingMixin, BOMMixin, etc.) still inherited
 """
 import frappe
+from raven_ai_agent.api import error_rows
 import json
 import re
 from typing import Optional, Dict, List
@@ -1009,7 +1010,7 @@ def handle_raven_message(doc=None, method=None):
                 pass
             return
         frappe.logger().error(f"[AI Agent] Error: {str(e)}")
-        frappe.log_error(f"AI Agent Error: {str(e)}", "Raven AI Agent")
+        error_rows.log_error(title="Raven AI Agent", message=f"AI Agent Error\n{error_rows.safe_trace(e)}")
         try:
             error_doc = frappe.get_doc({
                 "doctype": "Raven Message",

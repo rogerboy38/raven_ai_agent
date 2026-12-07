@@ -8,6 +8,7 @@ to perform ERPNext operations.
 Reference: https://ravenchat.ai/docs/function-calling
 """
 import frappe
+from raven_ai_agent.api import error_rows
 import json
 from typing import Optional, Dict, List
 
@@ -213,7 +214,7 @@ def execute_workflow(action: str, document_name: str, **kwargs) -> str:
         return json.dumps(result, default=str)
         
     except Exception as e:
-        frappe.log_error(f"execute_workflow error: {str(e)}")
+        error_rows.log_error(title="execute_workflow error")
         return json.dumps({
             "success": False,
             "error": str(e)
@@ -239,7 +240,7 @@ def complete_workflow_to_invoice(quotation_name: str, dry_run: bool = False) -> 
         return json.dumps(result, default=str)
         
     except Exception as e:
-        frappe.log_error(f"complete_workflow_to_invoice error: {str(e)}")
+        error_rows.log_error(title="complete_workflow_to_invoice error")
         return json.dumps({
             "success": False,
             "error": str(e)

@@ -1,7 +1,7 @@
 """
 Bug Reporter — synchronous capture entry point.
 
-Public surface: ``capture(...)``.  Always cheap.  Logs to ``frappe.log_error``
+Public surface: ``capture(...)``.  Always cheap.  Logs to ``error_rows.log_error``
 synchronously (the request is already in trouble, this is on the failure
 path).  Then enqueues an async worker job for the rest (HD Ticket / GitHub).
 
@@ -15,6 +15,7 @@ import uuid
 from typing import Any, Dict, Optional
 
 import frappe
+from raven_ai_agent.api import error_rows
 
 from .fingerprint import fingerprint
 
@@ -190,7 +191,7 @@ def capture(
             f"— {exc_class or failure_class}"
         )
         try:
-            frappe.log_error(
+            error_rows.log_error(
                 title=title[:140],
                 message=_format_error_log_body(
                     fp=fp, env=env, app=app, severity=severity,
@@ -203,7 +204,7 @@ def capture(
         except Exception as log_exc:  # noqa: BLE001
             # Last-resort: stderr, the class only.  Never crash the agent.
             print(
-                f"[bug_reporter] frappe.log_error failed: {type(log_exc).__name__}",
+                f"[bug_reporter] error_rows.log_error failed: {type(log_exc).__name__}",
                 file=sys.stderr,
             )
 

@@ -46,6 +46,31 @@ def _install_stubs():
             })
 
         fake.log_error = _log_error
+
+        # TASKS-475 G.2: the app writes its Error Log rows through
+        # raven_ai_agent.api.error_rows, which builds the Error Log document
+        # itself (frappe.get_doc(row).insert()). Record that document in the
+        # same list, in the same shape (method -> title, error -> message).
+        class _ErrorLogDoc:
+            def __init__(self, row):
+                self.row = row
+
+            def insert(self, ignore_permissions=False):
+                fake._captured_log_errors.append({
+                    "title": self.row.get("method"), "message": self.row.get("error"),
+                    "reference_doctype": self.row.get("reference_doctype"),
+                    "reference_name": self.row.get("reference_name"),
+                    "metadata": self.row.get("metadata"),
+                })
+                return self
+
+            deferred_insert = insert
+
+        def _get_doc(row, *a, **k):
+            assert isinstance(row, dict) and row.get("doctype") == "Error Log", row
+            return _ErrorLogDoc(row)
+
+        fake.get_doc = _get_doc
         fake._captured_enqueue = []
 
         def _enqueue(method, queue="default", job_name=None, enqueue_after_commit=False, **kw):

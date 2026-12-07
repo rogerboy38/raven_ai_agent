@@ -7,6 +7,7 @@ Registered as a Skill for external invocation via SkillRouter.
 """
 
 import frappe
+from raven_ai_agent.api import error_rows
 from typing import Dict, Optional, Any
 from datetime import datetime
 
@@ -117,7 +118,7 @@ class FormulationOrchestratorSkill(SkillBase):
             }
             
         except Exception as e:
-            frappe.log_error(f"Orchestrator error: {e}", "FormulationOrchestratorSkill")
+            error_rows.log_error(title="FormulationOrchestratorSkill", message=f"Orchestrator error\n{error_rows.safe_trace(e)}")
             return {
                 "handled": True,
                 "response": f"Error processing formulation request: {str(e)}",
@@ -244,7 +245,7 @@ class FormulationOrchestratorSkill(SkillBase):
             
         except Exception as e:
             workflow.status = workflow.status.FAILED
-            frappe.log_error(f"Workflow {workflow.workflow_id} failed: {e}", "FormulationOrchestrator")
+            error_rows.log_error(title="FormulationOrchestrator", message=f"Workflow {workflow.workflow_id} failed\n{error_rows.safe_trace(e)}")
         
         return workflow.to_dict()
     

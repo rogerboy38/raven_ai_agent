@@ -91,10 +91,10 @@ Module is part of the raven_ai_agent v14.1.0 release line.
 from __future__ import annotations
 
 import json
-import traceback
 from typing import Any
 
 import frappe
+from raven_ai_agent.api import error_rows
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -257,12 +257,9 @@ def is_action_allowed(
         # ladder comparison. This matches the existing try/except pattern
         # in PR #16 call sites — but now we leave a trace.
         try:
-            frappe.log_error(
-                title=f"[guardrails] policy eval error: {skill}.{action}",
-                message=traceback.format_exc(),
-            )
+            error_rows.log_error(title=f"[guardrails] policy eval error: {skill}.{action}")
         except Exception:
-            pass  # frappe.log_error itself may fail during test stubs
+            pass  # the row itself may fail during test stubs
 
         required = _DEFAULT_POLICY.get(action, STAGE_MOVE)
         allowed = autonomy_level >= required
@@ -417,9 +414,6 @@ def _write_audit_log(
     except Exception:
         # Audit write must never bubble. We log and move on.
         try:
-            frappe.log_error(
-                title="[guardrails] audit log write failed",
-                message=traceback.format_exc(),
-            )
+            error_rows.log_error(title="[guardrails] audit log write failed")
         except Exception:
             pass

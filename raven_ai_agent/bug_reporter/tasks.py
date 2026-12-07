@@ -19,6 +19,7 @@ from datetime import datetime, timedelta
 from typing import Any, Dict, Optional
 
 import frappe
+from raven_ai_agent.api import error_rows
 
 from .destinations.helpdesk import publish as publish_helpdesk
 from .destinations.github import publish as publish_github
@@ -56,7 +57,7 @@ def publish_bug(payload: Dict[str, Any]) -> None:
         # As a last resort, drop a marker into the standard Error Log.
         try:
             # TASKS-475 G.2: the class and the ref, never the message.
-            frappe.log_error(
+            error_rows.log_error(
                 title=f"[Raven Bug Reporter] worker failed for fp={payload.get('fp')}",
                 message=f"ref: {payload.get('ref') or '-'}\nexception: {type(exc).__name__}",
             )
@@ -318,7 +319,7 @@ def _emit_alarm(row: Dict[str, Any], *, level: int) -> None:
 
     # 2. Always log to Error Log so it surfaces in Log Settings dashboards.
     try:
-        frappe.log_error(title=subject[:140], message=body)
+        error_rows.log_error(title=subject[:140], message=body)
     except Exception:  # noqa: BLE001
         pass
 

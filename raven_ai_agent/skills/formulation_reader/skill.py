@@ -136,10 +136,10 @@ class FormulationReaderSkill(SkillBase):
                 return self._handle_help_query(query, context)
             
         except Exception as e:
-            import frappe
-            frappe.log_error(
-                f"Error in FormulationReaderSkill: {str(e)}",
-                "FormulationReaderSkill.handle"
+            from raven_ai_agent.api import error_rows
+            error_rows.log_error(
+                title="FormulationReaderSkill.handle",
+                message=f"Error in FormulationReaderSkill\n{error_rows.safe_trace(e)}",
             )
             return {
                 "handled": True,

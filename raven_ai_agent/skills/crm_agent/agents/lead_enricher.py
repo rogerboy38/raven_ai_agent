@@ -13,6 +13,7 @@ from __future__ import annotations
 from typing import Dict, Optional
 
 import frappe
+from raven_ai_agent.api import error_rows
 from .base import CRMAgentBase
 
 __all__ = ['LeadEnricherAgent', 'enrich_async', 'on_lead_after_insert']
@@ -166,5 +167,4 @@ def on_lead_after_insert(doc, method=None):
         try:
             enrich_async(lead=doc.name)
         except Exception:
-            frappe.log_error(message=frappe.get_traceback(),
-                             title="[crm-agent] lead_enricher hook failed")
+            error_rows.log_error(title="[crm-agent] lead_enricher hook failed")

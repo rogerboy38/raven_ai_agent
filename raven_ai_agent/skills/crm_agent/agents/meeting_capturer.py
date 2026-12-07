@@ -9,6 +9,7 @@ If we can match the email to an existing Opportunity's party → link it.
 from __future__ import annotations
 import re
 import frappe
+from raven_ai_agent.api import error_rows
 from .base import CRMAgentBase
 
 __all__ = ['MeetingCapturerAgent', 'on_communication_after_insert']
@@ -128,5 +129,4 @@ def on_communication_after_insert(doc, method=None):
     try:
         MeetingCapturerAgent().capture(doc.name)
     except Exception:
-        frappe.log_error(message=frappe.get_traceback(),
-                         title="[crm-agent] on_communication_after_insert")
+        error_rows.log_error(title="[crm-agent] on_communication_after_insert")

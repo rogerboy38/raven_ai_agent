@@ -9,6 +9,7 @@ voice commands into Raven channels where the AI agent can process them.
 """
 
 import frappe
+from raven_ai_agent.api import error_rows
 from frappe import _
 
 # Import the channel utility function for posting to Raven
@@ -144,14 +145,12 @@ def _log_alexa_request(
                 }
             ).insert(ignore_permissions=True)
         else:
-            # Fallback: log to error log
-            frappe.log_error(
+            # Fallback: log to error log -- labels only (TASKS-475 G.2): the
+            # spoken text and the user never enter an Error Log row.
+            error_rows.log_error(
                 title="Alexa Request",
-                message=f"User: {frappe_user}, Channel: {channel}, Text: {text}",
+                message=f"Channel: {channel}, Intent: {intent}, Status: {status}",
             )
     except Exception as e:
         # Don't fail the main request if logging fails
-        frappe.log_error(
-            title="Alexa Request Log Error",
-            message=str(e),
-        )
+        error_rows.log_error(title="Alexa Request Log Error", message=error_rows.safe_trace(e))

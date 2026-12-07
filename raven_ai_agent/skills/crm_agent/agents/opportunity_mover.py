@@ -11,6 +11,7 @@ on activity signals:
 """
 from __future__ import annotations
 import frappe
+from raven_ai_agent.api import error_rows
 from frappe.utils import nowdate, add_days
 from .base import CRMAgentBase
 
@@ -31,10 +32,7 @@ class OpportunityMoverAgent(CRMAgentBase):
             try:
                 self._evaluate(o["name"])
             except Exception:
-                frappe.log_error(
-                    title=f"[crm-agent.opportunity_mover] {o['name']}",
-                    message=frappe.get_traceback(),
-                )
+                error_rows.log_error(title=f"[crm-agent.opportunity_mover] {o['name']}")
 
     def _evaluate(self, name: str):
         opp = frappe.get_doc("Opportunity", name)
@@ -97,5 +95,4 @@ def on_opportunity_update(doc, method=None):
     try:
         OpportunityMoverAgent()._evaluate(doc.name)
     except Exception:
-        frappe.log_error(message=frappe.get_traceback(),
-                         title="[crm-agent.opportunity_mover] on_opportunity_update")
+        error_rows.log_error(title="[crm-agent.opportunity_mover] on_opportunity_update")

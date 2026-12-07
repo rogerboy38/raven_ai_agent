@@ -10,6 +10,7 @@ Integrates with Frappe's Raven messaging system for real-time communication.
 """
 
 import frappe
+from raven_ai_agent.api import error_rows
 from typing import Dict, List, Optional, Any
 from datetime import datetime
 
@@ -56,9 +57,9 @@ class RavenOrchestrator:
                 self._channel = frappe.get_doc("Raven Channel", self.channel_name)
                 self._initialized = True
             except frappe.DoesNotExistError:
-                frappe.log_error(
-                    f"Raven channel '{self.channel_name}' not found. Please create it first.",
-                    "RavenOrchestrator"
+                error_rows.log_error(
+                    title="RavenOrchestrator",
+                    message=f"Raven channel '{self.channel_name}' not found. Please create it first.",
                 )
                 self._initialized = False
         return self._channel
@@ -68,14 +69,14 @@ class RavenOrchestrator:
         Send a message to the channel using direct database creation + realtime event.
         """
         if not self.channel:
-            frappe.log_error("Cannot send message: No channel associated", "RavenOrchestrator")
+            error_rows.log_error(title="RavenOrchestrator", message="Cannot send message: No channel associated")
             return None
         
         try:
             # Get the Frappe user for the bot
             bot_user = frappe.db.get_value("User", {"email": "raven@sysmayal.com"}, "name")
             if not bot_user:
-                frappe.log_error("Raven AI bot user not found in User", "RavenOrchestrator")
+                error_rows.log_error(title="RavenOrchestrator", message="Raven AI bot user not found in User")
                 return None
             
             # Create message directly in database - SIN el campo 'bot'
@@ -96,11 +97,11 @@ class RavenOrchestrator:
             from raven_ai_agent.api.channel_utils import publish_message_created_event
             publish_message_created_event(message_doc, self.channel.name)
             
-            frappe.log_error(f"Message sent successfully to channel {self.channel.name}", "RavenOrchestrator")
+            error_rows.log_error(title="RavenOrchestrator", message=f"Message sent successfully to channel {self.channel.name}")
             return message_doc.as_dict()
         
         except Exception as e:
-            frappe.log_error(f"Error sending message: {str(e)}", "RavenOrchestrator")
+            error_rows.log_error(title="RavenOrchestrator", message=f"Error sending message\n{error_rows.safe_trace(e)}")
             return None
     #
     
@@ -424,14 +425,14 @@ class RavenOrchestrator:
                             "user_id": member,
                         }).insert(ignore_permissions=True)
                     except Exception as e:
-                        frappe.log_error(f"Failed to add member {member}: {e}", "RavenOrchestrator")
+                        error_rows.log_error(title="RavenOrchestrator", message=f"Failed to add member {member}\n{error_rows.safe_trace(e)}")
             
             frappe.db.commit()
             
             return channel.as_dict()
             
         except Exception as e:
-            frappe.log_error(f"Failed to create channel: {e}", "RavenOrchestrator.create_channel")
+            error_rows.log_error(title="RavenOrchestrator.create_channel", message=f"Failed to create channel\n{error_rows.safe_trace(e)}")
             return None
 
 

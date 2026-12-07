@@ -8,6 +8,7 @@ Triggered by hooks.py scheduler_events.daily -> run_daily_digest()
 from __future__ import annotations
 from typing import Dict, List
 import frappe
+from raven_ai_agent.api import error_rows
 from frappe.utils import nowdate, add_days
 
 from .base import CRMAgentBase
@@ -93,8 +94,7 @@ class PipelineSummarizerAgent(CRMAgentBase):
             from raven_ai_agent.channels.raven_channel import post_message
             post_message(channel=channel, text=text)
         except Exception:
-            frappe.log_error(message=frappe.get_traceback(),
-                             title="[crm-agent.pipeline_summarizer] post failed")
+            error_rows.log_error(title="[crm-agent.pipeline_summarizer] post failed")
 
 
 # Scheduler entrypoint

@@ -10,6 +10,7 @@ Usage:
     enqueue_batch_assignment(dn_name, channel_id)
 """
 import frappe
+from raven_ai_agent.api import error_rows
 import json
 from typing import Dict, Optional
 from frappe.utils import flt, now_datetime
@@ -56,7 +57,7 @@ def _send_raven_result(channel_id: str, message: str, bot_name: str = "sales_ord
         # Publish realtime event
         publish_message_created_event(msg_doc, channel_id)  # BUG 91: fix swapped args
     except Exception as e:
-        frappe.log_error(f"Raven message failed: {str(e)}", "RAI Queue Handler")
+        error_rows.log_error(title="RAI Queue Handler", message=f"Raven message failed\n{error_rows.safe_trace(e)}")
 
 
 # =============================================================================
@@ -172,7 +173,7 @@ def _run_batch_assignment(dn_name: str, channel_id: str, task_id: str) -> None:
         
     except Exception as e:
         set_task_status(task_id, "failed", {"error": str(e)})
-        frappe.log_error(f"Batch assignment failed for {dn_name}: {str(e)}", "RAI Queue")
+        error_rows.log_error(title="RAI Queue", message=f"Batch assignment failed for {dn_name}\n{error_rows.safe_trace(e)}")
         _send_raven_result(channel_id,
             f"Batch assignment failed for {dn_name}: {str(e)}")
 
@@ -249,7 +250,7 @@ def _run_full_workflow(quotation_name: str, channel_id: str,
         
     except Exception as e:
         set_task_status(task_id, "failed", {"error": str(e)})
-        frappe.log_error(f"Workflow failed for {quotation_name}: {str(e)}", "RAI Queue")
+        error_rows.log_error(title="RAI Queue", message=f"Workflow failed for {quotation_name}\n{error_rows.safe_trace(e)}")
         _send_raven_result(channel_id,
             f"Workflow failed for {quotation_name}: {str(e)}")
 
@@ -315,6 +316,6 @@ def _run_manufacture(wo_name: str, channel_id: str,
         
     except Exception as e:
         set_task_status(task_id, "failed", {"error": str(e)})
-        frappe.log_error(f"Manufacture failed for {wo_name}: {str(e)}", "RAI Queue")
+        error_rows.log_error(title="RAI Queue", message=f"Manufacture failed for {wo_name}\n{error_rows.safe_trace(e)}")
         _send_raven_result(channel_id,
             f"Manufacture failed for {wo_name}: {str(e)}")

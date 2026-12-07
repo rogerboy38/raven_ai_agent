@@ -12,6 +12,7 @@ from __future__ import annotations
 from typing import Dict, Optional, Any
 
 import frappe
+from raven_ai_agent.api import error_rows
 
 __all__ = ['CRMAgentBase']
 
@@ -52,8 +53,7 @@ class CRMAgentBase:
         try:
             return provider.complete(system=system, user=user, **kwargs) or ""
         except Exception:
-            frappe.log_error(message=frappe.get_traceback(),
-                             title=f"[crm-agent.{self.agent_name}] llm failed")
+            error_rows.log_error(title=f"[crm-agent.{self.agent_name}] llm failed")
             return ""
 
     # ----------------------------------------------------------------

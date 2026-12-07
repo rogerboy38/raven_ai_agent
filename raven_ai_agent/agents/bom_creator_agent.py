@@ -3,6 +3,7 @@ BOM Creator AI Agent
 Automates Bill of Materials creation in ERPNext using natural language commands
 """
 import frappe
+from raven_ai_agent.api import error_rows
 import json
 from typing import Dict, List, Optional
 from frappe.utils import nowdate
@@ -439,7 +440,7 @@ class BOMCreatorAgent:
             return {"success": False, "error": f"Batch AMB '{batch_name}' not found"}
         except Exception as e:
             frappe.db.rollback()
-            frappe.log_error(f"BOM Creation for Batch Error: {str(e)}")
+            error_rows.log_error(title="BOM Creation for Batch Error")
             return {"success": False, "error": f"Error creating BOM: {str(e)}"}
     
     def handle_bom_request(self, message: str) -> Dict:
