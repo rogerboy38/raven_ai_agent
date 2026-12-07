@@ -159,6 +159,11 @@ BARE_WORDS = [
     "ask me@iot.invalid",
     "write to @iot.invalid",
     "x@executive",
+    # a "." before the "@" is part of the word or address (second read, M15)
+    "x.@iot status",
+    "see x.@iot",
+    "x.@executive",
+    "x.@iot_sensor_bot status",
     "@ai-bot status",
     "hello @ai",
     "hello @payment",
