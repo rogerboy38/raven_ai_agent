@@ -124,7 +124,15 @@ class LeadEnricherAgent(CRMAgentBase):
 # Public entrypoints (Frappe hooks + queue jobs)
 # ----------------------------------------------------------------------
 def enrich_async(lead: str):
-    """Background-queue safe wrapper."""
+    """Background-queue safe wrapper.
+
+    TASKS-473b point 8: checks AI Agent Settings.enabled again when it runs,
+    so an enrichment queued before the switch went off does nothing.
+    """
+    from raven_ai_agent.api import ai_settings
+
+    if not ai_settings.job_may_run():
+        return
     LeadEnricherAgent().enrich(lead=lead)
 
 
@@ -137,7 +145,15 @@ def on_lead_after_insert(doc, method=None):
     ≥ v15. Sandbox is v16 so this is fine. If backporting to v13/v14, drop
     the kwarg and accept the small risk of the worker picking up the job
     before the parent transaction commits.
+
+    TASKS-473b point 8: AI Agent Settings.enabled first. Off: nothing is
+    queued or run. Settings that cannot be read: one Error Log row (E.4),
+    nothing else; the Lead is saved either way.
     """
+    from raven_ai_agent.api import ai_settings
+
+    if not ai_settings.job_may_run():
+        return
     try:
         frappe.enqueue(
             "raven_ai_agent.skills.crm_agent.agents.lead_enricher.enrich_async",

@@ -87,6 +87,13 @@ def scan_stalled_opportunities():
 
 
 def on_opportunity_update(doc, method=None):
+    # TASKS-473b point 8: AI Agent Settings.enabled first. Off: nothing is
+    # evaluated or moved. Settings that cannot be read: one Error Log row
+    # (E.4), nothing else; the Opportunity is saved either way.
+    from raven_ai_agent.api import ai_settings
+
+    if not ai_settings.job_may_run():
+        return
     try:
         OpportunityMoverAgent()._evaluate(doc.name)
     except Exception:

@@ -117,6 +117,14 @@ def on_communication_after_insert(doc, method=None):
         return
     if getattr(doc, "sent_or_received", None) and doc.sent_or_received != "Received":
         return
+    # TASKS-473b point 8: AI Agent Settings.enabled, read after the local
+    # checks above (which never capture), so other communications read no
+    # settings. Off: nothing is captured. Settings that cannot be read: one
+    # Error Log row (E.4), nothing else; the Communication is saved either way.
+    from raven_ai_agent.api import ai_settings
+
+    if not ai_settings.job_may_run():
+        return
     try:
         MeetingCapturerAgent().capture(doc.name)
     except Exception:
