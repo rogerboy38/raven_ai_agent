@@ -72,7 +72,7 @@ def _msg(text):
     doc.text = f"<p>{text}</p>"
     doc.is_bot_message = 0
     doc.channel_id = "chan-1"
-    doc.owner = "user1@example.invalid"
+    doc.owner = "user-one"
     return doc
 
 
@@ -229,7 +229,7 @@ class TestPipelineJobRereadsTheSwitch:
                 message_name="MSG-1",
                 channel_id="chan-1",
                 query="what are my open orders",
-                user="user1@example.invalid",
+                user="user-one",
                 ack_name="ACK-1",
             )
         assert not route.called
@@ -251,7 +251,7 @@ class TestPipelineJobRereadsTheSwitch:
                 message_name="MSG-1",
                 channel_id="chan-1",
                 query="q",
-                user="user1@example.invalid",
+                user="user-one",
                 ack_name=None,
             )
         route.assert_called_once()

@@ -104,7 +104,7 @@ def _send(text):
     doc.text = f"<p>{text}</p>"
     doc.is_bot_message = 0
     doc.channel_id = "chan-1"
-    doc.owner = "user1@example.invalid"
+    doc.owner = "user-one"
     agent_mod.handle_raven_message(doc, "after_insert")
 
 

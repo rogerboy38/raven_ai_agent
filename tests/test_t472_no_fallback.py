@@ -125,7 +125,7 @@ def _msg(text):
     doc.text = f"<p>{text}</p>"
     doc.is_bot_message = 0
     doc.channel_id = "chan-1"
-    doc.owner = "user1@example.invalid"
+    doc.owner = "user-one"
     return doc
 
 
@@ -324,7 +324,7 @@ class TestNoProviderButTheOnesSet:
         from raven_ai_agent.api.agent import RaymondLucyAgent
 
         with patch.object(RaymondLucyAgent, "_get_settings", lambda self: settings):
-            return RaymondLucyAgent("user1@example.invalid")
+            return RaymondLucyAgent("user-one")
 
     def test_a_default_that_cannot_be_built_does_not_become_openai(self, fm, tripwire):
         a = self._agent(
@@ -367,7 +367,7 @@ class TestNoProviderButTheOnesSet:
         ):
             from raven_ai_agent.api.agent_v2 import RaymondLucyAgentV2
 
-            RaymondLucyAgentV2("user1@example.invalid", provider_override="openai")
+            RaymondLucyAgentV2("user-one", provider_override="openai")
         assert [c.args[0] for c in gp.call_args_list] == ["minimax"]
 
     def test_v2_secondaries_are_the_fallback_only(self, fm):
@@ -428,7 +428,7 @@ class TestOtherEntryPoints:
             message_name="MSG-1",
             channel_id="chan-1",
             query="what are my open orders",
-            user="user1@example.invalid",
+            user="user-one",
             ack_name=None,
         )
         ref = _assert_one_row_no_secret(fm, "minimax_api_key", "ValidationError")

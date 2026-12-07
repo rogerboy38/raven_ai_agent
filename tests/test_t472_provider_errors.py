@@ -205,7 +205,7 @@ class TestMentionPath:
         from raven_ai_agent.api.agent import RaymondLucyAgent
 
         with patch.object(RaymondLucyAgent, "_get_settings", lambda self: settings):
-            a = RaymondLucyAgent("user1@example.invalid")
+            a = RaymondLucyAgent("user-one")
         a.determine_autonomy = lambda q: 1
         a.execute_workflow_command = lambda *a, **k: None
         a.get_morning_briefing = lambda: ""
