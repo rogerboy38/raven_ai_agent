@@ -93,7 +93,12 @@ website_route_rules = []
 
 # Fixtures (disabled temporarily)
 # fixtures = ["AI Agent Settings"]
-fixtures = ["IoT Ollama Settings"]
+# TASKS-475b ruling 1: the AI Agent User role, the only Role this app ships
+# (fixtures/role.json, imported by install and migrate).
+fixtures = [
+    "IoT Ollama Settings",
+    {"dt": "Role", "filters": [["name", "in", ["AI Agent User"]]]},
+]
 
 # Commands (Phase 10.3 - Bulk Import)
 # Note: Commands are registered via the commands directory in the app

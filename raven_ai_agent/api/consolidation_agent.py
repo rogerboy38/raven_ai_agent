@@ -61,7 +61,9 @@ class ConsolidationAgent:
         Main consolidation job - call this on timer
         
         Args:
-            user: Specific user to consolidate (None = all users)
+            user: Specific user to consolidate (None = all users). When set,
+                it is the scope of the run: only that user's notes are read
+                and touched (TASKS-475b ruling 1).
             limit: Max memories to process per run
         """
         self.user = user
@@ -86,6 +88,13 @@ class ConsolidationAgent:
 
         if not memories:
             return {"status": "no_memories", "processed": 0}
+
+        # TASKS-475b ruling 1: a scoped run never widens. A row of another
+        # user, however it came back, is dropped before anything reads it.
+        if user:
+            memories = [m for m in memories if m.get("user") == user]
+            if not memories:
+                return {"status": "no_memories", "processed": 0}
 
         # Group by user
         by_user = {}
@@ -293,13 +302,22 @@ def run_consolidation_job():
 
 # For manual trigger via API
 @frappe.whitelist()
-def consolidate_all_users():
-    """API endpoint to trigger consolidation for all users"""
-    # TASKS-475 G.1: the switch first; off answers that the agent is off
+def consolidate_all_users(user=None):
+    """API endpoint to trigger consolidation.
+
+    TASKS-475b ruling 1: the caller must hold AI Agent User or System
+    Manager, checked first (403). A System Manager consolidates every user's
+    notes, or only ``user``'s when named; anyone else only their own notes,
+    and naming another user is refused (403). The run carries that scope.
+    """
+    from raven_ai_agent.api import agent_role
+
+    scope = agent_role.consolidation_scope(user)
+    # TASKS-475 G.1: the switch next; off answers that the agent is off
     # (unreadable: one Error Log row and the bilingual answer).
     from raven_ai_agent.api import ai_settings
 
     off = ai_settings.api_switched_off()
     if off is not None:
         return off
-    return run_consolidation_job()
+    return ConsolidationAgent(user=scope).run_consolidation(user=scope)

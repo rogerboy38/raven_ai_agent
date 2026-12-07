@@ -1,0 +1,99 @@
+"""The role the agent's file-extraction and memory-consolidation APIs require
+(TASKS-475b ruling 1).
+
+``AI Agent User`` is shipped by this app as a fixture
+(``raven_ai_agent/fixtures/role.json``), so install and migrate create it.
+A caller passes when they hold ``AI Agent User`` or ``System Manager``.
+
+The check is the first thing those whitelisted APIs do: before the
+``enabled`` switch, before any settings or secret read, before any enqueue.
+A refusal is ``frappe.PermissionError`` (HTTP 403) with a sentence in
+English and Spanish; it writes no Error Log row and reads nothing else.
+Roles that cannot be read count as not held.
+
+Memory consolidation covers only the caller's own memory notes (AI Memory
+rows whose ``user`` is the caller) unless the caller is a System Manager.
+"""
+
+import frappe
+
+AGENT_ROLE = "AI Agent User"
+SYSTEM_MANAGER = "System Manager"
+
+ROLE_REFUSAL = (
+    "You need the AI Agent User role (or System Manager) to use this. / "
+    "Necesita el rol AI Agent User (o System Manager) para usar esto."
+)
+OTHER_USER_REFUSAL = (
+    "Only a System Manager can consolidate another user's memory notes. / "
+    "Solo un System Manager puede consolidar las notas de memoria de otro usuario."
+)
+REFUSAL_TITLE = "Not permitted / No permitido"
+
+
+def _caller_roles() -> frozenset:
+    """The session user's roles; empty when they cannot be read."""
+    try:
+        roles = frappe.get_roles()
+    except Exception:
+        return frozenset()
+    if not isinstance(roles, (list, tuple, set, frozenset)):
+        return frozenset()
+    return frozenset(r for r in roles if isinstance(r, str))
+
+
+def holds_agent_role() -> bool:
+    roles = _caller_roles()
+    return AGENT_ROLE in roles or SYSTEM_MANAGER in roles
+
+
+def is_system_manager() -> bool:
+    return SYSTEM_MANAGER in _caller_roles()
+
+
+def session_user():
+    """The session user's name, or None when it cannot be read."""
+    try:
+        user = frappe.session.user
+    except Exception:
+        return None
+    return user if isinstance(user, str) and user else None
+
+
+def refuse(message: str):
+    """Raise ``frappe.PermissionError`` (HTTP 403) carrying ``message``.
+
+    The message is also queued for the caller's screen, as ``frappe.throw``
+    does; a failure to queue it never stops the refusal.
+    """
+    try:
+        frappe.msgprint(message, title=REFUSAL_TITLE, indicator="red")
+    except Exception:
+        pass
+    raise frappe.PermissionError(message)
+
+
+def require_agent_role() -> None:
+    """Refuse (403) a caller holding neither AI Agent User nor System Manager."""
+    if not holds_agent_role():
+        refuse(ROLE_REFUSAL)
+
+
+def consolidation_scope(user=None):
+    """Whose memory notes a consolidation call may cover.
+
+    Returns the user whose notes are consolidated, or None for every user
+    (a System Manager who names nobody). Refuses (403) a caller without the
+    role, and a caller who is not a System Manager naming another user: the
+    call is refused rather than quietly narrowed, so the caller is never
+    told "completed" for a run that did not cover what they asked.
+    """
+    require_agent_role()
+    if is_system_manager():
+        return user or None
+    caller = session_user()
+    if caller is None:
+        refuse(ROLE_REFUSAL)
+    if user and user != caller:
+        refuse(OTHER_USER_REFUSAL)
+    return caller

@@ -150,6 +150,14 @@ def fm(monkeypatch):
     )
     monkeypatch.setattr(frappe.db, "get_single_value", MagicMock(side_effect=gsv))
     monkeypatch.setattr(frappe, "conf", {"api_key": "sk-conf-TEST"}, raising=False)
+    # TASKS-475b ruling 1: the caller holds the agent role (the role rules
+    # themselves are in test_t475b_r1_agent_role.py).
+    monkeypatch.setattr(
+        frappe, "get_roles", MagicMock(return_value=["AI Agent User"]), raising=False
+    )
+    monkeypatch.setattr(
+        frappe, "session", types.SimpleNamespace(user="u@x.invalid"), raising=False
+    )
     monkeypatch.setenv("OPENAI_API_KEY", "sk-env-TEST-1234")
     frappe._t475 = types.SimpleNamespace(
         state=state, doc=doc, single_value_reads=single_value_reads
@@ -245,8 +253,9 @@ class TestPOExtractorFileHook:
 
         po_extractor.on_file_added(_pdf_file(), "after_insert")
         assert fm.enqueue.call_count == 1
+        # TASKS-475b ruling 1: the job body, not the whitelisted entry
         assert fm.enqueue.call_args.args[0] == (
-            "raven_ai_agent.api.po_extractor.extract_po_from_attachment"
+            "raven_ai_agent.api.po_extractor.run_po_extraction"
         )
         assert not _settings_touched(fm) and not no_sdk
 

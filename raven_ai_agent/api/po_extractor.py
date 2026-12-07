@@ -11,6 +11,8 @@ import frappe
 import json
 from datetime import datetime
 
+from raven_ai_agent.api import agent_role
+
 
 def setup_hooks():
     """
@@ -50,8 +52,10 @@ def on_file_added(doc, method):
 
         if not ai_settings.job_may_run():
             return
+        # TASKS-475b ruling 1: the job body, not the whitelisted entry (which
+        # checks the caller's role). The hook itself checks no role.
         frappe.enqueue(
-            "raven_ai_agent.api.po_extractor.extract_po_from_attachment",
+            "raven_ai_agent.api.po_extractor.run_po_extraction",
             file_docname=doc.name,
             sales_order_name=doc.attached_to_name,
             timeout=300,
@@ -63,7 +67,18 @@ def on_file_added(doc, method):
 @frappe.whitelist()
 def extract_po_from_attachment(file_docname, sales_order_name):
     """
-    Extract PO data from attachment (background job)
+    Extract PO data from attachment (direct API call)
+
+    TASKS-475b ruling 1: the caller must hold AI Agent User or System
+    Manager; checked first, before the switch and any read (403 otherwise).
+    """
+    agent_role.require_agent_role()
+    return run_po_extraction(file_docname, sales_order_name)
+
+
+def run_po_extraction(file_docname, sales_order_name):
+    """
+    Extract PO data from attachment (background job; not whitelisted)
     """
     # TASKS-475 G.1: the switch first, also for a job queued before the agent
     # was switched off and for a direct API call: nothing is read, no
@@ -234,7 +249,9 @@ def manual_extract(sales_order_name):
     """
     Manually trigger PO extraction for a Sales Order
     """
-    # TASKS-475 G.1: the switch first; off queues nothing.
+    # TASKS-475b ruling 1: the role first (403), before the switch.
+    agent_role.require_agent_role()
+    # TASKS-475 G.1: the switch next; off queues nothing.
     from raven_ai_agent.api import ai_settings
 
     off = ai_settings.api_switched_off()
@@ -255,7 +272,7 @@ def manual_extract(sales_order_name):
     
     # Trigger extraction
     frappe.enqueue(
-        "raven_ai_agent.api.po_extractor.extract_po_from_attachment",
+        "raven_ai_agent.api.po_extractor.run_po_extraction",
         file_docname=files[0].name,
         sales_order_name=sales_order_name,
         timeout=300,
