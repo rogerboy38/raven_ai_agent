@@ -373,15 +373,8 @@ def _ensure_fork(repo: str, upstream_owner: str, fork_owner: str, headers: dict)
 
 def _get_token() -> str | None:
     try:
-        from raven_ai_agent.providers._secrets import resolve_secret
-        return resolve_secret(
-            settings={},
-            env_vars=("RAVEN_BUG_REPORTER_GITHUB_TOKEN", "GITHUB_TOKEN"),
-            site_config_keys=("bug_reporter_github_token",),
-            db_field="bug_reporter_github_token",
-            label="Bug Reporter GitHub PAT",
-            required=False,
-        )
+        from raven_ai_agent.bug_reporter._token import resolve_github_token
+        return resolve_github_token()
     except Exception:  # noqa: BLE001
         return None
 

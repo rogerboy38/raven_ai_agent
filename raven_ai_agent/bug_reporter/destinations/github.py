@@ -1,8 +1,9 @@
 """
 GitHub destination — file an issue on the per-app rogerboy38bis fork.
 
-Uses requests directly (no extra deps).  PAT is resolved through the same
-``providers._secrets.resolve_secret`` chain we use for LLM keys.
+Uses requests directly (no extra deps).  PAT is resolved by the bug reporter's
+own ``bug_reporter._token.resolve_github_token`` (env, site config, then the
+decrypted field), not by the AI-provider secret helper.
 """
 from __future__ import annotations
 
@@ -32,15 +33,8 @@ _FRAPPE_APP_TO_GITHUB_REPO = {
 def _resolve_token() -> Optional[str]:
     """PAT for the rogerboy38bis namespace."""
     try:
-        from raven_ai_agent.providers._secrets import resolve_secret
-        return resolve_secret(
-            settings={},
-            env_vars=("RAVEN_BUG_REPORTER_GITHUB_TOKEN", "GITHUB_TOKEN"),
-            site_config_keys=("bug_reporter_github_token",),
-            db_field="bug_reporter_github_token",
-            label="Bug Reporter GitHub PAT",
-            required=False,
-        )
+        from raven_ai_agent.bug_reporter._token import resolve_github_token
+        return resolve_github_token()
     except Exception as exc:  # noqa: BLE001
         frappe.logger().debug(f"[bug_reporter] github token resolve failed: {exc}")
         return None
