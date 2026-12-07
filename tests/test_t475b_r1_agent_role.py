@@ -275,6 +275,26 @@ class TestRefusedWithoutTheRole:
         _nothing_happened(fm, no_sdk, provider)
 
     @pytest.mark.parametrize("api", sorted(APIS))
+    def test_a_role_list_entry_that_is_not_a_name_is_not_a_role(
+        self, fm, no_sdk, provider, api
+    ):
+        """An entry that is not a string (here one equal to anything) is
+        not read as a role name."""
+
+        class EqualsAnything:
+            def __eq__(self, other):
+                return True
+
+            def __hash__(self):
+                return hash("AI Agent User")
+
+        fm._r1.state.roles = [EqualsAnything()]
+        with pytest.raises(Exception) as exc:
+            APIS[api](fm)
+        _assert_403(exc)
+        _nothing_happened(fm, no_sdk, provider)
+
+    @pytest.mark.parametrize("api", sorted(APIS))
     def test_the_role_is_checked_before_the_switch(self, fm, no_sdk, provider, api):
         """A switch that cannot be read would write a row: none is written,
         so the refusal came first."""
