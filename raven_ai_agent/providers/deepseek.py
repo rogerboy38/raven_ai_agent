@@ -43,8 +43,6 @@ class DeepSeekProvider(LLMProvider):
 
         api_key = resolve_secret(
             settings,
-            env_vars=("RAVEN_DEEPSEEK_API_KEY", "DEEPSEEK_API_KEY"),
-            site_config_keys=("deepseek_api_key", "DEEPSEEK_API_KEY"),
             db_field="deepseek_api_key",
             settings_keys=("deepseek_api_key",),
             label="DeepSeek API key",

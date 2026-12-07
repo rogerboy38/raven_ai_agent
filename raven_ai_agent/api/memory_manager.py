@@ -15,6 +15,15 @@ class MemoryMixin:
     Optional: VECTOR_SEARCH_ENABLED, VectorStore (imported at module level)
     """
 
+    def _embedding_key(self) -> str:
+        """The OpenAI key for embeddings, or "" when OpenAI is not a provider
+        in use (TASKS-472 E.4): then VectorStore refuses and the keyword
+        search below runs, so nothing is sent to a provider not as set."""
+        s = self.settings or {}
+        if "openai" not in (s.get("default_provider"), s.get("fallback_provider")):
+            return ""
+        return s.get("openai_api_key") or ""
+
     def get_morning_briefing(self) -> str:
         """Lucy Protocol: Load context at session start"""
         # Bug 63 fix: Handle PermissionError gracefully if bot user doesn't have access
@@ -58,7 +67,7 @@ class MemoryMixin:
         memories = []
         try:
             from raven_ai_agent.utils.vector_store import VectorStore
-            vector_store = VectorStore()
+            vector_store = VectorStore(api_key=self._embedding_key())
             memories = vector_store.search_similar(
                 user=self.user,
                 query=query,
@@ -139,7 +148,7 @@ class MemoryMixin:
         # Try vector-enhanced storage first
         try:
             from raven_ai_agent.utils.vector_store import VectorStore
-            vector_store = VectorStore()
+            vector_store = VectorStore(api_key=self._embedding_key())
             return vector_store.store_memory_with_embedding(
                 user=self.user,
                 content=content,

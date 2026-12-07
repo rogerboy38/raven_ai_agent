@@ -118,10 +118,11 @@ def process_command(
     # TASKS-472 E.2: the switch is read again when the job runs. A job
     # enqueued before the agent was switched off routes nothing, calls no
     # provider and posts nothing; only its own acknowledgement is taken back.
+    settings_failure = None
     try:
         enabled = ai_settings.is_enabled()
-    except ai_settings.AISettingsUnavailable:
-        enabled = False
+    except ai_settings.AISettingsUnavailable as exc:
+        enabled, settings_failure = True, exc  # E.4: reported and answered below
     if not enabled:
         if ack_name:
             try:
@@ -135,6 +136,8 @@ def process_command(
     status, intent, skill, error_text, response = "Failed", None, None, None, None
 
     try:
+        if settings_failure is not None:
+            raise settings_failure
         result = dispatcher.route(query, user)
         response = result.get("response") or "I could not produce an answer."
         status = "Routed" if result.get("success") else "Failed"
@@ -142,6 +145,10 @@ def process_command(
         intent = result.get("stage") or (
             (result.get("context_used") or {}).get("pattern") or ("skill" if skill else "llm")
         )
+    except ai_settings.AISettingsUnavailable as exc:
+        # TASKS-472 E.4: one Error Log row and the bilingual reply; no route.
+        error_text = f"{type(exc).__name__}: {exc.where}: {exc.cause_class}"
+        response = ai_settings.settings_unreadable_reply(ai_settings.report_settings_failure(exc))
     except Exception as exc:
         error_text = f"{type(exc).__name__}: {exc}"
         frappe.logger().error(f"[Pipeline V2] {request_id} failed", exc_info=True)

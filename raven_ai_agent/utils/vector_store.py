@@ -15,9 +15,19 @@ class VectorStore:
     EMBEDDING_MODEL = "text-embedding-3-small"
     EMBEDDING_DIMENSIONS = 1536
     
-    def __init__(self):
-        settings = frappe.get_single("AI Agent Settings")
-        self.client = OpenAI(api_key=settings.openai_api_key)
+    def __init__(self, api_key: str = None):
+        # TASKS-472 E.4: embeddings go to OpenAI only when OpenAI is the
+        # default or fallback provider as set, with the key decrypted from AI
+        # Agent Settings. The old read (`settings.openai_api_key`) handed the
+        # SDK the masked stars and sent every query to OpenAI regardless.
+        if api_key is None:
+            from raven_ai_agent.api import ai_settings
+            settings = ai_settings.load_settings()
+            if "openai" in ai_settings.providers_in_use(settings):
+                api_key = settings.get("openai_api_key")
+        if not api_key:
+            raise ValueError("Vector search needs OpenAI as the default or fallback provider, with its key")
+        self.client = OpenAI(api_key=api_key)
     
     def get_embedding(self, text: str) -> List[float]:
         """Generate embedding for text"""

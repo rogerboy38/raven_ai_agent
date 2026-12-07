@@ -58,6 +58,10 @@ from frappe.utils import password as fpw  # noqa: E402
 
 from raven_ai_agent.providers._secrets import resolve_secret, _looks_masked  # noqa: E402
 
+# TASKS-472 E.4: a secret comes only from the settings dict that
+# ai_settings.load_settings() builds from AI Agent Settings. The environment,
+# site_config.json and a quiet second database read are no longer sources.
+
 
 def _reset():
     os.environ.pop("RAVEN_OPENAI_API_KEY", None)
@@ -75,59 +79,37 @@ def test_looks_masked():
     print("test_looks_masked OK")
 
 
-def test_env_wins():
+def test_env_is_not_a_source():
     _reset()
     os.environ["RAVEN_OPENAI_API_KEY"] = "sk-from-env"
-    frappe.conf = {"openai_api_key": "sk-from-conf"}
-    fpw._store[("AI Agent Settings", "openai_api_key")] = "sk-from-db"
-    out = resolve_secret(
-        {"openai_api_key": "sk-from-settings"},
-        env_vars=("RAVEN_OPENAI_API_KEY", "OPENAI_API_KEY"),
-        site_config_keys=("openai_api_key",),
-        db_field="openai_api_key",
-        settings_keys=("openai_api_key",),
-        label="OpenAI",
-    )
-    assert out == "sk-from-env", out
-    print("test_env_wins OK")
-
-
-def test_site_config_used_when_no_env():
+    os.environ["OPENAI_API_KEY"] = "sk-from-env2"
+    out = resolve_secret({"openai_api_key": "sk-from-settings"}, db_field="openai_api_key", label="OpenAI")
+    assert out == "sk-from-settings", out
+    out = resolve_secret({}, db_field="openai_api_key", required=False)
+    assert out is None, f"an environment key must not resolve, got {out!r}"
     _reset()
-    frappe.conf = {"openai_api_key": "sk-from-conf"}
-    fpw._store[("AI Agent Settings", "openai_api_key")] = "sk-from-db"
-    out = resolve_secret(
-        {"openai_api_key": "************"},
-        env_vars=("RAVEN_OPENAI_API_KEY",),
-        site_config_keys=("openai_api_key",),
-        db_field="openai_api_key",
-    )
-    assert out == "sk-from-conf", out
-    print("test_site_config_used_when_no_env OK")
+    print("test_env_is_not_a_source OK")
 
 
-def test_db_used_when_no_env_no_conf():
+def test_site_config_is_not_a_source():
+    _reset()
+    frappe.conf = {"openai_api_key": "sk-from-conf", "OPENAI_API_KEY": "sk-from-conf2"}
+    out = resolve_secret({"openai_api_key": "************"}, db_field="openai_api_key", required=False)
+    assert out is None, f"a site-config key must not resolve, got {out!r}"
+    print("test_site_config_is_not_a_source OK")
+
+
+def test_db_is_not_read_a_second_time():
     _reset()
     fpw._store[("AI Agent Settings", "openai_api_key")] = "sk-from-db"
-    out = resolve_secret(
-        {"openai_api_key": "************"},  # masked, must be ignored
-        env_vars=("RAVEN_OPENAI_API_KEY",),
-        site_config_keys=("openai_api_key",),
-        db_field="openai_api_key",
-    )
-    assert out == "sk-from-db", out
-    print("test_db_used_when_no_env_no_conf OK")
+    out = resolve_secret({"openai_api_key": "************"}, db_field="openai_api_key", required=False)
+    assert out is None, f"the loader decrypts; resolve_secret must not re-read, got {out!r}"
+    print("test_db_is_not_read_a_second_time OK")
 
 
 def test_masked_settings_value_is_rejected():
     _reset()
-    out = resolve_secret(
-        {"openai_api_key": "********"},  # only source available, but masked
-        env_vars=("RAVEN_OPENAI_API_KEY",),
-        site_config_keys=("openai_api_key",),
-        db_field="openai_api_key",
-        required=False,
-    )
+    out = resolve_secret({"openai_api_key": "********"}, db_field="openai_api_key", required=False)
     assert out is None, f"masked stars must NOT resolve, got {out!r}"
     print("test_masked_settings_value_is_rejected OK")
 
@@ -136,13 +118,7 @@ def test_required_raises_when_nothing_resolves():
     _reset()
     raised = False
     try:
-        resolve_secret(
-            {"openai_api_key": "********"},
-            env_vars=("RAVEN_OPENAI_API_KEY",),
-            site_config_keys=("openai_api_key",),
-            db_field="openai_api_key",
-            required=True,
-        )
+        resolve_secret({"openai_api_key": "********"}, db_field="openai_api_key", required=True)
     except ValueError:
         raised = True
     assert raised, "required=True must raise when nothing resolves"
@@ -151,21 +127,16 @@ def test_required_raises_when_nothing_resolves():
 
 def test_real_settings_value_is_accepted():
     _reset()
-    out = resolve_secret(
-        {"openai_api_key": "sk-real-from-settings"},
-        env_vars=("RAVEN_OPENAI_API_KEY",),
-        site_config_keys=("openai_api_key",),
-        db_field="openai_api_key",
-    )
+    out = resolve_secret({"openai_api_key": "sk-real-from-settings"}, db_field="openai_api_key")
     assert out == "sk-real-from-settings"
     print("test_real_settings_value_is_accepted OK")
 
 
 if __name__ == "__main__":
     test_looks_masked()
-    test_env_wins()
-    test_site_config_used_when_no_env()
-    test_db_used_when_no_env_no_conf()
+    test_env_is_not_a_source()
+    test_site_config_is_not_a_source()
+    test_db_is_not_read_a_second_time()
     test_masked_settings_value_is_rejected()
     test_required_raises_when_nothing_resolves()
     test_real_settings_value_is_accepted()

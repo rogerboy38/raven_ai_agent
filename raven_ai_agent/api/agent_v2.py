@@ -44,10 +44,20 @@ class RaymondLucyAgentV2:
             provider_override: Force specific provider (ignores settings)
         """
         self.user = user
+        # TASKS-472 E.4: strict; raises AISettingsUnavailable, never {}.
         self.settings = self._get_settings()
-        
-        # Get provider (override or from settings)
-        provider_name = provider_override or self.settings.get("default_provider", "openai")
+
+        # Get provider (override or from settings). An override may only name
+        # default_provider or fallback_provider as set (TASKS-472 E.4).
+        from raven_ai_agent.api import ai_settings
+        in_use = ai_settings.providers_in_use(self.settings)
+        provider_name = in_use[0] if in_use else ""
+        if provider_override:
+            if provider_override.strip().lower() in in_use:
+                provider_name = provider_override.strip().lower()
+            else:
+                frappe.logger().warning(
+                    "[AI Agent V2] provider override ignored: not the default or fallback provider")
         
         self.cost_monitor = CostMonitor()
         self.provider = None
@@ -123,9 +133,12 @@ class RaymondLucyAgentV2:
             return []
 
     def _collect_secondary_providers(self) -> Dict:
-        """Best-effort: instantiate every configured provider for fallback chains."""
+        """The fallback provider for fallback chains -- only providers as set
+        in AI Agent Settings, never every provider a key happens to exist for
+        (TASKS-472 E.4)."""
+        from raven_ai_agent.api import ai_settings
         secondaries: Dict = {}
-        for name in ("openai", "deepseek", "claude", "minimax", "ollama"):
+        for name in ai_settings.providers_in_use(self.settings):
             if self.provider is not None and name == self.provider.name:
                 continue
             try:
@@ -133,13 +146,6 @@ class RaymondLucyAgentV2:
             except Exception:
                 continue
         return secondaries
-    
-    def _safe_get_password(self, settings, field_name):
-        """Safely get password field"""
-        try:
-            return settings.get_password(field_name)
-        except Exception:
-            return None
     
     def _provider_name(self) -> str:
         return self.provider.name if self.provider is not None else "unavailable"
@@ -151,8 +157,9 @@ class RaymondLucyAgentV2:
                 "⚠️ No LLM provider is configured, so I can only run skill commands "
                 "right now. / No hay proveedor LLM configurado; por ahora solo puedo "
                 "ejecutar comandos de skills.\n\n"
-                "Admin: set the API key via `bench set-config openai_api_key ...` or "
-                "re-save it in AI Agent Settings.\n"
+                "Admin: check the Default AI Provider and its key in AI Agent "
+                "Settings. / Administrador: revise el proveedor de IA "
+                "predeterminado y su clave en AI Agent Settings.\n"
                 f"Detail: {self._provider_error}"
             ),
             "autonomy_level": 1,
@@ -161,42 +168,14 @@ class RaymondLucyAgentV2:
         }
 
     def _get_settings(self) -> Dict:
-        """Load AI Agent Settings with all provider configs"""
-        try:
-            settings = frappe.get_single("AI Agent Settings")
-            return {
-                # General
-                "default_provider": getattr(settings, "default_provider", "OpenAI"),
-                "fallback_provider": getattr(settings, "fallback_provider", None),
-                "max_tokens": settings.max_tokens or 2000,
-                "confidence_threshold": settings.confidence_threshold or 0.7,
-                
-                # OpenAI
-                "openai_api_key": settings.get_password("openai_api_key"),
-                "model": settings.model or "gpt-4o-mini",
-                
-                # DeepSeek
-                "deepseek_api_key": self._safe_get_password(settings, "deepseek_api_key"),
-                "deepseek_model": getattr(settings, "deepseek_model", "deepseek-chat"),
-                "deepseek_use_reasoning": getattr(settings, "deepseek_use_reasoning", False),
-                
-                # Claude
-                "claude_api_key": self._safe_get_password(settings, "claude_api_key"),
-                "claude_model": getattr(settings, "claude_model", "claude-3-5-sonnet-20241022"),
-                
-                # MiniMax - support both API key and Coding Plan key
-                "minimax_api_key": self._safe_get_password(settings, "minimax_api_key") or frappe.conf.get("MINIMAX_API_KEY"),
-                "minimax_cp_key": self._safe_get_password(settings, "minimax_cp_key") or frappe.conf.get("MINIMAX_CP_KEY"),
-                "minimax_group_id": getattr(settings, "minimax_group_id", None),
-                
-                # Ollama (future)
-                "ollama_base_url": getattr(settings, "ollama_base_url", "http://localhost:11434"),
-                "ollama_model": getattr(settings, "ollama_model", "llama3.1:8b"),
-            }
-        except Exception as e:
-            frappe.logger().error(f"[AI Agent V2] Failed to load settings: {e}")
-            return {}
-    
+        """AI Agent Settings with the provider configs, strictly (TASKS-472 E.4).
+
+        The site-config MiniMax keys and the `{}` on failure are gone: a
+        settings failure raises AISettingsUnavailable for the caller to report.
+        """
+        from raven_ai_agent.api import ai_settings
+        return ai_settings.load_settings()
+
     def process_query(self, query: str, conversation_history: List[Dict] = None) -> Dict:
         """
         Main processing function - compatible with V1 API
@@ -475,7 +454,10 @@ def process_message_v2(message: str, conversation_history: str = None, provider:
     if off is not None:
         return off
     user = frappe.session.user
-    agent = RaymondLucyAgentV2(user, provider_override=provider)
+    try:
+        agent = RaymondLucyAgentV2(user, provider_override=provider)
+    except ai_settings.AISettingsUnavailable as exc:  # TASKS-472 E.4
+        return ai_settings.unreadable_api_response(exc)
     
     history = json.loads(conversation_history) if conversation_history else []
     
@@ -539,8 +521,11 @@ def route_to_skill(query: str) -> Dict:
     if off is not None:
         return off
     user = frappe.session.user
-    agent = RaymondLucyAgentV2(user)
-    
+    try:
+        agent = RaymondLucyAgentV2(user)
+    except ai_settings.AISettingsUnavailable as exc:  # TASKS-472 E.4
+        return ai_settings.unreadable_api_response(exc)
+
     result = agent.skill_router.route(query, context={"user": user})
     
     if result and result.get("handled"):

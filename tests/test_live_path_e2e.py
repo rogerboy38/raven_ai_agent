@@ -25,6 +25,19 @@ def _settings(frappe, flag=1, ack=1, enabled=1):
         return {"agent_pipeline_v2_enabled": flag, "pipeline_ack_enabled": ack,
                 "enabled": enabled}.get(field)
     frappe.db.get_single_value = MagicMock(side_effect=gsv)
+    # TASKS-472 E.4: with the switch on the hook loads AI Agent Settings
+    # strictly before routing, so the fake must be a readable settings doc.
+    frappe.get_single = MagicMock(return_value=_SettingsDoc())
+
+
+class _SettingsDoc:
+    fields = {"default_provider": "OpenAI", "max_tokens": 2000, "confidence_threshold": 0.7}
+
+    def get(self, fieldname, default=None):
+        return self.fields.get(fieldname, default)
+
+    def get_password(self, fieldname, raise_exception=True):
+        raise AssertionError("no secret is stored in this fake")
 
 
 def _raven_doc(text="<p>@ai help</p>"):

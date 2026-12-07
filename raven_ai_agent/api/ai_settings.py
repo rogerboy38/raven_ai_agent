@@ -6,10 +6,22 @@ E.2  ``AI Agent Settings.enabled`` is the on/off switch of every agent path:
      off they return before any routing or provider call: nothing is posted
      and nothing is sent outside.
 
+E.4  No silent fallback. ``load_settings()`` is the only place the agent's
+     provider settings come from: AI Agent Settings, read strictly. If it
+     cannot load (a read that raises, a provider name that is unset or
+     unknown, or a stored secret of a provider in use that fails to decrypt)
+     it raises ``AISettingsUnavailable``; the caller writes one Error Log row
+     (``report_settings_failure``) and answers in English and Spanish
+     (``settings_unreadable_reply``). No key is ever taken from site config or
+     the environment, and no provider is used but ``default_provider`` and
+     ``fallback_provider`` as set.
+
 The switch is a plain single-value read. It cannot fail open: a value that is
 not clearly 0 or 1, or a read that raises, is ``AISettingsUnavailable``, never
 "on".
 """
+
+import uuid
 
 import frappe
 
@@ -69,15 +81,152 @@ def api_switched_off():
     """None when the agent may run; otherwise the value a whitelisted API returns.
 
     The whitelisted APIs return to their caller instead of posting, so the
-    caller is told the agent is off. No routing, no provider call.
+    caller is told the agent is off. No routing, no provider call. A switch
+    that cannot be read is E.4: one Error Log row and the bilingual answer.
     """
     try:
         if is_enabled():
             return None
-    except AISettingsUnavailable:
-        pass
+    except AISettingsUnavailable as exc:
+        return unreadable_api_response(exc)
     return {
         "success": False,
         "response": AGENT_DISABLED_REPLY,
         "error": "AI_AGENT_DISABLED",
+    }
+
+
+# ---------------------------------------------------------------- E.4 ----
+PROVIDERS = ("openai", "deepseek", "claude", "minimax", "ollama")
+
+# The secrets each provider needs. Only the providers in use (default and
+# fallback) have theirs read, so a stale ciphertext of an unused provider can
+# neither stop the agent nor hide the fields beside it.
+SECRET_FIELDS = {
+    "openai": ("openai_api_key",),
+    "deepseek": ("deepseek_api_key",),
+    "claude": ("claude_api_key",),
+    "minimax": ("minimax_cp_key", "minimax_api_key"),
+    "ollama": ("ollama_api_key",),
+}
+
+# Plain fields handed to the providers and agents as they are. Fields the
+# DocType does not have on a site read None.
+PLAIN_FIELDS = (
+    "model",
+    "deepseek_model",
+    "deepseek_use_reasoning",
+    "claude_model",
+    "minimax_group_id",
+    "minimax_model",
+    "ollama_base_url",
+    "ollama_model",
+    "intelligence_layer_enabled",
+)
+
+SETTINGS_ERROR_TITLE = "AI Agent Settings could not be read"
+
+
+def new_ref() -> str:
+    """The reference shown to the user and written into the Error Log row."""
+    return uuid.uuid4().hex[:12]
+
+
+def _provider_name(doc, fieldname: str, required: bool) -> str:
+    raw = doc.get(fieldname)
+    if raw in (None, ""):
+        if required:
+            raise AISettingsUnavailable(fieldname, "not set")
+        return ""
+    if not isinstance(raw, str):
+        raise AISettingsUnavailable(fieldname, f"value of type {type(raw).__name__}")
+    name = raw.strip().lower()
+    if name not in PROVIDERS:
+        raise AISettingsUnavailable(fieldname, "unknown provider")
+    return name
+
+
+def _read_secret(doc, fieldname: str):
+    """A stored secret, decrypted; None when nothing is stored.
+
+    ``get_password(..., raise_exception=False)`` would return None for a
+    ciphertext that fails to decrypt, which is exactly the silent case: so a
+    field that holds a value is read with raise_exception=True and a failure
+    stops the load.
+    """
+    if not doc.get(fieldname):
+        return None
+    try:
+        return doc.get_password(fieldname)
+    except Exception as exc:
+        raise AISettingsUnavailable(fieldname, exc) from None
+
+
+def providers_in_use(settings: dict) -> list:
+    """default_provider, then fallback_provider when set and different."""
+    out = []
+    for key in ("default_provider", "fallback_provider"):
+        name = (settings.get(key) or "").strip().lower()
+        if name and name not in out:
+            out.append(name)
+    return out
+
+
+def load_settings() -> dict:
+    """AI Agent Settings as the dict the providers take; raises AISettingsUnavailable.
+
+    Provider names come back lower case. ``max_tokens`` and
+    ``confidence_threshold`` keep their usual defaults; nothing else is filled
+    in from anywhere but the document.
+    """
+    try:
+        doc = frappe.get_single(SETTINGS_DOCTYPE)
+    except Exception as exc:
+        raise AISettingsUnavailable(SETTINGS_DOCTYPE, exc) from None
+    default = _provider_name(doc, "default_provider", required=True)
+    fallback = _provider_name(doc, "fallback_provider", required=False)
+    out = {"default_provider": default, "fallback_provider": fallback}
+    for f in PLAIN_FIELDS:
+        out[f] = doc.get(f)
+    out["max_tokens"] = doc.get("max_tokens") or 2000
+    out["confidence_threshold"] = doc.get("confidence_threshold") or 0.7
+    for name in providers_in_use(out):
+        for f in SECRET_FIELDS[name]:
+            out[f] = _read_secret(doc, f)
+    return out
+
+
+def report_settings_failure(exc: "AISettingsUnavailable") -> str:
+    """Write the one Error Log row for a settings failure; return its ref.
+
+    Title, field, exception class and ref only: no secret, no message text.
+    """
+    ref = new_ref()
+    try:
+        frappe.log_error(
+            title=SETTINGS_ERROR_TITLE,
+            message=f"ref: {ref}\nfield: {exc.where}\nexception: {exc.cause_class}",
+        )
+    except Exception:
+        frappe.logger().error(f"[AI Agent] {SETTINGS_ERROR_TITLE} (ref {ref})")
+    return ref
+
+
+def settings_unreadable_reply(ref: str) -> str:
+    return (
+        "⚠️ The AI settings could not be read, so the AI agent did nothing. "
+        f"The error is in the Error Log (ref `{ref}`).\n"
+        "⚠️ No se pudo leer la configuración de IA, así que el agente de IA no "
+        f"hizo nada. El error está en el Error Log (ref `{ref}`)."
+    )
+
+
+def unreadable_api_response(exc: "AISettingsUnavailable") -> dict:
+    """What a whitelisted API returns when the settings cannot load."""
+    ref = report_settings_failure(exc)
+    return {
+        "success": False,
+        "response": settings_unreadable_reply(ref),
+        "error": "AI_SETTINGS_UNREADABLE",
+        "error_ref": ref,
     }

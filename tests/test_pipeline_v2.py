@@ -22,6 +22,26 @@ def _mk_settings(frappe, flag=1, ack=1, enabled=1):
     frappe.db.get_single_value = MagicMock(side_effect=gsv)
 
 
+class _SettingsDoc:
+    """A readable AI Agent Settings (TASKS-472 E.4: the loader is strict, so a
+    bare MagicMock -- whose default_provider is not a provider name -- no
+    longer passes for one). No secret is stored: get_password is never asked."""
+
+    def __init__(self, **fields):
+        self.fields = {"default_provider": "OpenAI", "max_tokens": 2000,
+                       "confidence_threshold": 0.7, **fields}
+
+    def get(self, fieldname, default=None):
+        return self.fields.get(fieldname, default)
+
+    def get_password(self, fieldname, raise_exception=True):
+        raise AssertionError("no secret is stored in this fake")
+
+
+def _settings_doc(**fields):
+    return _SettingsDoc(**fields)
+
+
 class TestIsEnabled:
     def test_flag_on(self, frappe_mock):
         from raven_ai_agent.api import pipeline_v2
@@ -178,10 +198,7 @@ class TestBotAttribution:
 
 class TestLazyProvider:
     def test_provider_failure_does_not_raise_and_help_still_works(self, frappe_mock):
-        frappe_mock.get_single = MagicMock(return_value=MagicMock(
-            max_tokens=2000, confidence_threshold=0.7,
-            get_password=MagicMock(return_value=None),
-        ))
+        frappe_mock.get_single = MagicMock(return_value=_settings_doc())
         with patch("raven_ai_agent.api.agent_v2.get_provider", side_effect=ValueError("no key")), \
              patch("raven_ai_agent.api.agent_v2.CostMonitor"), \
              patch("raven_ai_agent.api.agent_v2.get_router") as router:
@@ -199,10 +216,7 @@ class TestLazyProvider:
             assert result["provider"] == "unavailable" or "caps" in result["response"]
 
     def test_llm_path_returns_actionable_message_without_provider(self, frappe_mock):
-        frappe_mock.get_single = MagicMock(return_value=MagicMock(
-            max_tokens=2000, confidence_threshold=0.7,
-            get_password=MagicMock(return_value=None),
-        ))
+        frappe_mock.get_single = MagicMock(return_value=_settings_doc())
         with patch("raven_ai_agent.api.agent_v2.get_provider", side_effect=ValueError("no key")), \
              patch("raven_ai_agent.api.agent_v2.CostMonitor"), \
              patch("raven_ai_agent.api.agent_v2.get_router") as router:
@@ -214,16 +228,16 @@ class TestLazyProvider:
                 result = agent.process_query("what were my sales last month?")
             assert result["success"] is False
             assert "provider" in result and result["provider"] == "unavailable"
-            assert "set-config" in result["response"]
+            # TASKS-472 E.4: the admin is sent to AI Agent Settings, never to
+            # a site-config key.
+            assert "AI Agent Settings" in result["response"]
+            assert "set-config" not in result["response"]
 
 
 class TestSkillResultWithoutSkillKey:
     def test_skill_result_missing_skill_key_does_not_crash(self, frappe_mock):
         """Regression: coa_validator returns no 'skill' key (ref facc28f9e3d9)."""
-        frappe_mock.get_single = MagicMock(return_value=MagicMock(
-            max_tokens=2000, confidence_threshold=0.7,
-            get_password=MagicMock(return_value=None),
-        ))
+        frappe_mock.get_single = MagicMock(return_value=_settings_doc())
         with patch("raven_ai_agent.api.agent_v2.get_provider", side_effect=ValueError("no key")), \
              patch("raven_ai_agent.api.agent_v2.CostMonitor"), \
              patch("raven_ai_agent.api.agent_v2.get_router") as router:
@@ -305,10 +319,7 @@ class TestProviderErrorSanitized:
     def test_llm_401_not_leaked_to_chat(self, frappe_mock):
         """Regression: raw 'Error code: 401 ... Incorrect API key provided:
         sk-...' was shown verbatim in the channel."""
-        frappe_mock.get_single = MagicMock(return_value=MagicMock(
-            max_tokens=2000, confidence_threshold=0.7,
-            get_password=MagicMock(return_value=None),
-        ))
+        frappe_mock.get_single = MagicMock(return_value=_settings_doc())
         provider = MagicMock(); provider.name = "openai"
         provider.chat.side_effect = RuntimeError(
             "Error code: 401 - Incorrect API key provided: sk-SECRET123"

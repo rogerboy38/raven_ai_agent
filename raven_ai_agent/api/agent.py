@@ -122,19 +122,6 @@ When showing documents:
 """
 
 
-def _safe_password(doc, fieldname):
-    """Read one encrypted field without letting it take the caller down.
-
-    An undecryptable ciphertext is a per-FIELD failure, not a per-document one;
-    letting it propagate is what made one stale secret hide every plain field
-    beside it.
-    """
-    try:
-        return doc.get_password(fieldname)
-    except Exception:
-        return None
-
-
 class RaymondLucyAgent(
     MemoryMixin,
     ContextMixin,
@@ -166,110 +153,46 @@ class RaymondLucyAgent(
 
     def __init__(self, user: str):
         self.user = user
+        # TASKS-472 E.4: AI Agent Settings, read strictly in one place; raises
+        # AISettingsUnavailable instead of falling back to anything.
         self.settings = self._get_settings()
-        # Honour `default_provider` on the mention path. This used to build an
-        # OpenAI client unconditionally, so a site configured for MiniMax or
-        # Ollama still billed OpenAI -- and once the OpenAI credit was gone it
-        # returned 429 while the UI showed a local provider.
+        # Honour `default_provider` on the mention path (2816ec0), then
+        # `fallback_provider` -- and nothing else: there is no OpenAI fallback
+        # and no key from site config or the environment.
         self.provider = None
         self.client = None
         self.provider_name = ""
-        provider_name = (self.settings.get("default_provider") or "").strip()
-        if provider_name:
+        from raven_ai_agent.api import ai_settings
+        for name in ai_settings.providers_in_use(self.settings):
             try:
-                self.provider = get_provider(provider_name, self.settings)
-                self.provider_name = provider_name.lower()
-            except (ValueError, Exception):
-                # Unknown or mis-configured provider must not take the agent
-                # down; fall through to the OpenAI path below and say so.
-                frappe.log_error(
-                    f"provider {provider_name!r} could not be built; falling back to OpenAI",
-                    "raven_ai_agent provider selection")
-                self.provider = None
-        # OpenAI stays the fallback when `default_provider` is unset or failed.
-        # `self.client` is kept populated for the OpenAI case because other call
-        # sites still reach for the raw SDK client.
+                self.provider = get_provider(name, self.settings)
+                self.provider_name = name
+                break
+            except Exception as exc:
+                # Not an Error Log row here: the call path writes one per
+                # provider error (E.5); this only keeps the agent up for the
+                # paths that need no provider.
+                frappe.logger().warning(
+                    f"[AI Agent] provider {name!r} could not be built: {type(exc).__name__}")
+        # `self.client` is kept for the call sites that still reach for the
+        # raw SDK client (OpenAI-compatible providers only).
         if self.provider is not None:
             self.client = getattr(self.provider, "client", None)
-        elif self.settings.get("openai_api_key"):
-            self.provider = get_provider("openai", self.settings)
-            self.provider_name = "openai"
-            self.client = getattr(self.provider, "client", None)
-        # `model` in AI Agent Settings is the OPENAI model name (it lives in the
-        # OpenAI section of the doctype). Every provider's chat() does
-        # `model = model or self.default_model`, so passing it unconditionally
-        # made an OpenAI name win over the provider's own default -- a MiniMax
-        # provider was being asked for "gpt-4o-mini". Only hand it to OpenAI;
-        # everyone else falls through to the model their key implies.
-        self.model = self.settings.get("model", "gpt-4o-mini")
-        if self.provider_name and self.provider_name != "openai":
-            self.model = None
+        # `model` in AI Agent Settings is the OPENAI model name (edc23f9): only
+        # OpenAI receives it; every other provider uses its own default.
+        self.model = self.settings.get("model") if self.provider_name == "openai" else None
         self.autonomy_level = 1  # Default to COPILOT
 
     def _get_settings(self) -> Dict:
-        """Load AI Agent Settings - tries multiple sources"""
-        # Try 1: Our AI Agent Settings doctype
-        try:
-            settings = frappe.get_single("AI Agent Settings")
-            # Read the UNENCRYPTED field first. `get_password` raises when a
-            # ciphertext was written under a different encryption key -- the
-            # normal state of a restored site -- and because both reads sat in
-            # one `try`, that single failure aborted the branch before
-            # `default_provider` was ever looked at. The dict then fell back to
-            # a 4-key shape with no provider in it, so a site set to MiniMax
-            # silently answered as OpenAI. Node A proved it by repairing
-            # decryption for this one field: 4 keys -> 15, default_provider
-            # 'MiniMax'. One variable, effect flipped.
-            provider = (settings.get("default_provider") or "").strip()
-            api_key = _safe_password(settings, "openai_api_key")
-            # Previously this returned ONLY when an OpenAI key existed, so a
-            # site configured purely for MiniMax/Ollama fell through to `{}`
-            # and no provider could be selected at all.
-            if api_key or provider:
-                out = {
-                    "openai_api_key": api_key,
-                    "default_provider": provider,
-                    "model": settings.model or "gpt-4o-mini",
-                    "max_tokens": settings.max_tokens or 2000,
-                    "confidence_threshold": settings.confidence_threshold or 0.7,
-                }
-                # Pass the per-provider credentials through so get_provider()
-                # can build something other than OpenAI.
-                for f in ("minimax_api_key", "minimax_cp_key", "deepseek_api_key",
-                          "claude_api_key"):
-                    out[f] = _safe_password(settings, f)
-                for f in ("minimax_group_id", "minimax_model", "ollama_base_url",
-                          "ollama_model", "deepseek_model", "claude_model"):
-                    out[f] = settings.get(f)
-                return out
-        except Exception:
-            pass
+        """AI Agent Settings, strictly (TASKS-472 E.4).
 
-        # Try 2: Raven's AI Settings (Raven Settings doctype)
-        try:
-            raven_settings = frappe.get_single("Raven Settings")
-            api_key = raven_settings.get_password("openai_api_key")
-            if api_key:
-                return {
-                    "openai_api_key": api_key,
-                    "model": "gpt-4o-mini",
-                    "max_tokens": 2000,
-                    "confidence_threshold": 0.7
-                }
-        except Exception:
-            pass
-
-        # Try 3: Site config fallback
-        api_key = frappe.conf.get("openai_api_key")
-        if api_key:
-            return {
-                "openai_api_key": api_key,
-                "model": "gpt-4o-mini",
-                "max_tokens": 2000,
-                "confidence_threshold": 0.7
-            }
-
-        return {}
+        There used to be two more tries -- Raven Settings and the site-config
+        `openai_api_key`, both as OpenAI gpt-4o-mini -- which is how a site
+        whose settings did not decrypt ended up calling OpenAI with an expired
+        key. A settings failure now stops the caller instead.
+        """
+        from raven_ai_agent.api import ai_settings
+        return ai_settings.load_settings()
 
     def process_query(self, query: str, conversation_history: List[Dict] = None, channel_id: str = "") -> Dict:
         """Main processing function"""
@@ -385,7 +308,7 @@ class RaymondLucyAgent(
         if not self.provider:
             return {
                 "success": False,
-                "response": "❌ AI service not configured. Please set a Default AI Provider and its key in AI Agent Settings, Raven Settings, or site config. Without one, I can only perform basic queries that don't require AI.",
+                "response": "❌ AI service not configured. Please set the Default AI Provider and its key in AI Agent Settings. / El servicio de IA no está configurado: defina el proveedor de IA predeterminado y su clave en AI Agent Settings.",
                 "error": "NO_PROVIDER_CONFIGURED"
             }
 
@@ -483,6 +406,15 @@ def _agent_addressed(plain_text: str) -> bool:
     return low.startswith(_AGENT_PREFIXES) or any(s in low for s in _AGENT_SUBSTRINGS)
 
 
+def _reply_settings_unreadable(channel_id: str, exc) -> None:
+    """TASKS-472 E.4: one Error Log row, then the bilingual reply in the channel."""
+    from raven_ai_agent.api import ai_settings
+    from raven_ai_agent.api.pipeline_v2 import _insert_bot_message
+
+    ref = ai_settings.report_settings_failure(exc)
+    _insert_bot_message(channel_id, ai_settings.settings_unreadable_reply(ref))
+
+
 @frappe.whitelist()
 def process_message(message: str, conversation_history: str = None) -> Dict:
     """API endpoint for processing messages"""
@@ -491,7 +423,10 @@ def process_message(message: str, conversation_history: str = None) -> Dict:
     if off is not None:
         return off
     user = frappe.session.user
-    agent = RaymondLucyAgent(user)
+    try:
+        agent = RaymondLucyAgent(user)
+    except ai_settings.AISettingsUnavailable as exc:  # TASKS-472 E.4
+        return ai_settings.unreadable_api_response(exc)
 
     history = json.loads(conversation_history) if conversation_history else []
 
@@ -530,11 +465,16 @@ def handle_raven_message(doc=None, method=None):
         # off means no routing, no provider call, nothing posted.
         if not _agent_addressed(plain_text):
             return
+        # TASKS-472 E.4: on, the settings must load (strictly, before any
+        # routing). If the switch or the settings cannot be read: one Error
+        # Log row, the bilingual reply, and nothing else.
         from raven_ai_agent.api import ai_settings
         try:
             if not ai_settings.is_enabled():
                 return
-        except ai_settings.AISettingsUnavailable:
+            ai_settings.load_settings()
+        except ai_settings.AISettingsUnavailable as exc:
+            _reply_settings_unreadable(doc.channel_id, exc)
             return
 
         frappe.logger().info(f"[AI Agent] Raw text: {doc.text[:100]}")
@@ -970,6 +910,15 @@ def handle_raven_message(doc=None, method=None):
         frappe.logger().info(f"[AI Agent] Reply sent to channel {doc.channel_id}")
 
     except Exception as e:
+        from raven_ai_agent.api import ai_settings
+        if isinstance(e, ai_settings.AISettingsUnavailable):
+            # An agent's own settings load failed after the check above
+            # (TASKS-472 E.4): the same one row and bilingual reply.
+            try:
+                _reply_settings_unreadable(doc.channel_id, e)
+            except Exception:
+                pass
+            return
         frappe.logger().error(f"[AI Agent] Error: {str(e)}")
         frappe.log_error(f"AI Agent Error: {str(e)}", "Raven AI Agent")
         try:

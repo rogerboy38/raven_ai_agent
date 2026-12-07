@@ -58,8 +58,6 @@ class ClaudeProvider(LLMProvider):
 
         api_key = resolve_secret(
             settings,
-            env_vars=("RAVEN_CLAUDE_API_KEY", "CLAUDE_API_KEY", "ANTHROPIC_API_KEY"),
-            site_config_keys=("claude_api_key", "CLAUDE_API_KEY", "ANTHROPIC_API_KEY"),
             db_field="claude_api_key",
             settings_keys=("claude_api_key",),
             label="Claude API key",

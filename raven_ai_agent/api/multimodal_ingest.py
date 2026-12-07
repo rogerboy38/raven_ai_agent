@@ -44,16 +44,14 @@ class MultimodalIngest:
         try:
             from openai import OpenAI
             
-            # Try to get settings - handle case where not configured
+            # Settings only: no environment-variable key to fall back to
+            # (TASKS-472 E.4). Without settings there is no client.
             try:
                 settings = frappe.get_doc("AI Agent Settings")
                 api_key = settings.get_password("api_key")
                 base_url = settings.get("base_url") or "https://api.openai.com/v1"
-            except:
-                # Fallback: try environment variables
-                import os
-                api_key = os.environ.get("OPENAI_API_KEY")
-                base_url = os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1")
+            except Exception:
+                api_key, base_url = None, None
             
             if not api_key:
                 frappe.logger().warning("MultimodalIngest: No API key found")

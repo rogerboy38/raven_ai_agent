@@ -44,10 +44,11 @@ class TestAgentProviderSelection(unittest.TestCase):
         a = self.agent_with({"default_provider": "OpenAI", "openai_api_key": "sk-test"})
         self.assertIsInstance(a.provider, OpenAIProvider)
 
-    def test_unset_provider_falls_back_to_openai(self):
-        # Explicitly asserted: the fallback is deliberate, not incidental.
+    def test_unset_provider_does_not_fall_back_to_openai(self):
+        # TASKS-472 E.4: no provider but default_provider / fallback_provider
+        # as set -- an OpenAI key alone selects nothing.
         a = self.agent_with({"openai_api_key": "sk-test"})
-        self.assertIsInstance(a.provider, OpenAIProvider)
+        self.assertIsNone(a.provider)
 
     def test_no_provider_and_no_key_yields_no_provider(self):
         # Must be None rather than a half-built client, so the mention path
@@ -126,7 +127,7 @@ class TestSettingsSurviveAnUndecryptableSecret(unittest.TestCase):
 
     def test_default_provider_survives_an_undecryptable_openai_key(self):
         out = self.settings_with("MiniMax")
-        self.assertEqual(out.get("default_provider"), "MiniMax",
+        self.assertEqual(out.get("default_provider"), "minimax",
                          "a failed secret read must not hide the plain field beside it")
         self.assertIsNone(out.get("openai_api_key"))
 
@@ -137,9 +138,10 @@ class TestSettingsSurviveAnUndecryptableSecret(unittest.TestCase):
 
     def test_no_provider_and_no_readable_secret_still_yields_nothing_usable(self):
         # Both directions: the guard must not invent a configuration either.
-        out = self.settings_with("")
-        self.assertFalse(out.get("default_provider"))
-        self.assertIsNone(out.get("openai_api_key"))
+        # TASKS-472 E.4: an unset default_provider is a settings failure.
+        from raven_ai_agent.api.ai_settings import AISettingsUnavailable
+        with self.assertRaises(AISettingsUnavailable):
+            self.settings_with("")
 
 
 if __name__ == "__main__":

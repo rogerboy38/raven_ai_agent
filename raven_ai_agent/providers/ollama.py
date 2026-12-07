@@ -1,7 +1,6 @@
 """
 Ollama LLM Provider (local, via OpenAI-compatible /v1 endpoint)
 """
-import frappe
 from typing import Dict, List, Optional, Generator
 from openai import OpenAI
 from .base import LLMProvider
@@ -10,24 +9,20 @@ from .base import LLMProvider
 class OllamaProvider(LLMProvider):
     """Local Ollama provider through its OpenAI-compatible /v1 API"""
     name = "ollama"
-    DEFAULT_BASE_URL = "https://ollama.sysmayal.cloud/v1"
     DEFAULT_MODEL = "qwen2.5:7b"
 
     def __init__(self, settings: Dict):
         super().__init__(settings)
-        base_url = (
-            settings.get("ollama_base_url")
-            or frappe.conf.get("ollama_base_url")
-            or self.DEFAULT_BASE_URL
-        )
+        # TASKS-472 E.4: the base URL comes from AI Agent Settings only. There
+        # is no site-config value and no built-in host to fall back to: an
+        # unset URL is a configuration error, not a reason to call elsewhere.
+        base_url = (settings.get("ollama_base_url") or "").strip()
+        if not base_url:
+            raise ValueError("Ollama base URL not configured. Set AI Agent Settings.ollama_base_url.")
         # Ollama ignores the key, but the OpenAI SDK requires a non-empty string
         api_key = settings.get("ollama_api_key") or "ollama"
         self.client = OpenAI(base_url=base_url, api_key=api_key)
-        self.default_model = (
-            settings.get("ollama_model")
-            or frappe.conf.get("ollama_model")
-            or self.DEFAULT_MODEL
-        )
+        self.default_model = settings.get("ollama_model") or self.DEFAULT_MODEL
 
     def chat(
         self,

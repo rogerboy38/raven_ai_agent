@@ -61,14 +61,6 @@ class MiniMaxProvider(LLMProvider):
         # Prefer Coding Plan key (sk-cp-...) when available; fall back to regular.
         api_key = resolve_secret(
             settings,
-            env_vars=(
-                "RAVEN_MINIMAX_CP_KEY", "MINIMAX_CP_KEY",
-                "RAVEN_MINIMAX_API_KEY", "MINIMAX_API_KEY",
-            ),
-            site_config_keys=(
-                "minimax_cp_key", "MINIMAX_CP_KEY",
-                "minimax_api_key", "MINIMAX_API_KEY",
-            ),
             db_field="minimax_cp_key",
             settings_keys=("minimax_cp_key", "minimax_api_key"),
             label="MiniMax API key (CP or regular)",
@@ -78,20 +70,14 @@ class MiniMaxProvider(LLMProvider):
             # Try the regular key field if the CP field is empty in DB.
             api_key = resolve_secret(
                 settings,
-                env_vars=("RAVEN_MINIMAX_API_KEY", "MINIMAX_API_KEY"),
-                site_config_keys=("minimax_api_key", "MINIMAX_API_KEY"),
                 db_field="minimax_api_key",
                 settings_keys=("minimax_api_key",),
                 label="MiniMax API key",
             )
 
-        # group_id is not encrypted, so it's safe to read from settings/conf directly.
-        group_id = (
-            settings.get("minimax_group_id")
-            or settings.get("MINIMAX_GROUP_ID")
-            or (frappe.conf.get("MINIMAX_GROUP_ID") if hasattr(frappe, "conf") else None)
-            or "0"
-        )
+        # group_id is not encrypted; it comes from AI Agent Settings only, never
+        # site config (TASKS-472 E.4).
+        group_id = settings.get("minimax_group_id") or "0"
 
         self.api_key = api_key
         self.group_id = group_id

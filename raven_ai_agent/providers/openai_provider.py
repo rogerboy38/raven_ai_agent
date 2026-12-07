@@ -28,15 +28,15 @@ class OpenAIProvider(LLMProvider):
 
         api_key = resolve_secret(
             settings,
-            env_vars=("RAVEN_OPENAI_API_KEY", "OPENAI_API_KEY"),
-            site_config_keys=("openai_api_key", "OPENAI_API_KEY"),
             db_field="openai_api_key",
             settings_keys=("openai_api_key",),
             label="OpenAI API key",
         )
         self.api_key = api_key
         self.client = OpenAI(api_key=api_key)
-        self.default_model = settings.get("model", self.DEFAULT_MODEL)
+        # OpenAI's own default only when OpenAI is the provider as set and
+        # `model` is empty; never a fallback from another provider.
+        self.default_model = settings.get("model") or self.DEFAULT_MODEL
     
     def chat(
         self,

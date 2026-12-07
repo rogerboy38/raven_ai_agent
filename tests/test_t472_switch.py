@@ -24,7 +24,31 @@ def fm():
     frappe.db.commit = MagicMock()
     frappe.flags = MagicMock()
     frappe.flags.ignore_permissions = False
+    # With the switch on, the hook loads AI Agent Settings strictly (E.4).
+    frappe.get_single = MagicMock(return_value=_SettingsDoc())
     return frappe
+
+
+class _SettingsDoc:
+    fields = {"default_provider": "MiniMax", "max_tokens": 2000}
+
+    def get(self, fieldname, default=None):
+        return self.fields.get(fieldname, default)
+
+    def get_password(self, fieldname, raise_exception=True):
+        raise AssertionError("no secret is stored in this fake")
+
+
+def _posted_texts(fm):
+    """Texts sent through a Raven Bot or inserted as a Raven Message."""
+    out = []
+    for c in fm.get_doc.call_args_list:
+        if c.args and isinstance(c.args[0], dict) and c.args[0].get("doctype") == "Raven Message":
+            out.append(c.args[0]["text"])
+    bot = fm.get_doc.return_value
+    for c in bot.send_message.call_args_list:
+        out.append(c.kwargs.get("text"))
+    return out
 
 
 def _switch(frappe, enabled, v2=1):
@@ -117,12 +141,19 @@ class TestSwitchOff:
         seen = _run_off(fm, "@ai what are my open orders")
         assert not any(m.called for m in seen.values())
         assert not fm.enqueue.called
+        # E.4: it cannot be read as a switch, so one Error Log row and the
+        # bilingual reply, and nothing else.
+        assert fm.log_error.call_count == 1
+        texts = _posted_texts(fm)
+        assert len(texts) == 1 and "could not be read" in texts[0] and "No se pudo leer" in texts[0]
 
     def test_a_switch_that_cannot_be_read_is_never_on(self, fm):
         fm.db.get_single_value = MagicMock(side_effect=RuntimeError("db down"))
         seen = _run_off(fm, "@ai what are my open orders")
         assert not any(m.called for m in seen.values())
         assert not fm.enqueue.called
+        assert fm.log_error.call_count == 1
+        assert len(_posted_texts(fm)) == 1
 
     def test_a_message_for_no_agent_reads_no_settings(self, fm):
         _switch(fm, enabled=1)
