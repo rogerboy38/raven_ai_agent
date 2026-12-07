@@ -55,9 +55,10 @@ def publish_bug(payload: Dict[str, Any]) -> None:
         frappe.logger().exception(f"[bug_reporter] publish_bug failed: {exc}")
         # As a last resort, drop a marker into the standard Error Log.
         try:
+            # TASKS-475 G.2: the class and the ref, never the message.
             frappe.log_error(
                 title=f"[Raven Bug Reporter] worker failed for fp={payload.get('fp')}",
-                message=str(exc),
+                message=f"ref: {payload.get('ref') or '-'}\nexception: {type(exc).__name__}",
             )
         except Exception:  # noqa: BLE001
             pass
@@ -156,23 +157,36 @@ def _upsert_bug(payload: Dict[str, Any]):
     return bug, False
 
 
-def _summary(payload: Dict[str, Any]) -> str:
+def _meta_line(payload: Dict[str, Any]) -> str:
+    """TASKS-475 G.2: ref, provider, model, status and exception class only."""
     exc = payload.get("exception") or {}
-    if exc.get("type"):
-        return f"{exc.get('type')}: {(exc.get('message') or '')[:200]}"
-    return f"{payload.get('failure_class')}: {(payload.get('result_text') or '')[:200]}"
+    return (
+        f"ref: {payload.get('ref') or '-'}; provider: {payload.get('provider') or '-'}; "
+        f"model: {payload.get('model') or '-'}; status: {payload.get('status') or '-'}; "
+        f"exception: {exc.get('type') or '-'}"
+    )
+
+
+def _summary(payload: Dict[str, Any]) -> str:
+    # TASKS-475 G.2: no message, no result text: the class (or the failure
+    # class) and the five fields only.
+    exc = payload.get("exception") or {}
+    return f"{exc.get('type') or payload.get('failure_class')}: {_meta_line(payload)}"
 
 
 def _occurrence_row(payload: Dict[str, Any]) -> Dict[str, Any]:
+    # TASKS-475 G.2: no user, no query excerpt, no exception message. A
+    # payload queued by an older version may still hold those keys; they are
+    # not read.
     exc = payload.get("exception") or {}
     return {
         "doctype": "Raven Agent Bug Occurrence",
         "occurred_at": frappe.utils.now(),
-        "user": payload.get("user"),
+        "user": "",
         "environment": payload.get("env"),
-        "query_excerpt": (payload.get("query") or "")[:1000],
+        "query_excerpt": "",
         "exception_type": exc.get("type") or "",
-        "exception_message": (exc.get("message") or "")[:500],
+        "exception_message": _meta_line(payload)[:500],
     }
 
 

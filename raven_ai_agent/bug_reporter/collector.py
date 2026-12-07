@@ -11,13 +11,12 @@ from __future__ import annotations
 
 import os
 import sys
-import traceback
+import uuid
 from typing import Any, Dict, Optional
 
 import frappe
 
 from .fingerprint import fingerprint
-from .redactor import redact, redact_dict
 
 
 # ---- enable / config ----------------------------------------------------- #
@@ -79,21 +78,46 @@ def _detect_app_from_module(module: Optional[str], path: Optional[str]) -> str:
     return "raven_ai_agent"
 
 
-def _exception_meta(exc: BaseException) -> Dict[str, Any]:
-    tb = traceback.format_exc()
-    last = exc.__traceback__
+def _exception_class_and_module(exc: BaseException):
+    """The exception's CLASS name and the module of its last frame.
+
+    TASKS-475 G.2: nothing else is taken from the exception. Its message can
+    hold a provider's answer body or the user's text, and a formatted
+    traceback repeats that message (and its source lines), so neither is
+    read here; the module only picks the app label.
+    """
+    last = getattr(exc, "__traceback__", None)
     while last and last.tb_next:
         last = last.tb_next
-    file_path = last.tb_frame.f_code.co_filename if last else ""
-    module = last.tb_frame.f_globals.get("__name__", "") if last else ""
-    return {
-        "type": exc.__class__.__name__,
-        "module": module,
-        "message": str(exc),
-        "traceback": tb,
-        "file": file_path,
-        "line": last.tb_lineno if last else 0,
-    }
+    module = ""
+    if last is not None:
+        try:
+            module = str(last.tb_frame.f_globals.get("__name__", "") or "")
+        except Exception:  # noqa: BLE001
+            module = ""
+    return exc.__class__.__name__, module
+
+
+def _label(value, default: str = "-") -> str:
+    """A short one-line label (bot, intent, provider, model, status, ref)."""
+    if value in (None, ""):
+        return default
+    text = str(value).splitlines()[0] if str(value).splitlines() else default
+    return text.strip()[:80] or default
+
+
+def _new_ref() -> str:
+    return uuid.uuid4().hex[:12]
+
+
+# Error summaries used for dedup only: fixed words, never a message.
+_SUMMARIES = {
+    "guardrail_block": "guardrails high violation",
+    "reflection_rejected": "reflection rejected after max iterations",
+    "result_failure": "result failure",
+    "provider_chain_exhausted": "all llm providers failed",
+    "provider_error": "provider error",
+}
 
 
 # ---- public API ---------------------------------------------------------- #
@@ -110,64 +134,78 @@ def capture(
     expected: Optional[str] = None,
     supervisor_meta: Optional[Dict] = None,
     extra: Optional[Dict] = None,
+    ref: Optional[str] = None,
+    provider: Optional[str] = None,
+    model: Optional[str] = None,
+    status: Optional[str] = None,
 ) -> Optional[str]:
     """Record a bug.  Returns the fingerprint, or None when the reporter
     is disabled / fails.  Never raises.
+
+    TASKS-475 G.2: the reporter carries the ref, the provider, the model,
+    the status and the exception CLASS only, plus its own labels
+    (fingerprint, environment, app, severity, bot, intent, failure class).
+    ``user``, ``query``, ``result_text``, ``expected``, ``supervisor_meta``
+    and ``extra`` are still accepted so no caller breaks, and are never
+    read: the user's query, the prompt and any provider answer text never
+    reach the Error Log row, the queued payload, the Raven Agent Bug row,
+    the help-desk ticket or the GitHub issue. The Error Log row carries
+    ``ref`` (a new one when the caller has none), so it shares the ref of
+    the caller's own row and of the answer the user saw.
     """
     if not is_enabled():
         return None
 
     try:
         env = _environment_label()
-        exc_meta: Dict[str, Any] = {}
+        exc_class, module = ("", "")
         if exception is not None:
-            exc_meta = _exception_meta(exception)
+            exc_class, module = _exception_class_and_module(exception)
 
-        app = _detect_app_from_module(exc_meta.get("module"), exc_meta.get("file"))
-
-        # Compose error_summary used for dedup.
-        if exc_meta:
-            error_summary = f"{exc_meta.get('type')}: {exc_meta.get('message')}"
-        elif failure_class == "guardrail_block":
-            error_summary = "guardrails high violation"
-        elif failure_class == "reflection_rejected":
-            error_summary = "reflection rejected after max iterations"
-        elif failure_class == "result_failure":
-            error_summary = (result_text or "")[:200]
-        elif failure_class == "provider_chain_exhausted":
-            error_summary = "all llm providers failed"
-        else:
-            error_summary = result_text or "unknown failure"
+        app = _detect_app_from_module(module, None)
+        failure_class = _label(failure_class, "exception")
+        meta = {
+            "ref": _label(ref, "") or _new_ref(),
+            "provider": _label(provider),
+            "model": _label(model),
+            "status": _label(status),
+            "exception": exc_class or "-",
+        }
+        bot_label = _label(bot, "?")
+        intent_label = _label(intent, "?")
+        severity = _label(severity, "Medium")
 
         fp = fingerprint(
             bot=bot,
             intent=intent,
-            exception_type=exc_meta.get("type"),
-            exception_module=exc_meta.get("module"),
-            error_summary=error_summary,
+            exception_type=exc_class or None,
+            exception_module=module or None,
+            error_summary=exc_class or _SUMMARIES.get(failure_class, failure_class),
             failure_class=failure_class,
         )
 
-        # ALWAYS log to the standard Frappe Error Log first.  Cheap and
-        # gives us a stable system-wide audit trail even if HD Ticket /
-        # GitHub destinations are misconfigured.
-        title = f"[Raven Bug:{severity}:{fp}:{env}] {bot or '?'}/{intent or '?'} — {error_summary[:80]}"
+        # ALWAYS log to the standard Frappe Error Log first: one row, no text.
+        title = (
+            f"[Raven Bug:{severity}:{fp}:{env}] {bot_label}/{intent_label} "
+            f"— {exc_class or failure_class}"
+        )
         try:
             frappe.log_error(
                 title=title[:140],
                 message=_format_error_log_body(
                     fp=fp, env=env, app=app, severity=severity,
-                    bot=bot, intent=intent, user=user, query=query,
-                    failure_class=failure_class, exc=exc_meta,
-                    result_text=result_text, supervisor_meta=supervisor_meta,
-                    extra=extra,
-                )[:9500],
+                    bot=bot_label, intent=intent_label,
+                    failure_class=failure_class, meta=meta,
+                ),
                 reference_doctype="Raven Agent Bug",
                 reference_name=fp,
             )
         except Exception as log_exc:  # noqa: BLE001
-            # Last-resort: stderr.  Never crash the agent.
-            print(f"[bug_reporter] frappe.log_error failed: {log_exc}", file=sys.stderr)
+            # Last-resort: stderr, the class only.  Never crash the agent.
+            print(
+                f"[bug_reporter] frappe.log_error failed: {type(log_exc).__name__}",
+                file=sys.stderr,
+            )
 
         # Enqueue async workers (HD Ticket + GitHub + Raven Agent Bug doctype).
         # enqueue_after_commit so we don't fire jobs for transactions that get
@@ -175,10 +213,8 @@ def capture(
         try:
             payload = _build_payload(
                 fp=fp, env=env, app=app, severity=severity,
-                bot=bot, intent=intent, user=user, query=query,
-                failure_class=failure_class, exc=exc_meta,
-                result_text=result_text, expected=expected,
-                supervisor_meta=supervisor_meta, extra=extra,
+                bot=bot_label, intent=intent_label,
+                failure_class=failure_class, meta=meta,
             )
             frappe.enqueue(
                 "raven_ai_agent.bug_reporter.tasks.publish_bug",
@@ -188,12 +224,18 @@ def capture(
                 payload=payload,
             )
         except Exception as enqueue_exc:  # noqa: BLE001
-            print(f"[bug_reporter] enqueue failed: {enqueue_exc}", file=sys.stderr)
+            print(
+                f"[bug_reporter] enqueue failed: {type(enqueue_exc).__name__}",
+                file=sys.stderr,
+            )
 
         return fp
     except Exception as outer_exc:  # noqa: BLE001
         # The reporter itself must never break the agent.
-        print(f"[bug_reporter] capture failed: {outer_exc}", file=sys.stderr)
+        print(
+            f"[bug_reporter] capture failed: {type(outer_exc).__name__}",
+            file=sys.stderr,
+        )
         return None
 
 
@@ -207,16 +249,17 @@ def _redact_pii_for_github() -> bool:
         return False
 
 
-def _build_payload(**kw) -> Dict[str, Any]:
-    """Build the dict that the async worker receives.  Apply secret redaction
-    here so we never persist or transmit secrets, even to local Error Log."""
-    redacted_query = redact(kw.get("query") or "")
-    redacted_result = redact(kw.get("result_text") or "")
-    redacted_extra = redact_dict(kw.get("extra") or {})
-    redacted_sup = redact_dict(kw.get("supervisor_meta") or {})
-    exc = kw.get("exc") or {}
-    redacted_tb = redact(exc.get("traceback") or "")
+# The only keys of the payload the worker, the help-desk ticket and the
+# GitHub issue may read (TASKS-475 G.2).
+PAYLOAD_KEYS = (
+    "fp", "env", "app", "severity", "bot", "intent", "failure_class",
+    "ref", "provider", "model", "status", "exception",
+)
 
+
+def _build_payload(**kw) -> Dict[str, Any]:
+    """The dict the async worker receives: labels and the five fields only."""
+    meta = kw["meta"]
     return {
         "fp": kw["fp"],
         "env": kw["env"],
@@ -224,52 +267,29 @@ def _build_payload(**kw) -> Dict[str, Any]:
         "severity": kw["severity"],
         "bot": kw["bot"],
         "intent": kw["intent"],
-        "user": kw["user"],
-        "query": redacted_query,
         "failure_class": kw["failure_class"],
-        "exception": {
-            "type": exc.get("type"),
-            "module": exc.get("module"),
-            "message": redact(exc.get("message") or ""),
-            "traceback": redacted_tb,
-            "file": exc.get("file"),
-            "line": exc.get("line"),
-        },
-        "result_text": redacted_result,
-        "expected": redact(kw.get("expected") or ""),
-        "supervisor_meta": redacted_sup,
-        "extra": redacted_extra,
+        "ref": meta["ref"],
+        "provider": meta["provider"],
+        "model": meta["model"],
+        "status": meta["status"],
+        "exception": {"type": meta["exception"]},
     }
 
 
 def _format_error_log_body(**kw) -> str:
-    exc = kw.get("exc") or {}
-    parts = [
-        f"Bug fingerprint: {kw['fp']}",
-        f"Environment:     {kw['env']}",
-        f"App:             {kw['app']}",
-        f"Severity:        {kw['severity']}",
-        f"Bot/Intent:      {kw.get('bot') or '?'} / {kw.get('intent') or '?'}",
-        f"User:            {kw.get('user') or '?'}",
-        f"Failure class:   {kw['failure_class']}",
-        "",
-        "Query (redacted):",
-        redact(kw.get("query") or "")[:1500],
-        "",
-    ]
-    if exc:
-        parts += [
-            f"Exception: {exc.get('type')} ({exc.get('module')}) at {exc.get('file')}:{exc.get('line')}",
-            f"Message:   {redact(exc.get('message') or '')}",
-            "",
-            "Traceback (redacted):",
-            redact(exc.get("traceback") or "")[:4000],
-            "",
+    meta = kw["meta"]
+    return "\n".join(
+        [
+            f"ref: {meta['ref']}",
+            f"provider: {meta['provider']}",
+            f"model: {meta['model']}",
+            f"status: {meta['status']}",
+            f"exception: {meta['exception']}",
+            f"Bug fingerprint: {kw['fp']}",
+            f"Environment:     {kw['env']}",
+            f"App:             {kw['app']}",
+            f"Severity:        {kw['severity']}",
+            f"Bot/Intent:      {kw['bot']} / {kw['intent']}",
+            f"Failure class:   {kw['failure_class']}",
         ]
-    if kw.get("result_text"):
-        parts += ["Result text (redacted):", redact(kw["result_text"])[:1500], ""]
-    if kw.get("supervisor_meta"):
-        parts += ["Supervisor meta:", str(redact_dict(kw["supervisor_meta"]))[:1500], ""]
-    if kw.get("extra"):
-        parts += ["Extra:", str(redact_dict(kw["extra"]))[:1500], ""]
-    return "\n".join(parts)
+    )

@@ -305,9 +305,11 @@ def test_capture_enabled_logs_and_enqueues():
     assert "[Raven Bug:High:" in title and fp in title
     assert frappe._captured_log_errors[0]["reference_doctype"] == "Raven Agent Bug"
     assert frappe._captured_log_errors[0]["reference_name"] == fp
-    # Email leaked into title? Should be redacted in body
+    # TASKS-475 G.2: the row carries no user and no query text at all
     body = frappe._captured_log_errors[0]["message"]
-    assert "luis@example.com" in body or "<EMAIL>" in body  # PII not stripped at error log layer
+    assert "luis@example.com" not in body and "<EMAIL>" not in body
+    assert "ACC-PAY-2026-00001" not in body and "SO-00752" not in body
+    assert "exception: RuntimeError" in body
     # Enqueue happened
     assert len(frappe._captured_enqueue) == 1
     assert frappe._captured_enqueue[0]["method"] == "raven_ai_agent.bug_reporter.tasks.publish_bug"

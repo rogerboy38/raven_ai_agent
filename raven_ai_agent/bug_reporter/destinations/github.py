@@ -169,51 +169,18 @@ def _build_issue(payload: Dict[str, Any]) -> tuple[str, str, list[str]]:
         f"- **Severity:** **{sev}**",
         f"- **Bot:** `{bot}`",
         f"- **Intent:** `{intent}`",
-        f"- **User:** `{payload.get('user') or '?'}`",
         f"- **Failure class:** `{cls}`",
         "",
-        "### Query",
-        "```",
-        (payload.get("query") or "")[:2000],
-        "```",
+        # TASKS-475 G.2: the ref, provider, model, status and exception
+        # class only. No query, message, traceback, result text, telemetry
+        # or user: a payload queued by an older version may still hold
+        # them, and they are not read.
+        f"- **Ref:** `{payload.get('ref') or '-'}`",
+        f"- **Provider:** `{payload.get('provider') or '-'}`",
+        f"- **Model:** `{payload.get('model') or '-'}`",
+        f"- **Status:** `{payload.get('status') or '-'}`",
+        f"- **Exception class:** `{exc.get('type') or '-'}`",
     ]
-
-    if exc.get("type"):
-        body_parts += [
-            "",
-            f"### Exception: `{exc.get('type')}`",
-            f"_module_: `{exc.get('module')}` — _file_: `{exc.get('file')}:{exc.get('line')}`",
-            "",
-            "**Message**",
-            "",
-            "```",
-            (exc.get("message") or "")[:1500],
-            "```",
-            "",
-            "**Traceback**",
-            "",
-            "```",
-            (exc.get("traceback") or "")[:6000],
-            "```",
-        ]
-
-    if payload.get("result_text"):
-        body_parts += [
-            "",
-            "### Result text",
-            "```",
-            payload["result_text"][:2000],
-            "```",
-        ]
-
-    if payload.get("supervisor_meta"):
-        body_parts += [
-            "",
-            "### Supervisor telemetry",
-            "```json",
-            json.dumps(payload["supervisor_meta"], indent=2, default=str)[:2000],
-            "```",
-        ]
 
     body_parts += [
         "",

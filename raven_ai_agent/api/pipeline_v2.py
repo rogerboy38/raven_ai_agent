@@ -168,7 +168,9 @@ def process_command(
         try:
             from raven_ai_agent.bug_reporter.collector import capture
 
-            capture(exception=exc, query=query, user=user, intent="pipeline_v2", failure_class="exception")
+            # TASKS-475 G.2: the ref the user is shown and the exception class
+            # only; no query.
+            capture(exception=exc, intent="pipeline_v2", failure_class="exception", ref=request_id)
         except Exception:
             pass
 

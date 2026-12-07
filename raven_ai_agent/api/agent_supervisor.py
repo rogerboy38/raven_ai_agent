@@ -142,18 +142,14 @@ def pre_supervise(query: str, user: str, bot_name: Optional[str]) -> Dict[str, A
             # exactly the kind of incident developers want to know about.
             try:
                 from raven_ai_agent.bug_reporter import capture as _capture_bug
+                # TASKS-475 G.2: labels only; the query, the guardrail
+                # report and its violations (which quote the query) are not
+                # passed.
                 _capture_bug(
                     severity="High",
                     bot=bot_name,
                     intent=bot_name,
-                    user=user,
-                    query=query,
                     failure_class="guardrail_block",
-                    result_text=report.format(),
-                    supervisor_meta={
-                        "complexity": complexity,
-                        "guardrails": [v.__dict__ for v in report.violations],
-                    },
                 )
             except Exception:
                 pass
@@ -251,18 +247,13 @@ def supervise(
             if refined and not refined.accepted:
                 try:
                     from raven_ai_agent.bug_reporter import capture as _capture_bug
+                    # TASKS-475 G.2: labels only; the query and the
+                    # rejected answer are not passed.
                     _capture_bug(
                         severity="Medium",
                         bot=bot_name,
                         intent=bot_name,
-                        user=user,
-                        query=query,
                         failure_class="reflection_rejected",
-                        result_text=(refined.final_answer or "")[:1500],
-                        supervisor_meta={
-                            "complexity": complexity,
-                            "iterations": refined.iterations,
-                        },
                     )
                 except Exception:
                     pass

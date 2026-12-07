@@ -38,44 +38,22 @@ def _format_html(payload: Dict[str, Any], cross_link_url: Optional[str]) -> str:
         ("Severity", payload.get("severity")),
         ("Bot", payload.get("bot")),
         ("Intent", payload.get("intent")),
-        ("User", payload.get("user")),
         ("Failure class", payload.get("failure_class")),
+        # TASKS-475 G.2: the ref, provider, model, status and exception class
+        # only. No query, message, traceback, result text, telemetry, extra
+        # or user: a payload queued by an older version may still hold them,
+        # and they are not read.
+        ("Ref", payload.get("ref")),
+        ("Provider", payload.get("provider")),
+        ("Model", payload.get("model")),
+        ("Status", payload.get("status")),
+        ("Exception class", exc.get("type")),
     ]
     for label, value in rows:
         parts.append(
             f"<tr><td><strong>{label}</strong></td><td>{frappe.utils.escape_html(str(value or '?'))}</td></tr>"
         )
     parts.append("</table>")
-
-    parts.append("<h4>Query</h4>")
-    parts.append(f"<pre>{frappe.utils.escape_html((payload.get('query') or '')[:2000])}</pre>")
-
-    if exc.get("type"):
-        parts.append(
-            f"<h4>Exception: {frappe.utils.escape_html(exc['type'])} "
-            f"<small>({frappe.utils.escape_html(str(exc.get('module') or ''))})</small></h4>"
-        )
-        parts.append(
-            f"<p>{frappe.utils.escape_html(str(exc.get('message') or ''))}</p>"
-        )
-        parts.append("<h4>Traceback</h4>")
-        parts.append(f"<pre>{frappe.utils.escape_html((exc.get('traceback') or '')[:6000])}</pre>")
-
-    if payload.get("result_text"):
-        parts.append("<h4>Result Text</h4>")
-        parts.append(
-            f"<pre>{frappe.utils.escape_html((payload['result_text'])[:2000])}</pre>"
-        )
-
-    if payload.get("supervisor_meta"):
-        parts.append("<h4>Supervisor Telemetry</h4>")
-        parts.append(
-            f"<pre>{frappe.utils.escape_html(str(payload['supervisor_meta'])[:1500])}</pre>"
-        )
-
-    if payload.get("extra"):
-        parts.append("<h4>Extra</h4>")
-        parts.append(f"<pre>{frappe.utils.escape_html(str(payload['extra'])[:1500])}</pre>")
 
     return "\n".join(parts)
 
@@ -114,7 +92,7 @@ def publish(payload: Dict[str, Any], cross_link_url: Optional[str] = None) -> Op
                 "doctype": "Issue",
                 "subject": subject,
                 "description": body,
-                "raised_by": payload.get("user") or "Administrator",
+                "raised_by": "Administrator",  # TASKS-475 G.2: no user carried
                 "priority": _issue_priority(payload.get("severity")),
             }).insert(ignore_permissions=True)
             return _site_url("Issue", doc.name)

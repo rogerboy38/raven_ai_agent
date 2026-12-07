@@ -426,8 +426,21 @@ class RaymondLucyAgentV2:
             try:
                 from raven_ai_agent.bug_reporter.collector import capture
 
-                capture(exception=e, query=query, user=self.user,
-                        intent="agent_v2_llm", failure_class="provider_error")
+                # TASKS-475 G.2: ref, provider, model, status and the
+                # exception class only; no query, prompt or answer text.
+                names = ai_settings.providers_in_use(self.settings)
+                capture(
+                    exception=e,
+                    intent="agent_v2_llm",
+                    failure_class="provider_error",
+                    ref=ref,
+                    provider=",".join(names),
+                    model=",".join(
+                        str(llm_call.requested_model(self.settings, n) or "-")
+                        for n in names
+                    ),
+                    status=",".join(e.statuses),
+                )
             except Exception:
                 pass
             return {
