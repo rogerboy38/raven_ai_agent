@@ -64,7 +64,7 @@ class OpportunityMoverAgent(CRMAgentBase):
             return
 
         if self.can_act("stage_move"):
-            from raven_ai_agent.skills.crm_agent.tools.opportunities import move_stage
+            from raven_ai_agent.skills.crm_agent.tools.opportunities import move_stage_internal as move_stage
             res = move_stage(name=opp.name, status=suggestion)
             self.audit("stage_move", "applied" if res.get("ok") else "failed",
                        {"opp": opp.name, "to": suggestion, "result": res})

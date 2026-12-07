@@ -167,7 +167,7 @@ class CRMAgentSkill(SkillBase):
 
     def _handle_pipeline_list(self, *, query, match, context) -> Dict:
         from raven_ai_agent.skills.crm_agent.tools import opportunities
-        opps = opportunities.list_open_opportunities(limit=20)
+        opps = opportunities.list_open_opportunities_internal(limit=20)
         if not opps:
             return {"response": "No open opportunities."}
         lines = ["**Open pipeline (top 20):**"]
@@ -209,7 +209,7 @@ class CRMAgentSkill(SkillBase):
         new_stage = match.group(2).strip().rstrip(".")
         # S5: strip trailing politeness words / extra clauses.
         new_stage = self._STAGE_TRAIL_RE.sub("", new_stage).strip()
-        result = opportunities.move_stage(name=opp_id, status=new_stage)
+        result = opportunities.move_stage_internal(name=opp_id, status=new_stage)
         return {
             "response": f"✅ Moved `{opp_id}` to **{new_stage}**." if result.get("ok")
                         else f"⚠️ {result.get('error','could not move stage')}",
@@ -227,7 +227,7 @@ class CRMAgentSkill(SkillBase):
         from raven_ai_agent.skills.crm_agent.tools import leads
         from raven_ai_agent.skills.crm_agent.tools.parsing import parse_lead_oneliner
         parsed = parse_lead_oneliner(match.group(1))
-        created = leads.create_lead(**parsed)
+        created = leads.create_lead_internal(**parsed)
         if created.get("ok"):
             # Kick off enrichment asynchronously
             try:
@@ -252,7 +252,7 @@ class CRMAgentSkill(SkillBase):
         from raven_ai_agent.skills.crm_agent.tools import opportunities
         from raven_ai_agent.skills.crm_agent.tools.parsing import parse_opp_oneliner
         parsed = parse_opp_oneliner(match.group(1))
-        created = opportunities.create_opportunity(**parsed)
+        created = opportunities.create_opportunity_internal(**parsed)
         if created.get("ok"):
             return {
                 "response": f"✅ Opportunity `{created['name']}` created.",

@@ -197,6 +197,7 @@ def validate_po_against_so(sales_order_name):
     """
     Compare extracted PO data with Sales Order items
     """
+    agent_role.require_agent_role()
     so = frappe.get_doc("Sales Order", sales_order_name)
     
     # Get extracted data

@@ -10,6 +10,7 @@ Endpoints:
 Requires Frappe framework and amb_w_tds app.
 """
 import frappe
+from raven_ai_agent.api import agent_role
 from frappe import _
 from frappe.utils import now, now_datetime
 import logging
@@ -38,6 +39,7 @@ def submit_weight_reading(barrel_serial, gross_weight, device_id, tara_weight=No
         frappe.PermissionError: If device not allowed
         frappe.ValidationError: If data invalid
     """
+    agent_role.require_agent_role()
     try:
         # Validate device_id
         if device_id not in ALLOWED_DEVICES:
@@ -201,6 +203,7 @@ def get_device_config(device_id):
     Raises:
         frappe.PermissionError: If device not allowed
     """
+    agent_role.require_agent_role()
     if device_id not in ALLOWED_DEVICES:
         frappe.throw(
             _("Device {0} is not authorized").format(device_id),
@@ -260,6 +263,7 @@ def validate_barrel_serial(serial):
     Raises:
         frappe.ValidationError: If serial format invalid
     """
+    agent_role.require_agent_role()
     import re
 
     if not serial:
@@ -347,6 +351,7 @@ def get_weight_history(barrel_serial=None, device_id=None, limit=50):
     Returns:
         dict: List of weight readings
     """
+    agent_role.require_agent_role()
     conditions = []
     values = []
 

@@ -5,6 +5,7 @@ and auto-learning skill system.
 """
 
 import frappe
+from raven_ai_agent.api import agent_role
 import json
 from typing import Optional, Dict, List
 
@@ -535,6 +536,7 @@ def process_message_v2(message: str, conversation_history: str = None, provider:
         conversation_history: JSON string of previous messages
         provider: Override provider (optional)
     """
+    agent_role.require_agent_role()
     from raven_ai_agent.api import ai_settings
     off = ai_settings.api_switched_off()  # TASKS-472 E.2
     if off is not None:
@@ -562,6 +564,7 @@ def get_available_providers() -> Dict:
     (through ``error_rows``) whose ref comes back as ``error_ref``. Booleans
     only: no secret leaves.
     """
+    agent_role.require_agent_role()
     from raven_ai_agent.api import ai_settings
 
     off = ai_settings.api_switched_off()
@@ -607,6 +610,7 @@ def get_available_providers() -> Dict:
 @frappe.whitelist()
 def get_available_skills() -> Dict:
     """List available skills with their triggers"""
+    agent_role.require_agent_role()
     skills = list_available_skills()
     return {
         "skills": skills,
@@ -621,6 +625,7 @@ def route_to_skill(query: str) -> Dict:
     
     Useful for testing skill routing.
     """
+    agent_role.require_agent_role()
     from raven_ai_agent.api import ai_settings
     off = ai_settings.api_switched_off()  # TASKS-472 E.2
     if off is not None:

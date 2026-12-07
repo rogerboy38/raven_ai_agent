@@ -10,6 +10,7 @@ Usage:
     enqueue_batch_assignment(dn_name, channel_id)
 """
 import frappe
+from raven_ai_agent.api import agent_role
 from raven_ai_agent.api import error_rows
 import json
 from typing import Dict, Optional
@@ -82,6 +83,7 @@ def get_task_status(task_id: str) -> Optional[Dict]:
 @frappe.whitelist()
 def api_task_status(task_id: str) -> str:
     """API endpoint to check task status."""
+    agent_role.require_agent_role()
     status = get_task_status(task_id)
     if status:
         return json.dumps(status)

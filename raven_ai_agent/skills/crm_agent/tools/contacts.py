@@ -5,6 +5,7 @@ CRM Tools — Contacts
 from __future__ import annotations
 from typing import Dict, List, Optional
 import frappe
+from raven_ai_agent.api import agent_role
 
 
 @frappe.whitelist()
@@ -16,6 +17,7 @@ def find_or_create_contact(
     company: Optional[str] = None,
 ) -> Dict:
     """Find by email/phone first, else create."""
+    agent_role.require_agent_role()
     if email:
         match = frappe.db.get_value(
             "Contact Email", {"email_id": email}, "parent"
@@ -49,6 +51,7 @@ def find_or_create_contact(
 @frappe.whitelist()
 def enrich_contact(name: str, **fields) -> Dict:
     """Patch a Contact with enrichment data (designation, company, etc.)."""
+    agent_role.require_agent_role()
     try:
         doc = frappe.get_doc("Contact", name)
         for k, v in fields.items():
@@ -64,6 +67,7 @@ def enrich_contact(name: str, **fields) -> Dict:
 @frappe.whitelist()
 def find_duplicates(limit: int = 50) -> List[Dict]:
     """Naive duplicate detection by email."""
+    agent_role.require_agent_role()
     return frappe.db.sql(
         """
         SELECT email_id, COUNT(*) AS dup_count,

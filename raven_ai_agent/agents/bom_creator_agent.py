@@ -3,6 +3,7 @@ BOM Creator AI Agent
 Automates Bill of Materials creation in ERPNext using natural language commands
 """
 import frappe
+from raven_ai_agent.api import agent_role
 from raven_ai_agent.api import error_rows
 import json
 from typing import Dict, List, Optional
@@ -500,29 +501,44 @@ class BOMCreatorAgent:
 @frappe.whitelist()
 def create_bom_from_template(product_code: str, template_bom_name: str) -> Dict:
     """API: Create BOM from template"""
+    agent_role.require_agent_role()
     agent = BOMCreatorAgent()
     return agent.create_bom_from_template(product_code, template_bom_name)
 
 @frappe.whitelist()
 def create_bom_from_tds(tds_name: str, template_bom_name: str = None) -> Dict:
     """API: Create BOM from TDS"""
+    agent_role.require_agent_role()
     agent = BOMCreatorAgent()
     return agent.create_bom_from_tds(tds_name, template_bom_name)
 
 @frappe.whitelist()
 def validate_bom_creator(bom_creator_name: str) -> Dict:
     """API: Validate BOM Creator"""
+    agent_role.require_agent_role()
     agent = BOMCreatorAgent()
     return agent.validate_bom_creator(bom_creator_name)
 
 @frappe.whitelist()
 def submit_bom_creator(bom_creator_name: str) -> Dict:
+    """Whitelisted entry (TASKS-475c ruling 3): the role first, then the body."""
+    agent_role.require_agent_role()
+    return submit_bom_creator_internal(bom_creator_name)
+
+
+def submit_bom_creator_internal(bom_creator_name: str) -> Dict:
     """API: Submit BOM Creator"""
     agent = BOMCreatorAgent()
     return agent.submit_bom_creator(bom_creator_name)
 
 @frappe.whitelist()
 def create_bom_for_batch(batch_name: str, options: str = None) -> Dict:
+    """Whitelisted entry (TASKS-475c ruling 3): the role first, then the body."""
+    agent_role.require_agent_role()
+    return create_bom_for_batch_internal(batch_name, options)
+
+
+def create_bom_for_batch_internal(batch_name: str, options: str = None) -> Dict:
     """API: Create BOM for a Batch AMB"""
     agent = BOMCreatorAgent()
     opts = json.loads(options) if options else {}
@@ -531,5 +547,6 @@ def create_bom_for_batch(batch_name: str, options: str = None) -> Dict:
 @frappe.whitelist()
 def handle_bom_request(message: str) -> Dict:
     """API: Handle natural language BOM request"""
+    agent_role.require_agent_role()
     agent = BOMCreatorAgent()
     return agent.handle_bom_request(message)

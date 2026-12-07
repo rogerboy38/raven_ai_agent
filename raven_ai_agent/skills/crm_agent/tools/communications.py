@@ -6,6 +6,7 @@ Log emails/calls/WhatsApp into ERPNext `Communication`; send emails.
 from __future__ import annotations
 from typing import Dict, Optional
 import frappe
+from raven_ai_agent.api import agent_role
 
 
 @frappe.whitelist()
@@ -19,6 +20,7 @@ def log_communication(
     sender: Optional[str] = None,
     recipients: Optional[str] = None,
 ) -> Dict:
+    agent_role.require_agent_role()
     try:
         doc = frappe.get_doc({
             "doctype": "Communication",
@@ -48,6 +50,7 @@ def send_email(
     reference_name: Optional[str] = None,
 ) -> Dict:
     """Send an email via Frappe's mailer + log a Communication."""
+    agent_role.require_agent_role()
     try:
         frappe.sendmail(
             recipients=[r.strip() for r in recipients.split(",") if r.strip()],

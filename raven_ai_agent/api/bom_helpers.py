@@ -11,6 +11,7 @@ Contains BOM automation functions:
 These were previously in workflows.py (lines 17-467).
 """
 import frappe
+from raven_ai_agent.api import agent_role
 import json
 from typing import Dict, List, Optional
 from frappe.utils import flt
@@ -119,6 +120,12 @@ def idempotency_check(doctype: str, filters: Dict) -> Optional[str]:
 
 @frappe.whitelist()
 def validate_and_fix_bom(bom_name: str, auto_fix: bool = True) -> Dict:
+    """Whitelisted entry (TASKS-475c ruling 3): the role first, then the body."""
+    agent_role.require_agent_role()
+    return validate_and_fix_bom_internal(bom_name, auto_fix)
+
+
+def validate_and_fix_bom_internal(bom_name: str, auto_fix: bool = True) -> Dict:
     """Validates and fixes BOM operation times and workstation assignments.
     
     Based on actual production errors from MFG-WO-02225 type issues.
@@ -164,6 +171,7 @@ def validate_and_fix_bom(bom_name: str, auto_fix: bool = True) -> Dict:
 def create_work_order_from_bom(bom_name: str, quantity: float = None,
                                 production_item: str = None) -> Dict:
     """Create a Work Order from a BOM."""
+    agent_role.require_agent_role()
     try:
         bom = frappe.get_doc("BOM", bom_name)
         
@@ -198,6 +206,7 @@ def create_work_order_from_bom(bom_name: str, quantity: float = None,
 @frappe.whitelist()
 def diagnose_and_fix_work_order(work_order_name: str) -> Dict:
     """Diagnose common issues with a Work Order and suggest/apply fixes."""
+    agent_role.require_agent_role()
     try:
         wo = frappe.get_doc("Work Order", work_order_name)
         issues = []

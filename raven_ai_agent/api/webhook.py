@@ -3,13 +3,14 @@ Webhook API for Raven AI Agent
 Provides remote management capabilities including git operations
 """
 import frappe
+from raven_ai_agent.api import agent_role
 import subprocess
 import os
 from pathlib import Path
 from typing import Dict
 
 
-@frappe.whitelist()
+# TASKS-475c ruling 3: command line only (bench execute), not web-callable.
 def git_pull(app_name: str = "raven_ai_agent", branch: str = "main") -> Dict:
     """
     Pull latest changes from git for the specified app.
@@ -121,6 +122,7 @@ def git_status(app_name: str = "raven_ai_agent") -> Dict:
     
     Returns current branch, commit, and any uncommitted changes.
     """
+    agent_role.require_agent_role()
     allowed_apps = ["raven_ai_agent"]
     if app_name not in allowed_apps:
         return {
@@ -199,6 +201,7 @@ def git_status(app_name: str = "raven_ai_agent") -> Dict:
 @frappe.whitelist()
 def ping() -> Dict:
     """Simple ping endpoint to test connectivity."""
+    agent_role.require_agent_role()
     return {
         "success": True,
         "message": "pong",

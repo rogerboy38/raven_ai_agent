@@ -107,7 +107,7 @@ def _run_off(fm, text):
         patch("raven_ai_agent.api.agent.get_provider") as get_provider,
         patch("raven_ai_agent.skills.router.SkillRouter") as router,
     ):
-        agent_mod.handle_raven_message(_msg(text), "after_insert")
+        agent_mod.handle_raven_message_internal(_msg(text), "after_insert")
     return dict(
         dispatch=dispatch,
         v2_flag=v2_flag,
@@ -167,7 +167,9 @@ class TestSwitchOff:
         _switch(fm, enabled=1)
         from raven_ai_agent.api import agent as agent_mod
 
-        agent_mod.handle_raven_message(_msg("hello team, lunch at one"), "after_insert")
+        agent_mod.handle_raven_message_internal(
+            _msg("hello team, lunch at one"), "after_insert"
+        )
         assert not fm.db.get_single_value.called
         assert not fm.get_doc.called
 
@@ -177,7 +179,7 @@ class TestSwitchOn:
         _switch(fm, enabled=1, v2=1)
         from raven_ai_agent.api import agent as agent_mod
 
-        agent_mod.handle_raven_message(
+        agent_mod.handle_raven_message_internal(
             _msg("@ai what are my open orders"), "after_insert"
         )
         fm.enqueue.assert_called_once()
@@ -194,7 +196,9 @@ class TestSwitchOn:
                 "success": True,
                 "response": "stub answer",
             }
-            agent_mod.handle_raven_message(_msg("@iot ask hello"), "after_insert")
+            agent_mod.handle_raven_message_internal(
+                _msg("@iot ask hello"), "after_insert"
+            )
         iot.return_value.process_command.assert_called_once_with("ask hello")
         bot.send_message.assert_called_once()
         assert bot.send_message.call_args.kwargs["text"] == "stub answer"
@@ -258,6 +262,19 @@ class TestPipelineJobRereadsTheSwitch:
 
 
 class TestWhitelistedApis:
+    @pytest.fixture(autouse=True)
+    def _agent_role(self, monkeypatch):
+        # TASKS-475c ruling 3: the caller of these whitelisted APIs holds the
+        # agent role (the role rules are in test_t475c_r3_whitelist_lock.py).
+        import frappe
+
+        monkeypatch.setattr(
+            frappe,
+            "get_roles",
+            MagicMock(return_value=["AI Agent User"]),
+            raising=False,
+        )
+
     def test_process_message_off_builds_no_agent(self, fm):
         _switch(fm, enabled=0)
         from raven_ai_agent.api import agent as agent_mod

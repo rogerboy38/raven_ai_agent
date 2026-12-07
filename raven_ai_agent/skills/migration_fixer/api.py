@@ -4,6 +4,7 @@ For use via Frappe API and Raven integration
 """
 
 import frappe
+from raven_ai_agent.api import agent_role
 import json
 from typing import Dict, List, Optional
 
@@ -23,6 +24,7 @@ def scan_folios(year: int = None, start_folio: str = None, end_folio: str = None
     Returns:
         Scan results with counts and issue details
     """
+    agent_role.require_system_manager()
     fixer = MigrationFixer()
     
     if year:
@@ -48,6 +50,7 @@ def validate_folio(invoice_folio: str) -> Dict:
     Returns:
         Validation result with issues if any
     """
+    agent_role.require_system_manager()
     fixer = MigrationFixer()
     return fixer.validate_quotation(invoice_folio)
 
@@ -63,6 +66,7 @@ def preview_fix(invoice_folio: str) -> Dict:
     Returns:
         Proposed changes without applying them
     """
+    agent_role.require_system_manager()
     fixer = MigrationFixer()
     return fixer.fix_quotation(invoice_folio, dry_run=True)
 
@@ -78,6 +82,7 @@ def apply_fix(invoice_folio: str) -> Dict:
     Returns:
         Fix result with applied changes
     """
+    agent_role.require_system_manager()
     fixer = MigrationFixer()
     return fixer.fix_quotation(invoice_folio, dry_run=False)
 
@@ -87,6 +92,7 @@ def bulk_preview(start_folio: str, end_folio: str) -> Dict:
     """
     API: Preview fixes for a range of folios
     """
+    agent_role.require_system_manager()
     fixer = MigrationFixer()
     return fixer.bulk_fix(start_folio, end_folio, dry_run=True)
 
@@ -98,12 +104,19 @@ def bulk_apply(start_folio: str, end_folio: str) -> Dict:
     
     ⚠️ Use with caution - this modifies data
     """
+    agent_role.require_system_manager()
     fixer = MigrationFixer()
     return fixer.bulk_fix(start_folio, end_folio, dry_run=False)
 
 
 @frappe.whitelist()
 def get_migration_report(year: int = None) -> str:
+    """Whitelisted entry (TASKS-475c ruling 3): the role first, then the body."""
+    agent_role.require_system_manager()
+    return get_migration_report_internal(year)
+
+
+def get_migration_report_internal(year: int = None) -> str:
     """
     API: Generate full migration status report
     
@@ -122,6 +135,7 @@ def get_foxpro_data(invoice_folio: str) -> Dict:
     """
     API: Get raw FoxPro JSON data for a folio
     """
+    agent_role.require_system_manager()
     fixer = MigrationFixer()
     data = fixer.load_foxpro_json(invoice_folio)
     return data if data else {"error": "FoxPro JSON not found"}
@@ -129,6 +143,12 @@ def get_foxpro_data(invoice_folio: str) -> Dict:
 
 @frappe.whitelist()
 def compare_folio(invoice_folio: str) -> Dict:
+    """Whitelisted entry (TASKS-475c ruling 3): the role first, then the body."""
+    agent_role.require_system_manager()
+    return compare_folio_internal(invoice_folio)
+
+
+def compare_folio_internal(invoice_folio: str) -> Dict:
     """
     API: Side-by-side comparison of FoxPro vs ERPNext data
     """
@@ -243,7 +263,7 @@ def handle_migration_command(query: str) -> Optional[str]:
         try:
             folio_idx = parts.index("folio") + 1
             folio = parts[folio_idx]
-            result = compare_folio(folio)
+            result = compare_folio_internal(folio)
             
             if result.get("error"):
                 return f"❌ {result['error']}"
@@ -291,6 +311,6 @@ def handle_migration_command(query: str) -> Optional[str]:
         elif "2025" in query_lower:
             year = 2025
         
-        return get_migration_report(year=year)
+        return get_migration_report_internal(year=year)
     
     return None

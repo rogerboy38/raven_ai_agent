@@ -8,6 +8,7 @@ database load and improve response times.
 Uses Frappe's built-in Redis cache (frappe.cache) with configurable TTLs.
 """
 import frappe
+from raven_ai_agent.api import agent_role
 import json
 from typing import Dict, List, Optional, Any
 from frappe.utils import flt
@@ -280,12 +281,14 @@ def get_cache_stats() -> Dict:
 @frappe.whitelist()
 def api_cache_stats() -> str:
     """API endpoint to check cache stats."""
+    agent_role.require_agent_role()
     return json.dumps(get_cache_stats(), indent=2)
 
 
 @frappe.whitelist()
 def api_clear_cache(namespace: str = None) -> str:
     """API endpoint to clear cache (specific namespace or all)."""
+    agent_role.require_agent_role()
     if namespace and namespace in CACHE_TTL:
         cache_invalidate_namespace(namespace)
         return json.dumps({"status": "ok", "cleared": namespace})

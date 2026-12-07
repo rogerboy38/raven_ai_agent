@@ -7,6 +7,7 @@ through normal ERPNext UI due to submission locks.
 IMPORTANT: These are admin-only functions. Use with caution.
 """
 import frappe
+from raven_ai_agent.api import agent_role
 import json
 
 
@@ -29,6 +30,7 @@ def fix_invoice_debit_to(invoice_name, new_debit_to):
     Returns:
         dict with success status and message
     """
+    agent_role.require_agent_role()
     # Permission check
     if not frappe.has_permission("Sales Invoice", "write"):
         frappe.throw("You don't have permission to modify Sales Invoices")
@@ -109,6 +111,7 @@ def repost_invoice_gl(invoice_name):
     Returns:
         dict with success status and GL entry count
     """
+    agent_role.require_agent_role()
     if not frappe.has_permission("Sales Invoice", "write"):
         frappe.throw("You don't have permission to modify Sales Invoices")
     
@@ -155,6 +158,7 @@ def discover_customer_account(customer, company, currency=None):
     Returns:
         dict with found account info
     """
+    agent_role.require_agent_role()
     company_currency = frappe.db.get_value('Company', company, 'default_currency') or 'MXN'
     
     if not currency:

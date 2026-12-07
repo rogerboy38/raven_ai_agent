@@ -105,7 +105,7 @@ def _route(fm, text):
             "response": "stub answer",
             "skill": "stub",
         }
-        agent_mod.handle_raven_message(_msg(text), "after_insert")
+        agent_mod.handle_raven_message_internal(_msg(text), "after_insert")
     return {name for name, m in mocks.items() if m.called}
 
 

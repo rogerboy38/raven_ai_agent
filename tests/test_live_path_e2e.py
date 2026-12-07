@@ -62,7 +62,7 @@ class TestHookDiversion:
         frappe_mock.get_doc = MagicMock(side_effect=get_doc)
         frappe_mock.enqueue = MagicMock()
 
-        agent_mod.handle_raven_message(_raven_doc(), "after_insert")
+        agent_mod.handle_raven_message_internal(_raven_doc(), "after_insert")
 
         frappe_mock.enqueue.assert_called_once()
         kwargs = frappe_mock.enqueue.call_args.kwargs
@@ -77,7 +77,7 @@ class TestHookDiversion:
         frappe_mock.get_doc = MagicMock(return_value=MagicMock())
         with patch("raven_ai_agent.api.pipeline_v2.dispatch") as dispatch:
             try:
-                agent_mod.handle_raven_message(_raven_doc("<p>hello no trigger</p>"), "after_insert")
+                agent_mod.handle_raven_message_internal(_raven_doc("<p>hello no trigger</p>"), "after_insert")
             except Exception:
                 pass  # legacy path may fail in mock env; V2 must not be touched
             dispatch.assert_not_called()
@@ -87,7 +87,7 @@ class TestHookDiversion:
         _settings(frappe_mock, flag=1)
         frappe_mock.enqueue = MagicMock()
         doc = _raven_doc(); doc.is_bot_message = 1
-        agent_mod.handle_raven_message(doc, "after_insert")
+        agent_mod.handle_raven_message_internal(doc, "after_insert")
         frappe_mock.enqueue.assert_not_called()
 
 
@@ -112,7 +112,7 @@ class TestFullChain:
         frappe_mock.db.commit = MagicMock()
         frappe_mock.enqueue = MagicMock()
 
-        agent_mod.handle_raven_message(_raven_doc("<p>@ai validate COA-26-0010</p>"), "after_insert")
+        agent_mod.handle_raven_message_internal(_raven_doc("<p>@ai validate COA-26-0010</p>"), "after_insert")
         job = frappe_mock.enqueue.call_args
         job_kwargs = {k: v for k, v in job.kwargs.items() if k not in ("queue", "timeout")}
 

@@ -8,6 +8,7 @@ Functions:
 - force_fix_submitted_bom(bom_name, label_code) - Direct SQL fix for stubborn BOMs
 """
 import frappe
+from raven_ai_agent.api import agent_role
 from frappe import _
 from typing import List, Dict, Optional
 
@@ -437,12 +438,14 @@ def get_bom_details(bom_name: str) -> Dict:
 @frappe.whitelist()
 def api_check_and_fix_item(item_code: str, auto_fix: bool = False) -> Dict:
     """API wrapper for check_and_fix_item"""
+    agent_role.require_agent_role()
     return check_and_fix_item(item_code, auto_fix=auto_fix)
 
 
 @frappe.whitelist()
 def api_fix_multiple_items(item_codes: str, auto_fix: bool = False) -> Dict:
     """API wrapper for fix_multiple_items"""
+    agent_role.require_agent_role()
     import json
     codes = json.loads(item_codes) if isinstance(item_codes, str) else item_codes
     return fix_multiple_items(codes, auto_fix=auto_fix)
@@ -451,4 +454,5 @@ def api_fix_multiple_items(item_codes: str, auto_fix: bool = False) -> Dict:
 @frappe.whitelist()
 def api_force_fix_bom(bom_name: str, label_code: str) -> Dict:
     """API wrapper for force_fix_submitted_bom"""
+    agent_role.require_agent_role()
     return force_fix_submitted_bom(bom_name, label_code)

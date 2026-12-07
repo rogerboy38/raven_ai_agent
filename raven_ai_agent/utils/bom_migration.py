@@ -3,6 +3,7 @@ BOM Creator Migration Scripts
 Export/Import BOM Creator with all Items between environments
 """
 import frappe
+from raven_ai_agent.api import agent_role
 import json
 from datetime import datetime
 from typing import Dict, List
@@ -252,10 +253,12 @@ def import_bom_creator(json_file: str, recreate_if_exists: bool = False) -> Dict
 @frappe.whitelist()
 def export_bom(bom_name: str) -> Dict:
     """API: Export BOM Creator"""
+    agent_role.require_agent_role()
     return export_bom_creator(bom_name)
 
 
 @frappe.whitelist()
 def import_bom(json_file: str, recreate: bool = False) -> Dict:
     """API: Import BOM Creator"""
+    agent_role.require_system_manager()
     return import_bom_creator(json_file, recreate)

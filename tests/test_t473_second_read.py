@@ -333,7 +333,7 @@ def _route_html(html):
             "response": "stub answer",
             "skill": "stub",
         }
-        agent_mod.handle_raven_message(doc, "after_insert")
+        agent_mod.handle_raven_message_internal(doc, "after_insert")
     return {n for n, m in mocks.items() if m.called}, mocks
 
 

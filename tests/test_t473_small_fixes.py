@@ -139,7 +139,7 @@ def _send(text):
     doc.is_bot_message = 0
     doc.channel_id = "chan-1"
     doc.owner = "user-one"
-    agent_mod.handle_raven_message(doc, "after_insert")
+    agent_mod.handle_raven_message_internal(doc, "after_insert")
 
 
 def _replies(fm):
@@ -447,6 +447,19 @@ def openai_clients(monkeypatch):
 
 
 class TestVectorApisAnswerWhenNotConfigured:
+    @pytest.fixture(autouse=True)
+    def _agent_role(self, monkeypatch):
+        # TASKS-475c ruling 3: the caller of these whitelisted APIs holds the
+        # agent role (the role rules are in test_t475c_r3_whitelist_lock.py).
+        import frappe
+
+        monkeypatch.setattr(
+            frappe,
+            "get_roles",
+            MagicMock(return_value=["AI Agent User"]),
+            raising=False,
+        )
+
     @pytest.mark.parametrize("api", sorted(VECTOR_APIS))
     @pytest.mark.parametrize(
         "fields",

@@ -5,6 +5,7 @@ Handles file upload to Drive and links to Sales Order
 """
 
 import frappe
+from raven_ai_agent.api import agent_role
 import os
 from frappe import _
 from frappe.utils import get_datetime, now_datetime
@@ -23,6 +24,7 @@ def upload_customer_po(sales_order_name: str, file_url: str = None, file_content
     Returns:
         dict with success status, drive_file_name, message
     """
+    agent_role.require_agent_role()
     # Validate Sales Order
     if not sales_order_name:
         frappe.throw(_("Sales Order name is required"))

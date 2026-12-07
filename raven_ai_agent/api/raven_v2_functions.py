@@ -8,6 +8,7 @@ to perform ERPNext operations.
 Reference: https://ravenchat.ai/docs/function-calling
 """
 import frappe
+from raven_ai_agent.api import agent_role
 from raven_ai_agent.api import error_rows
 import json
 from typing import Optional, Dict, List
@@ -28,6 +29,7 @@ def search_memories(query: str, limit: int = 5) -> str:
     Returns:
         JSON string with matching memories
     """
+    agent_role.require_agent_role()
     user = frappe.session.user
     
     memories = frappe.get_list(
@@ -58,6 +60,7 @@ def store_memory(content: str, importance: str = "Normal", source: str = "Raven 
     Returns:
         JSON string confirming storage
     """
+    agent_role.require_agent_role()
     user = frappe.session.user
     
     doc = frappe.get_doc({
@@ -94,6 +97,7 @@ def get_recent_documents(doctype: str, limit: int = 10) -> str:
     Returns:
         JSON string with document list
     """
+    agent_role.require_agent_role()
     try:
         # Get common fields based on doctype
         common_fields = ["name", "creation", "modified", "owner"]
@@ -135,6 +139,7 @@ def get_document_details(doctype: str, name: str) -> str:
     Returns:
         JSON string with document data
     """
+    agent_role.require_agent_role()
     try:
         doc = frappe.get_doc(doctype, name)
         
@@ -184,6 +189,7 @@ def execute_workflow(action: str, document_name: str, **kwargs) -> str:
     Returns:
         JSON string with operation result
     """
+    agent_role.require_agent_role()
     try:
         from raven_ai_agent.api.workflows import WorkflowExecutor
         
@@ -233,6 +239,7 @@ def complete_workflow_to_invoice(quotation_name: str, dry_run: bool = False) -> 
     Returns:
         JSON string with workflow result
     """
+    agent_role.require_agent_role()
     try:
         from raven_ai_agent.api.workflows import complete_workflow_to_invoice as workflow_func
         
@@ -263,6 +270,7 @@ def resolve_tds_bom(sales_item: str, customer: str = None) -> str:
     Returns:
         JSON with TDS -> Production Item -> BOM mapping
     """
+    agent_role.require_agent_role()
     try:
         from raven_ai_agent.api.workflows import resolve_tds_bom as resolve_func
         
@@ -287,6 +295,7 @@ def submit_bom_creator(bom_creator_name: str) -> str:
     Returns:
         JSON with submission result and created BOMs
     """
+    agent_role.require_agent_role()
     try:
         from raven_ai_agent.agents.bom_creator_agent import submit_bom_creator as submit_func
         
@@ -405,6 +414,7 @@ def get_available_functions() -> List[Dict]:
 @frappe.whitelist()
 def list_functions() -> str:
     """API endpoint to list available functions for Raven v2."""
+    agent_role.require_agent_role()
     return json.dumps({
         "success": True,
         "functions": get_available_functions()

@@ -65,7 +65,7 @@ class LeadEnricherAgent(CRMAgentBase):
         # --- Apply --------------------------------------------------------
         applied = False
         if self.can_act("enrich"):
-            from raven_ai_agent.skills.crm_agent.tools.leads import update_lead
+            from raven_ai_agent.skills.crm_agent.tools.leads import update_lead_internal as update_lead
             allowed = {"company_name", "industry", "country",
                        "no_of_employees", "website"}
             patch = {k: v for k, v in fields.items() if k in allowed and v}

@@ -15,6 +15,7 @@ All @frappe.whitelist() endpoints are preserved here for API compatibility.
 Internal code should import directly from the new modules.
 """
 import frappe
+from raven_ai_agent.api import agent_role
 from raven_ai_agent.api import error_rows
 import json
 from typing import Dict, List, Optional
@@ -697,21 +698,26 @@ def batch_migrate(quotation_names: List[str], dry_run: bool = False) -> Dict:
 
 @frappe.whitelist()
 def api_complete_workflow(quotation_name: str, dry_run: bool = False) -> str:
+    agent_role.require_agent_role()
     return json.dumps(complete_workflow_to_invoice(quotation_name, dry_run))
 
 @frappe.whitelist()
 def api_batch_migrate(quotation_names: str, dry_run: bool = False) -> str:
+    agent_role.require_agent_role()
     names = json.loads(quotation_names) if isinstance(quotation_names, str) else quotation_names
     return json.dumps(batch_migrate(names, dry_run))
 
 @frappe.whitelist()
 def api_validate_bom(bom_name: str, auto_fix: bool = True) -> str:
+    agent_role.require_agent_role()
     return json.dumps(validate_and_fix_bom(bom_name, auto_fix))
 
 @frappe.whitelist()
 def api_create_work_order(bom_name: str, quantity: float = None) -> str:
+    agent_role.require_agent_role()
     return json.dumps(create_work_order_from_bom(bom_name, quantity))
 
 @frappe.whitelist()
 def api_diagnose_work_order(work_order_name: str) -> str:
+    agent_role.require_agent_role()
     return json.dumps(diagnose_and_fix_work_order(work_order_name))

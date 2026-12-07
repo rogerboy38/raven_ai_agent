@@ -89,6 +89,10 @@ def fm(monkeypatch):
     )
     monkeypatch.setattr(frappe, "log_error", MagicMock(name="log_error"), raising=False)
     monkeypatch.setattr(frappe, "get_single", get_single, raising=False)
+    # TASKS-475c ruling 3: the caller holds the agent role.
+    monkeypatch.setattr(
+        frappe, "get_roles", MagicMock(return_value=["AI Agent User"]), raising=False
+    )
     monkeypatch.setattr(frappe, "flags", MagicMock(), raising=False)
     monkeypatch.setattr(frappe.db, "get_single_value", MagicMock(side_effect=gsv))
     monkeypatch.setattr(

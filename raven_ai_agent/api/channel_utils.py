@@ -1,4 +1,5 @@
 import frappe
+from raven_ai_agent.api import agent_role
 from frappe import _
 from typing import Optional, Dict, Any
 
@@ -121,6 +122,7 @@ def get_channels_for_bot(bot_user_id=None, hide_archived=True):
     Returns:
         List of channels where the bot is a member
     """
+    agent_role.require_agent_role()
     if not bot_user_id:
         return []
     
@@ -164,6 +166,7 @@ def get_all_non_dm_channels(hide_archived=True):
     Returns:
         List of all channels that are not DMs
     """
+    agent_role.require_agent_role()
     channel = frappe.qb.DocType("Raven Channel")
     
     query = (
@@ -200,6 +203,7 @@ def get_realtime_config():
     Returns:
         Dict with Socket.IO configuration
     """
+    agent_role.require_agent_role()
     try:
         from raven_ai_agent.config import get_client_config
         return get_client_config()
@@ -222,6 +226,7 @@ def diagnose_realtime_connection():
     Returns:
         Dict with diagnostic results
     """
+    agent_role.require_agent_role()
     try:
         from raven_ai_agent.config import diagnose_realtime
         return diagnose_realtime()
@@ -243,6 +248,7 @@ def get_environment_info():
     Returns:
         Dict with environment details
     """
+    agent_role.require_agent_role()
     try:
         from raven_ai_agent.config import (
             get_environment,

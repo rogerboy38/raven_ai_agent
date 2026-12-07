@@ -21,6 +21,7 @@ Backward compatibility:
   - Handler mixins (ManufacturingMixin, BOMMixin, etc.) still inherited
 """
 import frappe
+from raven_ai_agent.api import agent_role
 from raven_ai_agent.api import error_rows
 import json
 import re
@@ -510,6 +511,7 @@ def _reply_settings_unreadable(channel_id: str, exc) -> None:
 @frappe.whitelist()
 def process_message(message: str, conversation_history: str = None) -> Dict:
     """API endpoint for processing messages"""
+    agent_role.require_agent_role()
     from raven_ai_agent.api import ai_settings
     off = ai_settings.api_switched_off()  # TASKS-472 E.2
     if off is not None:
@@ -527,6 +529,12 @@ def process_message(message: str, conversation_history: str = None) -> Dict:
 
 @frappe.whitelist()
 def handle_raven_message(doc=None, method=None):
+    """Whitelisted entry (TASKS-475c ruling 3): the role first, then the body."""
+    agent_role.require_agent_role()
+    return handle_raven_message_internal(doc, method)
+
+
+def handle_raven_message_internal(doc=None, method=None):
     """Hook for Raven message integration - handles @ai and @bot_name mentions in any channel
     
     Args:

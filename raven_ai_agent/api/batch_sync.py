@@ -12,6 +12,7 @@ Usage:
     Body: {"so_name": "SO-00744-ALBAFLOR", "confirm": true}
 """
 import frappe
+from raven_ai_agent.api import agent_role
 import json
 from typing import Dict, List
 
@@ -19,6 +20,7 @@ from typing import Dict, List
 @frappe.whitelist()
 def single_sync_so(so_name: str, confirm: bool = True) -> Dict:
     """Sync a single SO from its source quotation — no LLM, direct call."""
+    agent_role.require_agent_role()
     from raven_ai_agent.agents.task_validator import TaskValidatorMixin
 
     class _ValidatorAgent(TaskValidatorMixin):
@@ -42,6 +44,7 @@ def batch_sync_so(so_names: str = None) -> Dict:
     Returns:
         Dict with results per SO: success count, failure count, details.
     """
+    agent_role.require_agent_role()
     from raven_ai_agent.agents.task_validator import TaskValidatorMixin
 
     if not so_names:

@@ -165,7 +165,7 @@ def _hook(fm, text):
         patch("raven_ai_agent.skills.router.SkillRouter") as router,
         patch("raven_ai_agent.api.pipeline_v2.dispatch") as dispatch,
     ):
-        agent_mod.handle_raven_message(_msg(text), "after_insert")
+        agent_mod.handle_raven_message_internal(_msg(text), "after_insert")
     return [m for m in (v1, iot, router, dispatch) if m.called]
 
 
@@ -400,6 +400,19 @@ class TestNoProviderButTheOnesSet:
 
 
 class TestOtherEntryPoints:
+    @pytest.fixture(autouse=True)
+    def _agent_role(self, monkeypatch):
+        # TASKS-475c ruling 3: the caller of these whitelisted APIs holds the
+        # agent role (the role rules are in test_t475c_r3_whitelist_lock.py).
+        import frappe
+
+        monkeypatch.setattr(
+            frappe,
+            "get_roles",
+            MagicMock(return_value=["AI Agent User"]),
+            raising=False,
+        )
+
     def test_process_message_api(self, fm, tripwire):
         from raven_ai_agent.api import agent as agent_mod
 

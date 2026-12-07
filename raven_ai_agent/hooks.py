@@ -27,7 +27,7 @@ app_include_js = [
 # Hooks
 doc_events = {
     "Raven Message": {
-        "after_insert": "raven_ai_agent.api.agent.handle_raven_message"
+        "after_insert": "raven_ai_agent.api.agent.handle_raven_message_internal"
     },
     "File": {
         "after_insert": "raven_ai_agent.api.po_extractor.on_file_added"

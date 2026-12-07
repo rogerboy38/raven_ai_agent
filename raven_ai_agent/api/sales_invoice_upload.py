@@ -5,6 +5,7 @@ Handles file upload to Drive and links to Sales Invoice
 """
 
 import frappe
+from raven_ai_agent.api import agent_role
 import os
 from frappe import _
 from frappe.utils import get_datetime, now_datetime
@@ -23,6 +24,7 @@ def upload_pedimento(sales_invoice_name: str, file_url: str = None, file_content
     Returns:
         dict with success status, drive_file_name, message
     """
+    agent_role.require_agent_role()
     # Validate Sales Invoice
     if not sales_invoice_name:
         frappe.throw(_("Sales Invoice name is required"))

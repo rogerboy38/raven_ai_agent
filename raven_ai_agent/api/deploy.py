@@ -7,7 +7,7 @@ Type: Whitelisted API
 import frappe
 import os
 
-@frappe.whitelist()
+# TASKS-475c ruling 3: command line only (bench execute), not web-callable.
 def deploy_raven():
     """Deploy Raven - sends HUP signal to gunicorn"""
     frappe.enqueue(

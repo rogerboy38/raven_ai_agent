@@ -5,6 +5,7 @@ Run periodically to find connections between memories and generate insights
 Phase 2 of Memory Enhancement Project
 """
 import frappe
+from raven_ai_agent.api import agent_role
 import json
 from typing import Dict, List
 from datetime import datetime, timedelta
@@ -310,8 +311,6 @@ def consolidate_all_users(user=None):
     notes, or only ``user``'s when named; anyone else only their own notes,
     and naming another user is refused (403). The run carries that scope.
     """
-    from raven_ai_agent.api import agent_role
-
     scope = agent_role.consolidation_scope(user)
     # TASKS-475 G.1: the switch next; off answers that the agent is off
     # (unreadable: one Error Log row and the bilingual answer).

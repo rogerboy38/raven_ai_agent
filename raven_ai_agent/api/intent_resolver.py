@@ -7,6 +7,7 @@ before passing to the existing command router.
 """
 
 import frappe
+from raven_ai_agent.api import agent_role
 import re
 import json
 import time
@@ -562,6 +563,7 @@ def resolve_intent_message(message: str) -> Optional[str]:
     Whitelist wrapper for resolving intent from a message.
     Returns resolved command if confidence >= 0.7, else None.
     """
+    agent_role.require_agent_role()
     if not message:
         return None
     

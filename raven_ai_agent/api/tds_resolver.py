@@ -10,6 +10,7 @@ Contains TDS-to-BOM mapping logic:
 These were previously in workflows.py (lines 1241-1601).
 """
 import frappe
+from raven_ai_agent.api import agent_role
 import json
 from typing import Dict, List, Optional
 from frappe.utils import flt
@@ -225,13 +226,16 @@ def create_work_orders_from_sales_order_with_tds(so_name: str) -> Dict:
 
 @frappe.whitelist()
 def api_resolve_tds_bom(sales_item: str, customer: str = None) -> str:
+    agent_role.require_agent_role()
     return json.dumps(resolve_tds_bom(sales_item, customer))
 
 @frappe.whitelist()
 def api_create_work_order_from_tds(sales_item: str, quantity: float,
                                     customer: str = None) -> str:
+    agent_role.require_agent_role()
     return json.dumps(create_work_order_from_tds(sales_item, float(quantity), customer))
 
 @frappe.whitelist()
 def api_create_work_orders_from_so_with_tds(so_name: str) -> str:
+    agent_role.require_agent_role()
     return json.dumps(create_work_orders_from_sales_order_with_tds(so_name))

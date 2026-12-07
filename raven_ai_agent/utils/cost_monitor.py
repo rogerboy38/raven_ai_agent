@@ -10,6 +10,7 @@ Features:
 """
 
 import frappe
+from raven_ai_agent.api import agent_role
 from datetime import datetime, timedelta
 from typing import Dict, List, Optional, Tuple
 from dataclasses import dataclass
@@ -367,6 +368,7 @@ def get_cost_monitor() -> CostMonitor:
 @frappe.whitelist()
 def get_usage_report(days: int = 30) -> Dict:
     """API: Get usage report"""
+    agent_role.require_agent_role()
     monitor = get_cost_monitor()
     return monitor.get_usage_report(days)
 
@@ -374,6 +376,7 @@ def get_usage_report(days: int = 30) -> Dict:
 @frappe.whitelist()
 def get_current_usage() -> Dict:
     """API: Get current usage status"""
+    agent_role.require_agent_role()
     monitor = get_cost_monitor()
     return {
         "hourly": monitor.get_usage_period("hour"),
@@ -390,4 +393,5 @@ def get_current_usage() -> Dict:
 @frappe.whitelist()
 def get_model_pricing() -> Dict:
     """API: Get pricing for all models"""
+    agent_role.require_agent_role()
     return CostMonitor.PRICING

@@ -7,11 +7,27 @@ from __future__ import annotations
 from typing import Dict, List, Optional
 
 import frappe
+from raven_ai_agent.api import agent_role
 from raven_ai_agent.api import error_rows
 
 
 @frappe.whitelist()
 def create_lead(
+    lead_name: str,
+    company_name: Optional[str] = None,
+    email_id: Optional[str] = None,
+    mobile_no: Optional[str] = None,
+    source: Optional[str] = "Raven AI",
+    notes: Optional[str] = None,
+    status: str = "Lead",
+    territory: Optional[str] = None,
+) -> Dict:
+    """Whitelisted entry (TASKS-475c ruling 3): the role first, then the body."""
+    agent_role.require_agent_role()
+    return create_lead_internal(lead_name, company_name, email_id, mobile_no, source, notes, status, territory)
+
+
+def create_lead_internal(
     lead_name: str,
     company_name: Optional[str] = None,
     email_id: Optional[str] = None,
@@ -43,6 +59,12 @@ def create_lead(
 
 @frappe.whitelist()
 def update_lead(name: str, **fields) -> Dict:
+    """Whitelisted entry (TASKS-475c ruling 3): the role first, then the body."""
+    agent_role.require_agent_role()
+    return update_lead_internal(name, **fields)
+
+
+def update_lead_internal(name: str, **fields) -> Dict:
     """Patch a Lead with the provided fields."""
     try:
         doc = frappe.get_doc("Lead", name)
@@ -59,7 +81,8 @@ def update_lead(name: str, **fields) -> Dict:
 @frappe.whitelist()
 def qualify_lead(name: str, qualification_status: str = "Qualified") -> Dict:
     """Mark a lead qualified/disqualified."""
-    return update_lead(name=name, qualification_status=qualification_status,
+    agent_role.require_agent_role()
+    return update_lead_internal(name=name, qualification_status=qualification_status,
                        status="Open" if qualification_status == "Qualified" else "Do Not Contact")
 
 
@@ -71,6 +94,7 @@ def convert_lead_to_opportunity(
     expected_closing: Optional[str] = None,
 ) -> Dict:
     """Create an Opportunity linked to the given Lead."""
+    agent_role.require_agent_role()
     try:
         lead = frappe.get_doc("Lead", name)
         opp = frappe.get_doc({
@@ -97,6 +121,7 @@ def list_leads(
     search: Optional[str] = None,
 ) -> List[Dict]:
     """List leads with optional filters."""
+    agent_role.require_agent_role()
     filters = {}
     if status:
         filters["status"] = status

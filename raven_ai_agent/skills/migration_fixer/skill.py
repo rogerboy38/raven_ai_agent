@@ -217,7 +217,7 @@ class MigrationFixerSkill(SkillBase):
         parts = query.split()
         try:
             folio = parts[parts.index("folio") + 1]
-            from raven_ai_agent.skills.migration_fixer.api import compare_folio
+            from raven_ai_agent.skills.migration_fixer.api import compare_folio_internal as compare_folio
             result = compare_folio(folio)
             if isinstance(result, dict) and result.get("error"):
                 return self._reply(f"❌ {result['error']}", confidence=0.9)

@@ -9,6 +9,7 @@ voice commands into Raven channels where the AI agent can process them.
 """
 
 import frappe
+from raven_ai_agent.api import agent_role
 from raven_ai_agent.api import error_rows
 from frappe import _
 
@@ -71,6 +72,7 @@ def alexa_to_raven():
       "message_id": "<raven_message_name>"
     }
     """
+    agent_role.require_agent_role()
     _validate_bearer_or_token()
 
     data = frappe.request.get_json() or {}

@@ -51,7 +51,7 @@ class MeetingCapturerAgent(CRMAgentBase):
 
         # Unknown sender → create a Lead from the first email
         if self.can_act("enrich"):
-            from raven_ai_agent.skills.crm_agent.tools.leads import create_lead
+            from raven_ai_agent.skills.crm_agent.tools.leads import create_lead_internal as create_lead
             primary = emails[0]
             created = create_lead(
                 lead_name=primary.split("@")[0],

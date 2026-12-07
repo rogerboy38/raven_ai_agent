@@ -13,6 +13,16 @@ Roles that cannot be read count as not held.
 
 Memory consolidation covers only the caller's own memory notes (AI Memory
 rows whose ``user`` is the caller) unless the caller is a System Manager.
+
+TASKS-475c ruling 3: every whitelisted function of the app that is not a
+guest endpoint starts with one of these checks as its first statement:
+``require_agent_role()`` (AI Agent User or System Manager) or
+``require_system_manager()`` (System Manager only: the migration fixer's
+APIs, ``import_bom`` and the bug reporter's setup calls). Where Python code
+of the app also calls a whitelisted function (the chat path, document hooks,
+scheduled jobs), it calls a plain inner function without the check, so the
+rule gates the web call only. ``tests/test_t475c_r3_whitelist_lock.py``
+walks every ``@frappe.whitelist`` and holds the table of classes.
 """
 
 import frappe
@@ -27,6 +37,10 @@ ROLE_REFUSAL = (
 OTHER_USER_REFUSAL = (
     "Only a System Manager can consolidate another user's memory notes. / "
     "Solo un System Manager puede consolidar las notas de memoria de otro usuario."
+)
+SYSTEM_MANAGER_REFUSAL = (
+    "You need the System Manager role to use this. / "
+    "Necesita el rol System Manager para usar esto."
 )
 REFUSAL_TITLE = "Not permitted / No permitido"
 
@@ -77,6 +91,15 @@ def require_agent_role() -> None:
     """Refuse (403) a caller holding neither AI Agent User nor System Manager."""
     if not holds_agent_role():
         refuse(ROLE_REFUSAL)
+
+
+def require_system_manager() -> None:
+    """Refuse (403) a caller who is not a System Manager (TASKS-475c ruling 3).
+
+    AI Agent User alone does not pass.
+    """
+    if not is_system_manager():
+        refuse(SYSTEM_MANAGER_REFUSAL)
 
 
 def consolidation_scope(user=None):

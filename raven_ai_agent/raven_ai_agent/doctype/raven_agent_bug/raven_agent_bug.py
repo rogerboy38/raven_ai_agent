@@ -5,6 +5,7 @@ Implements the Frappe ``clear_old_logs`` static method so this doctype
 shows up automatically in **Log Settings** with configurable retention.
 """
 import frappe
+from raven_ai_agent.api import agent_role
 from frappe.model.document import Document
 
 
@@ -30,6 +31,7 @@ def acknowledge(name: str) -> dict:
     Sets autonomy_paused=0 and clears alarm flags.  Does NOT delete the
     record (history is valuable).
     """
+    agent_role.require_agent_role()
     bug = frappe.get_doc("Raven Agent Bug", name)
     bug.autonomy_paused = 0
     bug.autonomy_paused_at = None

@@ -82,7 +82,7 @@ class SkillHandleTests(unittest.TestCase):
 
     def test_pipeline_list_uses_opportunities_tool(self):
         with patch(
-            "raven_ai_agent.skills.crm_agent.tools.opportunities.list_open_opportunities",
+            "raven_ai_agent.skills.crm_agent.tools.opportunities.list_open_opportunities_internal",
             return_value=[],
         ):
             out = self.skill.handle("show pipeline")

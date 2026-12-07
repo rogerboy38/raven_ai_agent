@@ -3,6 +3,7 @@ Vector Search Utilities for AI Memory
 Uses OpenAI embeddings with cosine similarity
 """
 import frappe
+from raven_ai_agent.api import agent_role
 import json
 import numpy as np
 from typing import List, Dict, Optional
@@ -303,6 +304,7 @@ def _store_or_answer():
 @frappe.whitelist()
 def vector_search(user: str, query: str, limit: int = 5) -> List[Dict]:
     """API endpoint for vector search"""
+    agent_role.require_agent_role()
     off = _switched_off()
     if off is not None:
         return off
@@ -324,6 +326,7 @@ def store_with_embedding(
     source: str = None
 ) -> str:
     """API endpoint to store memory with embedding"""
+    agent_role.require_agent_role()
     off = _switched_off()
     if off is not None:
         return off
@@ -339,6 +342,7 @@ def store_with_embedding(
 @frappe.whitelist()
 def backfill_embeddings(user: str = None) -> Dict:
     """API endpoint to backfill missing embeddings"""
+    agent_role.require_agent_role()
     off = _switched_off()
     if off is not None:
         return off
@@ -355,6 +359,7 @@ def backfill_embeddings(user: str = None) -> Dict:
 @frappe.whitelist()
 def find_duplicate_memories(user: str) -> List[Dict]:
     """API endpoint to find duplicate memories"""
+    agent_role.require_agent_role()
     off = _switched_off()
     if off is not None:
         return off

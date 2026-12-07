@@ -17,6 +17,7 @@ import time
 from typing import Iterable, List
 
 import frappe
+from raven_ai_agent.api import agent_role
 
 _log = logging.getLogger(__name__)
 
@@ -49,6 +50,7 @@ def bootstrap_forks(apps: str | Iterable[str] | None = None) -> dict:
     apps: comma-separated string OR list.  Defaults to the four amb apps.
     Returns {app: {action, url, status_code}} so you can audit the run.
     """
+    agent_role.require_system_manager()
     if not HAVE_REQUESTS:
         return {"error": "requests package not available"}
 
@@ -105,6 +107,7 @@ def sync_forks_from_prod_state(
     (default 'rogerboy38') are synced.  Vendored upstreams (frappe, erpnext,
     raven, ...) are intentionally skipped.
     """
+    agent_role.require_system_manager()
     if not HAVE_REQUESTS:
         return {"error": "requests package not available"}
 

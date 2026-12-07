@@ -5,6 +5,7 @@ Provides reports for documents without required files
 """
 
 import frappe
+from raven_ai_agent.api import agent_role
 from frappe import _
 from frappe.utils import today
 
@@ -20,6 +21,7 @@ def get_missing_documents_report(doctype: str = None):
     Returns:
         List of documents missing files
     """
+    agent_role.require_agent_role()
     if not doctype:
         doctype = frappe.form_dict.get("doctype")
     
@@ -87,6 +89,7 @@ def get_document_summary():
     """
     Get summary of document file status.
     """
+    agent_role.require_agent_role()
     summary = {}
     
     # Sales Order summary

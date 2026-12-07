@@ -105,7 +105,7 @@ def _send(text):
     doc.is_bot_message = 0
     doc.channel_id = "chan-1"
     doc.owner = "user-one"
-    agent_mod.handle_raven_message(doc, "after_insert")
+    agent_mod.handle_raven_message_internal(doc, "after_insert")
 
 
 def _reply(fm):

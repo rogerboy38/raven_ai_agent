@@ -1,4 +1,5 @@
 import frappe
+from raven_ai_agent.api import agent_role
 from raven_ai_agent.api import error_rows
 from frappe import _
 import json
@@ -27,6 +28,7 @@ def submit_sensor_reading(**kwargs):
         notes: Additional notes (optional)
         reading_timestamp: ISO timestamp of reading (optional, defaults to now)
     """
+    agent_role.require_agent_role()
     try:
         doc = frappe.get_doc({
             "doctype": "IoT Sensor Reading",
@@ -71,6 +73,7 @@ def submit_batch_readings(**kwargs):
     Args:
         readings: JSON array of reading objects
     """
+    agent_role.require_agent_role()
     readings = kwargs.get("readings", [])
     if isinstance(readings, str):
         readings = json.loads(readings)
@@ -93,6 +96,7 @@ def get_latest_readings(device_name=None, sensor_type=None, limit=10):
     
     GET /api/method/raven_ai_agent.raven_ai_agent.api.get_latest_readings
     """
+    agent_role.require_agent_role()
     filters = {}
     if device_name:
         filters["device_name"] = device_name
@@ -115,6 +119,7 @@ def get_latest_readings(device_name=None, sensor_type=None, limit=10):
 @frappe.whitelist(allow_guest=False)
 def get_device_status(device_name):
     """Get the current status of a specific device based on its latest reading."""
+    agent_role.require_agent_role()
     latest = frappe.get_all(
         "IoT Sensor Reading",
         filters={"device_name": device_name},

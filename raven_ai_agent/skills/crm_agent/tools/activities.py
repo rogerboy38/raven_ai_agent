@@ -4,6 +4,7 @@ CRM Tools — Activities (ToDo, Event, CRM Note)
 from __future__ import annotations
 from typing import Dict, Optional
 import frappe
+from raven_ai_agent.api import agent_role
 
 
 @frappe.whitelist()
@@ -15,6 +16,7 @@ def create_todo(
     date: Optional[str] = None,
     priority: str = "Medium",
 ) -> Dict:
+    agent_role.require_agent_role()
     try:
         doc = frappe.get_doc({
             "doctype": "ToDo",
@@ -39,6 +41,7 @@ def schedule_event(
     reference_type: Optional[str] = None,
     reference_name: Optional[str] = None,
 ) -> Dict:
+    agent_role.require_agent_role()
     try:
         doc = frappe.get_doc({
             "doctype": "Event",
@@ -72,6 +75,7 @@ def add_note(
     The original line evaluated to ``True`` unconditionally because of the
     ``hasattr`` guard, so the fallback branch was unreachable.
     """
+    agent_role.require_agent_role()
     try:
         if frappe.db.exists("DocType", "CRM Note"):
             try:

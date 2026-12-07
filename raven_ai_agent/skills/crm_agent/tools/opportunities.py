@@ -7,6 +7,7 @@ from __future__ import annotations
 from typing import Dict, List, Optional
 
 import frappe
+from raven_ai_agent.api import agent_role
 from raven_ai_agent.api import error_rows
 
 
@@ -75,6 +76,20 @@ def create_opportunity(
     expected_closing: Optional[str] = None,
     source: str = "Raven AI",
 ) -> Dict:
+    """Whitelisted entry (TASKS-475c ruling 3): the role first, then the body."""
+    agent_role.require_agent_role()
+    return create_opportunity_internal(party_name, opportunity_from, customer_name, currency, opportunity_amount, expected_closing, source)
+
+
+def create_opportunity_internal(
+    party_name: str,
+    opportunity_from: str = "Customer",
+    customer_name: Optional[str] = None,
+    currency: Optional[str] = None,
+    opportunity_amount: float = 0,
+    expected_closing: Optional[str] = None,
+    source: str = "Raven AI",
+) -> Dict:
     """Create an Opportunity.
 
     Fix (N1, PR #16 review): ``currency`` now defaults to the company's
@@ -103,6 +118,12 @@ def create_opportunity(
 
 @frappe.whitelist()
 def move_stage(name: str, status: str) -> Dict:
+    """Whitelisted entry (TASKS-475c ruling 3): the role first, then the body."""
+    agent_role.require_agent_role()
+    return move_stage_internal(name, status)
+
+
+def move_stage_internal(name: str, status: str) -> Dict:
     """Move opportunity to a new status (ERPNext stage)."""
     status_clean = status.strip().title()
     # Normalize a few common aliases
@@ -139,6 +160,7 @@ def set_amount(name: str, amount: float, currency: Optional[str] = None) -> Dict
     Default is the same, but the explicit flag prevents the next reader
     from assuming the lack of flag is load-bearing.
     """
+    agent_role.require_agent_role()
     try:
         opp = frappe.get_doc("Opportunity", name)
         opp.opportunity_amount = float(amount)
@@ -152,6 +174,12 @@ def set_amount(name: str, amount: float, currency: Optional[str] = None) -> Dict
 
 @frappe.whitelist()
 def list_open_opportunities(limit: int = 20, owner: Optional[str] = None) -> List[Dict]:
+    """Whitelisted entry (TASKS-475c ruling 3): the role first, then the body."""
+    agent_role.require_agent_role()
+    return list_open_opportunities_internal(limit, owner)
+
+
+def list_open_opportunities_internal(limit: int = 20, owner: Optional[str] = None) -> List[Dict]:
     filters = {"status": ["in", ["Open", "Quotation", "Replied"]]}
     if owner:
         filters["opportunity_owner"] = owner
@@ -169,6 +197,7 @@ def list_open_opportunities(limit: int = 20, owner: Optional[str] = None) -> Lis
 @frappe.whitelist()
 def forecast(period_days: int = 30) -> Dict:
     """Sum of opportunity_amount * probability for opps closing within N days."""
+    agent_role.require_agent_role()
     from frappe.utils import nowdate, add_days
     rows = frappe.db.sql(
         """

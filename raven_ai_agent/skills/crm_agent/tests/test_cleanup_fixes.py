@@ -150,7 +150,7 @@ class TestStageMovePolitenessStrip(unittest.TestCase):
             return {"ok": True, "name": name, "status": status}
 
         with patch.object(skill_mod, "INTENTS", skill_mod.INTENTS):
-            with patch("raven_ai_agent.skills.crm_agent.tools.opportunities.move_stage",
+            with patch("raven_ai_agent.skills.crm_agent.tools.opportunities.move_stage_internal",
                        fake_move_stage):
                 skill.handle("move CRM-OPP-001 to Quotation please")
         # The skill normalizes politeness *before* calling move_stage:
@@ -165,7 +165,7 @@ class TestStageMovePolitenessStrip(unittest.TestCase):
             captured["status"] = status
             return {"ok": True, "name": name, "status": status}
 
-        with patch("raven_ai_agent.skills.crm_agent.tools.opportunities.move_stage",
+        with patch("raven_ai_agent.skills.crm_agent.tools.opportunities.move_stage_internal",
                    fake_move_stage):
             skill.handle("move CRM-OPP-001 to Quotation por favor")
         self.assertEqual(captured.get("status"), "Quotation")
@@ -339,7 +339,7 @@ class TestMoveStageAliases(unittest.TestCase):
         with patch.object(opportunities.frappe, "get_doc", return_value=opp), \
              patch.object(opportunities, "_valid_statuses",
                           return_value=opportunities._STATIC_VALID_STATUSES):
-            r = opportunities.move_stage("OPP-001", "Cotización")
+            r = opportunities.move_stage_internal("OPP-001", "Cotización")
         self.assertTrue(r.get("ok"))
         self.assertEqual(opp.status, "Quotation")
 
@@ -349,7 +349,7 @@ class TestMoveStageAliases(unittest.TestCase):
         with patch.object(opportunities.frappe, "get_doc", return_value=opp), \
              patch.object(opportunities, "_valid_statuses",
                           return_value=opportunities._STATIC_VALID_STATUSES):
-            opportunities.move_stage("OPP-001", "Ganado")
+            opportunities.move_stage_internal("OPP-001", "Ganado")
         self.assertEqual(opp.status, "Converted")
 
     def test_es_perdido_maps_to_lost(self):
@@ -358,14 +358,14 @@ class TestMoveStageAliases(unittest.TestCase):
         with patch.object(opportunities.frappe, "get_doc", return_value=opp), \
              patch.object(opportunities, "_valid_statuses",
                           return_value=opportunities._STATIC_VALID_STATUSES):
-            opportunities.move_stage("OPP-001", "Perdido")
+            opportunities.move_stage_internal("OPP-001", "Perdido")
         self.assertEqual(opp.status, "Lost")
 
     def test_unknown_status_rejected(self):
         from raven_ai_agent.skills.crm_agent.tools import opportunities
         with patch.object(opportunities, "_valid_statuses",
                           return_value=opportunities._STATIC_VALID_STATUSES):
-            r = opportunities.move_stage("OPP-001", "Wibble")
+            r = opportunities.move_stage_internal("OPP-001", "Wibble")
         self.assertFalse(r.get("ok"))
         self.assertIn("Unknown status", r.get("error", ""))
 

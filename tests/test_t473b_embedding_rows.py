@@ -295,6 +295,10 @@ class TestTheApisAnswer:
         from raven_ai_agent.api import ai_settings
         from raven_ai_agent.utils import vector_store
 
+        # TASKS-475c ruling 3: the caller holds the agent role.
+        monkeypatch.setattr(
+            fm, "get_roles", MagicMock(return_value=["AI Agent User"]), raising=False
+        )
         monkeypatch.setattr(ai_settings, "api_switched_off", lambda: None)
         monkeypatch.setattr(
             ai_settings,

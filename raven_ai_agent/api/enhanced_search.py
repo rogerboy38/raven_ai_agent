@@ -5,6 +5,7 @@ Semantic similarity scoring, confidence thresholds, relevance ranking
 Phase 5 of Memory Enhancement Project
 """
 import frappe
+from raven_ai_agent.api import agent_role
 import json
 from typing import Dict, List, Optional
 from datetime import datetime, timedelta
@@ -314,6 +315,7 @@ def enhanced_search(user: str, query: str, limit: int = 10,
     """
     API endpoint for enhanced search
     """
+    agent_role.require_agent_role()
     off = _switched_off()  # TASKS-472, second read, finding 3
     if off is not None:
         return off
@@ -326,6 +328,7 @@ def semantic_search_api(user: str, query: str, limit: int = 5) -> List[Dict]:
     """
     API endpoint for semantic search
     """
+    agent_role.require_agent_role()
     off = _switched_off()  # TASKS-472, second read, finding 3
     if off is not None:
         return off
