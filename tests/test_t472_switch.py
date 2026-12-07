@@ -43,7 +43,11 @@ def _posted_texts(fm):
     """Texts sent through a Raven Bot or inserted as a Raven Message."""
     out = []
     for c in fm.get_doc.call_args_list:
-        if c.args and isinstance(c.args[0], dict) and c.args[0].get("doctype") == "Raven Message":
+        if (
+            c.args
+            and isinstance(c.args[0], dict)
+            and c.args[0].get("doctype") == "Raven Message"
+        ):
             out.append(c.args[0]["text"])
     bot = fm.get_doc.return_value
     for c in bot.send_message.call_args_list:
@@ -145,7 +149,11 @@ class TestSwitchOff:
         # bilingual reply, and nothing else.
         assert fm.log_error.call_count == 1
         texts = _posted_texts(fm)
-        assert len(texts) == 1 and "could not be read" in texts[0] and "No se pudo leer" in texts[0]
+        assert (
+            len(texts) == 1
+            and "could not be read" in texts[0]
+            and "No se pudo leer" in texts[0]
+        )
 
     def test_a_switch_that_cannot_be_read_is_never_on(self, fm):
         fm.db.get_single_value = MagicMock(side_effect=RuntimeError("db down"))
