@@ -163,9 +163,11 @@ class RaymondLucyAgent(
         self.client = None
         self.provider_name = ""
         from raven_ai_agent.api import ai_settings
+        from raven_ai_agent.api.llm_call import LoggedProvider
         for name in ai_settings.providers_in_use(self.settings):
             try:
-                self.provider = get_provider(name, self.settings)
+                # Logged (TASKS-472 E.5): a failing call on it writes its row.
+                self.provider = LoggedProvider(get_provider(name, self.settings), name)
                 self.provider_name = name
                 break
             except Exception as exc:
@@ -301,27 +303,28 @@ class RaymondLucyAgent(
 
         messages.append({"role": "user", "content": query + autonomy_warning})
 
-        # Bug fix: Check if API key is available before calling LLM
-        # `self.provider`, not `self.client`: a MiniMax or Ollama provider has no
-        # OpenAI SDK client, so gating on `self.client` reported "not configured"
-        # for a correctly configured non-OpenAI site.
-        if not self.provider:
-            return {
-                "success": False,
-                "response": "❌ AI service not configured. Please set the Default AI Provider and its key in AI Agent Settings. / El servicio de IA no está configurado: defina el proveedor de IA predeterminado y su clave en AI Agent Settings.",
-                "error": "NO_PROVIDER_CONFIGURED"
-            }
-
-        # Call LLM
+        # Call LLM: default_provider, then fallback_provider, nothing else.
+        # Each provider error (also one that cannot be built) writes one Error
+        # Log row carrying the ref the user is shown (TASKS-472 E.5); the user
+        # never sees the provider's own error text.
+        from raven_ai_agent.api import llm_call
         try:
-            # Every provider implements chat(); the raw SDK call only ever
-            # worked for OpenAI, which is what pinned this path to OpenAI.
-            answer = self.provider.chat(
-                messages=messages,
-                model=self.model,
+            answer, _used = llm_call.call_llm(
+                self.settings,
+                messages,
                 max_tokens=self.settings.get("max_tokens", 2000),
                 temperature=0.3,
+                factory=get_provider,
             )
+        except llm_call.ProviderCallFailed as exc:
+            return {
+                "success": False,
+                "error": "PROVIDER_ERROR",
+                "error_ref": exc.ref,
+                "response": llm_call.provider_failed_reply(exc),
+            }
+
+        try:
 
             # Phase 8A: Anti-Hallucination Validation
             # Extract context data from erpnext_context for validation

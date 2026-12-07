@@ -1,0 +1,200 @@
+"""One way to call the AI provider, with every failure in the Error Log (TASKS-472).
+
+E.5  Every provider error -- an HTTP status, a timeout, a parse error, or a
+     provider that cannot be built from the settings -- writes one Error Log
+     row: the provider, the model, the status and the ref shown to the user.
+     No secret and no prompt text: the row never carries the exception's
+     message, only its class.
+
+``call_llm`` tries ``default_provider``, then ``fallback_provider`` (as set in
+AI Agent Settings, see ``ai_settings.providers_in_use``), and nothing else.
+``LoggedProvider`` wraps a provider object so the calls other code makes on it
+(the patterns layer, the dispatcher's semantic stage) are logged the same way.
+"""
+
+import frappe
+
+from raven_ai_agent.api import ai_settings
+
+PROVIDER_ERROR_TITLE = "AI provider error"
+NOT_CONFIGURED = "not configured"
+
+
+class ProviderCallFailed(Exception):
+    """No provider in use gave an answer; each failure already has its row."""
+
+    def __init__(self, ref: str, statuses):
+        self.ref = ref
+        self.statuses = list(statuses)
+        super().__init__(f"no AI provider answered (ref {ref})")
+
+
+def classify(exc: BaseException) -> str:
+    """The status written to the row: "HTTP <n>", "timeout", "parse error" or "error"."""
+    status = getattr(exc, "status_code", None)
+    if not isinstance(status, int):
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+    if isinstance(status, int):
+        return f"HTTP {status}"
+    if isinstance(exc, TimeoutError) or "Timeout" in type(exc).__name__:
+        return "timeout"
+    if isinstance(exc, (ValueError, KeyError, IndexError, TypeError)):
+        return "parse error"  # json.JSONDecodeError is a ValueError
+    return "error"
+
+
+def log_provider_error(
+    provider: str, model, exc: BaseException, ref: str, status: str = None
+) -> str:
+    """Write the one Error Log row for a provider failure; return its status."""
+    status = status or classify(exc)
+    try:
+        frappe.log_error(
+            title=f"{PROVIDER_ERROR_TITLE} ({provider})",
+            message=(
+                f"provider: {provider}\n"
+                f"model: {model or '-'}\n"
+                f"status: {status}\n"
+                f"ref: {ref}\n"
+                f"exception: {type(exc).__name__}"
+            ),
+        )
+    except Exception:
+        frappe.logger().error(
+            f"[AI Agent] {PROVIDER_ERROR_TITLE} ({provider}, ref {ref})"
+        )
+    try:
+        exc._raven_error_ref = ref  # so an outer layer does not log it twice
+    except Exception:
+        pass
+    return status
+
+
+class LoggedProvider:
+    """A provider whose failing ``chat`` / ``chat_with_reasoning`` writes one row.
+
+    Everything else is passed through to the wrapped provider. ``ref`` is the
+    reference the caller will show; without one each failure gets its own.
+    """
+
+    def __init__(self, inner, name: str, ref: str = None):
+        self._inner = inner
+        self._provider_label = name
+        self.ref = ref
+
+    def __getattr__(self, attr):
+        return getattr(self._inner, attr)
+
+    def _model(self, model):
+        return model or getattr(self._inner, "default_model", None)
+
+    def _guarded(self, fn, model, kwargs):
+        try:
+            out = fn(**kwargs)
+            if out is None:
+                raise TypeError("the provider returned no answer")
+            return out
+        except Exception as exc:
+            if not getattr(exc, "_raven_error_ref", None):
+                log_provider_error(
+                    self._provider_label,
+                    self._model(model),
+                    exc,
+                    self.ref or ai_settings.new_ref(),
+                )
+            raise
+
+    def chat(
+        self, messages, model=None, temperature=0.3, max_tokens=2000, stream=False
+    ):
+        return self._guarded(
+            self._inner.chat,
+            model,
+            dict(
+                messages=messages,
+                model=model,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                stream=stream,
+            ),
+        )
+
+    def chat_with_reasoning(self, messages, temperature=0.3, max_tokens=4000):
+        return self._guarded(
+            self._inner.chat_with_reasoning,
+            "deepseek-reasoner",
+            dict(messages=messages, temperature=temperature, max_tokens=max_tokens),
+        )
+
+
+def _model_for(settings: dict, name: str):
+    """`model` in AI Agent Settings is the OpenAI model name (edc23f9)."""
+    return settings.get("model") if name == "openai" else None
+
+
+def _plain_chat(provider, name, model, messages, max_tokens, temperature):
+    return provider.chat(
+        messages=messages, model=model, max_tokens=max_tokens, temperature=temperature
+    )
+
+
+def call_llm(
+    settings: dict,
+    messages,
+    *,
+    max_tokens=None,
+    temperature=0.3,
+    ref=None,
+    invoke=None,
+    factory=None,
+):
+    """Ask default_provider, then fallback_provider; return (answer, provider name).
+
+    Raises ProviderCallFailed(ref) when none answered; by then each failure
+    has written its own row carrying ``ref``. ``invoke(provider, name, model,
+    messages, max_tokens, temperature)`` replaces the plain chat call when a
+    caller needs another method (e.g. DeepSeek reasoning). ``factory`` is the
+    caller's ``get_provider`` (default: the providers package's).
+    """
+    ref = ref or ai_settings.new_ref()
+    invoke = invoke or _plain_chat
+    max_tokens = max_tokens or settings.get("max_tokens") or 2000
+    statuses = []
+    if factory is None:
+        from raven_ai_agent.providers import get_provider as factory
+
+    for name in ai_settings.providers_in_use(settings):
+        model = _model_for(settings, name)
+        try:
+            provider = LoggedProvider(factory(name, settings), name, ref)
+        except Exception as exc:
+            statuses.append(
+                log_provider_error(name, model, exc, ref, status=NOT_CONFIGURED)
+            )
+            continue
+        try:
+            answer = invoke(provider, name, model, messages, max_tokens, temperature)
+        except Exception as exc:
+            if not getattr(exc, "_raven_error_ref", None):
+                log_provider_error(name, provider._model(model), exc, ref)
+            statuses.append(classify(exc))
+            continue
+        return answer, name
+    raise ProviderCallFailed(ref, statuses)
+
+
+def provider_failed_reply(exc: ProviderCallFailed) -> str:
+    """The bilingual reply for a call no provider answered."""
+    if exc.statuses and all(s == NOT_CONFIGURED for s in exc.statuses):
+        return (
+            "⚠️ The AI provider is not configured in AI Agent Settings. "
+            f"The error is in the Error Log (ref `{exc.ref}`).\n"
+            "⚠️ El proveedor de IA no está configurado en AI Agent Settings. "
+            f"El error está en el Error Log (ref `{exc.ref}`)."
+        )
+    return (
+        "⚠️ The AI provider could not process this request. "
+        f"The error is in the Error Log (ref `{exc.ref}`).\n"
+        "⚠️ El proveedor de IA no pudo procesar la solicitud. "
+        f"El error está en el Error Log (ref `{exc.ref}`)."
+    )

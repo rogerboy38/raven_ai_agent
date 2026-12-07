@@ -36,13 +36,13 @@ class TestAgentProviderSelection(unittest.TestCase):
     def test_minimax_is_selected_when_default_provider_says_so(self):
         a = self.agent_with({"default_provider": "MiniMax",
                              "minimax_api_key": "sk-cp-abc", "minimax_group_id": "1"})
-        self.assertIsInstance(a.provider, MiniMaxProvider)
+        self.assertIsInstance(a.provider._inner, MiniMaxProvider)  # LoggedProvider (E.5)
         # TASKS-472 E.3: the key prefix no longer chooses the model
         self.assertEqual(a.provider.default_model, "MiniMax-M3")
 
     def test_openai_is_selected_when_named(self):
         a = self.agent_with({"default_provider": "OpenAI", "openai_api_key": "sk-test"})
-        self.assertIsInstance(a.provider, OpenAIProvider)
+        self.assertIsInstance(a.provider._inner, OpenAIProvider)  # LoggedProvider (E.5)
 
     def test_unset_provider_does_not_fall_back_to_openai(self):
         # TASKS-472 E.4: no provider but default_provider / fallback_provider
@@ -62,7 +62,7 @@ class TestAgentProviderSelection(unittest.TestCase):
         # why a MiniMax-only site could not be configured at all.
         a = self.agent_with({"default_provider": "MiniMax",
                              "minimax_api_key": "abc", "minimax_group_id": "1"})
-        self.assertIsInstance(a.provider, MiniMaxProvider)
+        self.assertIsInstance(a.provider._inner, MiniMaxProvider)  # LoggedProvider (E.5)
 
     def test_openai_model_setting_does_not_override_a_non_openai_provider(self):
         """Blocker 3. `model` is the OpenAI model name; every provider's chat()

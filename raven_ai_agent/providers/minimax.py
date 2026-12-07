@@ -20,7 +20,7 @@ Special Features:
 import frappe
 import httpx
 from typing import Dict, List, Optional, Generator
-from .base import LLMProvider
+from .base import LLMProvider, ProviderHTTPError
 from ._secrets import resolve_secret
 
 
@@ -178,8 +178,9 @@ class MiniMaxProvider(LLMProvider):
             if response.status_code != 200:
                 frappe.logger().error(f"[MiniMax] Error {response.status_code}: {response.text}")
                 if response.status_code == 404:
-                    raise Exception(
-                        f"MiniMax model {model!r} is not available (HTTP 404): {response.text[:300]}"
+                    raise ProviderHTTPError(
+                        f"MiniMax model {model!r} is not available (HTTP 404): {response.text[:300]}",
+                        404,
                     )
                 response.raise_for_status()
             data = response.json()
@@ -225,9 +226,10 @@ class MiniMaxProvider(LLMProvider):
                 if response.status_code != 200:
                     body = response.read().decode("utf-8", "replace")
                     frappe.logger().error(f"[MiniMax] Stream error {response.status_code}: {body}")
-                    raise Exception(
+                    raise ProviderHTTPError(
                         f"MiniMax model {model!r} is not available "
-                        f"(HTTP {response.status_code}): {body[:300]}"
+                        f"(HTTP {response.status_code}): {body[:300]}",
+                        response.status_code,
                     )
                 for line in response.iter_lines():
                     if line.startswith("data: "):

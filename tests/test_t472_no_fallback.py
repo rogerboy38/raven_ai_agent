@@ -350,7 +350,10 @@ class TestNoProviderButTheOnesSet:
                 "model": None,
             }
         )
-        assert isinstance(a.provider, OpenAIProvider) and a.provider_name == "openai"
+        assert (
+            isinstance(a.provider._inner, OpenAIProvider)
+            and a.provider_name == "openai"
+        )
         assert (
             a.provider.default_model == "gpt-4o-mini"
         )  # OpenAI's own default, OpenAI being set

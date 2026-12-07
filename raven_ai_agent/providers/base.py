@@ -6,6 +6,15 @@ from abc import ABC, abstractmethod
 from typing import Dict, List, Optional, Generator
 
 
+class ProviderHTTPError(Exception):
+    """A provider answered with an HTTP error status (kept on ``status_code``
+    so the Error Log row can name it -- TASKS-472 E.5)."""
+
+    def __init__(self, message: str, status_code: int):
+        super().__init__(message)
+        self.status_code = status_code
+
+
 class LLMProvider(ABC):
     """Abstract base class for all LLM providers"""
     

@@ -6,7 +6,6 @@ and auto-learning skill system.
 
 import frappe
 import json
-import uuid
 from typing import Optional, Dict, List
 
 # Import the provider system
@@ -62,8 +61,11 @@ class RaymondLucyAgentV2:
         self.cost_monitor = CostMonitor()
         self.provider = None
         self._provider_error = None
+        from raven_ai_agent.api.llm_call import LoggedProvider
         try:
-            self.provider = get_provider(provider_name.lower(), self.settings)
+            # Logged (TASKS-472 E.5): calls made on it by the patterns layer
+            # and the dispatcher's semantic stage write their rows too.
+            self.provider = LoggedProvider(get_provider(provider_name.lower(), self.settings), provider_name.lower())
             frappe.logger().info(f"[AI Agent V2] Using provider: {provider_name}")
         except Exception as e:
             # Fallback to configured fallback provider
@@ -71,7 +73,7 @@ class RaymondLucyAgentV2:
             if fallback and fallback != provider_name:
                 try:
                     frappe.logger().warning(f"[AI Agent V2] Primary provider failed, using fallback: {fallback}")
-                    self.provider = get_provider(fallback.lower(), self.settings)
+                    self.provider = LoggedProvider(get_provider(fallback.lower(), self.settings), fallback.lower())
                 except Exception as e2:
                     self._provider_error = f"primary: {e} | fallback: {e2}"
             else:
@@ -308,88 +310,33 @@ class RaymondLucyAgentV2:
         
         messages.append({"role": "user", "content": query + autonomy_warning})
         
-        # Call LLM using new provider system
-        try:
-            # Check if DeepSeek reasoning mode is enabled
-            if (self.provider is not None and self.provider.name == "deepseek" and 
-                self.settings.get("deepseek_use_reasoning") and
-                suggested_autonomy >= 2):
-                # Use reasoning mode for complex operations
-                result = self.provider.chat_with_reasoning(
-                    messages=messages,
-                    max_tokens=self.settings.get("max_tokens", 2000)
-                )
-                answer = f"**Reasoning:**\n{result['reasoning']}\n\n**Answer:**\n{result['answer']}"
-            else:
-                answer = self.provider.chat(
-                    messages=messages,
-                    max_tokens=self.settings.get("max_tokens", 2000),
-                    temperature=0.3
-                )
-            
-            # Reflection: when autonomy is HIGH and intelligence is on,
-            # critic-revise the draft once before returning.
-            reflection_used = False
-            if (
-                self.intelligence is not None
-                and suggested_autonomy >= 2
-                and complexity_label != "simple"
-            ):
-                try:
-                    refined = self.intelligence.refine(
-                        query=query,
-                        draft=answer,
-                        criteria=[
-                            "Every ERPNext document ID mentioned must come from the supplied context.",
-                            "No fabricated totals, dates, or status values.",
-                            "If a destructive action is implied, surface required confirmations.",
-                        ],
-                        max_iterations=1,
-                    )
-                    if refined and refined.final_answer:
-                        answer = refined.final_answer
-                        reflection_used = bool(refined.accepted)
-                except Exception as exc:
-                    frappe.logger().debug(
-                        f"[AI Agent V2] Reflection skipped: {exc}"
-                    )
+        # Call LLM: default_provider, then fallback_provider, nothing else.
+        # Each provider error writes one Error Log row carrying the ref the
+        # user is shown (TASKS-472 E.5).
+        from raven_ai_agent.api import ai_settings, llm_call
+        use_reasoning = bool(self.settings.get("deepseek_use_reasoning")) and suggested_autonomy >= 2
 
-            return {
-                "success": True,
-                "response": answer,
-                "autonomy_level": suggested_autonomy,
-                "context_used": {
-                    "memories": len(relevant_memories),
-                    "erpnext_data": bool(erpnext_context),
-                    "complexity": complexity_label,
-                    "plan_preview": bool(plan_preview),
-                    "reflection_accepted": reflection_used,
-                },
-                "provider": self._provider_name()
-            }
-            
-        except Exception as e:
-            frappe.logger().error(f"[AI Agent V2] Provider error: {e}")
-            
-            # Try fallback provider
-            fallback = self.settings.get("fallback_provider")
-            if fallback and self.provider is not None and fallback.lower() != self.provider.name:
-                try:
-                    fallback_provider = get_provider(fallback.lower(), self.settings)
-                    answer = fallback_provider.chat(messages=messages)
-                    return {
-                        "success": True,
-                        "response": answer + f"\n\n*[Used fallback: {fallback}]*",
-                        "autonomy_level": suggested_autonomy,
-                        "provider": fallback
-                    }
-                except Exception as e2:
-                    pass
-            
+        def _invoke(provider, name, model, msgs, max_tokens, temperature):
+            if name == "deepseek" and use_reasoning:
+                # Use reasoning mode for complex operations
+                result = provider.chat_with_reasoning(messages=msgs, max_tokens=max_tokens)
+                return f"**Reasoning:**\n{result['reasoning']}\n\n**Answer:**\n{result['answer']}"
+            return provider.chat(messages=msgs, model=model, max_tokens=max_tokens, temperature=temperature)
+
+        try:
+            answer, used = llm_call.call_llm(
+                self.settings,
+                messages,
+                max_tokens=self.settings.get("max_tokens", 2000),
+                temperature=0.3,
+                invoke=_invoke,
+                factory=get_provider,
+            )
+        except llm_call.ProviderCallFailed as e:
             # Sanitize: never leak raw provider errors (API keys echoes,
-            # HTTP bodies) into chat. Log + bug_reporter get the details.
-            ref = uuid.uuid4().hex[:12]
-            frappe.logger().error(f"[AI Agent V2] provider failure ref={ref}: {e}")
+            # HTTP bodies) into chat. The Error Log rows carry e.ref.
+            ref = e.ref
+            frappe.logger().error(f"[AI Agent V2] provider failure ref={ref}")
             try:
                 from raven_ai_agent.bug_reporter.collector import capture
 
@@ -400,15 +347,55 @@ class RaymondLucyAgentV2:
             return {
                 "success": False,
                 "error": type(e).__name__,
-                "response": (
-                    "⚠️ The AI provider could not process this request. "
-                    "The error was logged for review. / El proveedor de IA no pudo "
-                    f"procesar la solicitud; el error quedó registrado (ref `{ref}`)."
-                ),
+                "response": llm_call.provider_failed_reply(e),
                 "provider": self._provider_name(),
                 "error_ref": ref,
             }
-    
+
+        if used != ai_settings.providers_in_use(self.settings)[0]:
+            answer = answer + f"\n\n*[Used fallback: {used}]*"
+
+        # Reflection: when autonomy is HIGH and intelligence is on,
+        # critic-revise the draft once before returning.
+        reflection_used = False
+        if (
+            self.intelligence is not None
+            and suggested_autonomy >= 2
+            and complexity_label != "simple"
+        ):
+            try:
+                refined = self.intelligence.refine(
+                    query=query,
+                    draft=answer,
+                    criteria=[
+                        "Every ERPNext document ID mentioned must come from the supplied context.",
+                        "No fabricated totals, dates, or status values.",
+                        "If a destructive action is implied, surface required confirmations.",
+                    ],
+                    max_iterations=1,
+                )
+                if refined and refined.final_answer:
+                    answer = refined.final_answer
+                    reflection_used = bool(refined.accepted)
+            except Exception as exc:
+                frappe.logger().debug(
+                    f"[AI Agent V2] Reflection skipped: {exc}"
+                )
+
+        return {
+            "success": True,
+            "response": answer,
+            "autonomy_level": suggested_autonomy,
+            "context_used": {
+                "memories": len(relevant_memories),
+                "erpnext_data": bool(erpnext_context),
+                "complexity": complexity_label,
+                "plan_preview": bool(plan_preview),
+                "reflection_accepted": reflection_used,
+            },
+            "provider": used,
+        }
+
     def _format_workflow_result(self, result: Dict) -> Dict:
         """Format workflow result to match V1 API"""
         if result.get("requires_confirmation"):
