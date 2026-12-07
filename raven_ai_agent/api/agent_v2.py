@@ -61,6 +61,12 @@ class RaymondLucyAgentV2:
         self.cost_monitor = CostMonitor()
         self.provider = None
         self._provider_error = None
+        # TASKS-473 F.5 (5): one ref for this request, shared by every row a
+        # provider failure writes (any stage, default and fallback), and the
+        # statuses of the failed calls: after the first failure no later
+        # stage asks a provider again, and the user is shown this ref.
+        self.error_ref = ai_settings.new_ref()
+        self.provider_failures = []
         # (provider, exception) for each provider that could not be built; the
         # "not configured" rows are written when an answer needs a provider
         # (_provider_unavailable_response), as V1's call_llm does.
@@ -69,7 +75,12 @@ class RaymondLucyAgentV2:
         try:
             # Logged (TASKS-472 E.5): calls made on it by the patterns layer
             # and the dispatcher's semantic stage write their rows too.
-            self.provider = LoggedProvider(get_provider(provider_name.lower(), self.settings), provider_name.lower())
+            self.provider = LoggedProvider(
+                get_provider(provider_name.lower(), self.settings),
+                provider_name.lower(),
+                self.error_ref,
+                self.provider_failures,
+            )
             frappe.logger().info(f"[AI Agent V2] Using provider: {provider_name}")
         except Exception as e:
             self._provider_build_failures.append((provider_name.lower(), e))
@@ -78,7 +89,12 @@ class RaymondLucyAgentV2:
             if fallback and fallback != provider_name:
                 try:
                     frappe.logger().warning(f"[AI Agent V2] Primary provider failed, using fallback: {fallback}")
-                    self.provider = LoggedProvider(get_provider(fallback.lower(), self.settings), fallback.lower())
+                    self.provider = LoggedProvider(
+                        get_provider(fallback.lower(), self.settings),
+                        fallback.lower(),
+                        self.error_ref,
+                        self.provider_failures,
+                    )
                 except Exception as e2:
                     self._provider_build_failures.append((fallback.lower(), e2))
                     self._provider_error = f"primary: {e} | fallback: {e2}"
@@ -144,12 +160,17 @@ class RaymondLucyAgentV2:
         in AI Agent Settings, never every provider a key happens to exist for
         (TASKS-472 E.4)."""
         from raven_ai_agent.api import ai_settings
+        from raven_ai_agent.api.llm_call import LoggedProvider
         secondaries: Dict = {}
         for name in ai_settings.providers_in_use(self.settings):
             if self.provider is not None and name == self.provider.name:
                 continue
             try:
-                secondaries[name] = get_provider(name, self.settings)
+                # Logged with this request's ref (TASKS-473 F.5 (5)).
+                secondaries[name] = LoggedProvider(
+                    get_provider(name, self.settings), name,
+                    self.error_ref, self.provider_failures,
+                )
             except Exception:
                 continue
         return secondaries
@@ -174,7 +195,7 @@ class RaymondLucyAgentV2:
             provider_failed_reply,
         )
 
-        ref = ai_settings.new_ref()
+        ref = self.error_ref  # TASKS-473 F.5 (5)
         failures = self._provider_build_failures or [
             ("unavailable", RuntimeError("no provider"))
         ]
@@ -190,6 +211,26 @@ class RaymondLucyAgentV2:
             "autonomy_level": 1,
             "context_used": {"provider_error": True},
             "provider": "unavailable",
+        }
+
+    def provider_failure_response(self) -> Dict:
+        """A provider call of an earlier stage failed: stop, show its ref.
+
+        TASKS-473 F.5 (5). Its row (or rows) already carry ``error_ref``; the
+        user gets the same bilingual sentence as for a failed answer, with
+        that ref, and no further provider call is made for this request.
+        """
+        from raven_ai_agent.api import llm_call
+
+        exc = llm_call.ProviderCallFailed(self.error_ref, self.provider_failures)
+        return {
+            "success": False,
+            "error": type(exc).__name__,
+            "response": llm_call.provider_failed_reply(exc),
+            "autonomy_level": 1,
+            "context_used": {"provider_error": True},
+            "provider": self._provider_name(),
+            "error_ref": self.error_ref,
         }
 
     def _get_settings(self) -> Dict:
@@ -307,6 +348,10 @@ class RaymondLucyAgentV2:
                 frappe.logger().debug(
                     f"[AI Agent V2] IntelligenceLayer pre-step skipped: {exc}"
                 )
+        if self.provider_failures:
+            # TASKS-473 F.5 (5): a provider call above failed and wrote its
+            # row with error_ref; stop here instead of asking again.
+            return self.provider_failure_response()
 
         # Build messages
         messages = [
@@ -354,6 +399,7 @@ class RaymondLucyAgentV2:
                 temperature=0.3,
                 invoke=_invoke,
                 factory=get_provider,
+                ref=self.error_ref,  # TASKS-473 F.5 (5)
             )
         except llm_call.ProviderCallFailed as e:
             # Sanitize: never leak raw provider errors (API keys echoes,

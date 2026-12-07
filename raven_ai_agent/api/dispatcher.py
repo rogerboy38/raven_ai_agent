@@ -101,6 +101,15 @@ def route(query: str, user: str) -> Dict:
         except Exception:
             frappe.logger().warning("[Dispatcher] semantic stage failed", exc_info=True)
 
+        # TASKS-473 F.5 (5): a provider failure in this stage already wrote
+        # its row with the agent's one ref. Stop after it: stage 4 would ask
+        # the provider again and write a second row with another ref.
+        failures = getattr(agent, "provider_failures", None)
+        if isinstance(failures, list) and failures:
+            result = agent.provider_failure_response()
+            result["stage"] = STAGE_SEMANTIC
+            return result
+
     # ---- Stage 4: full V2 agent -----------------------------------------
     result = agent.process_query(query)
     if isinstance(result, dict):

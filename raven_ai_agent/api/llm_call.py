@@ -75,12 +75,16 @@ class LoggedProvider:
 
     Everything else is passed through to the wrapped provider. ``ref`` is the
     reference the caller will show; without one each failure gets its own.
+    ``failures`` (TASKS-473 F.5 (5)), when given, is a list the caller
+    shares between its providers: each failing call appends its status, so
+    the caller can stop after the first failure instead of asking again.
     """
 
-    def __init__(self, inner, name: str, ref: str = None):
+    def __init__(self, inner, name: str, ref: str = None, failures: list = None):
         self._inner = inner
         self._provider_label = name
         self.ref = ref
+        self.failures = failures
 
     def __getattr__(self, attr):
         return getattr(self._inner, attr)
@@ -102,6 +106,8 @@ class LoggedProvider:
                     exc,
                     self.ref or ai_settings.new_ref(),
                 )
+            if isinstance(self.failures, list):
+                self.failures.append(classify(exc))
             raise
 
     def chat(

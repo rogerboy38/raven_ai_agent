@@ -9,6 +9,9 @@
     get_doc threw (and queued that message) before the code fell back to
     iot_sensor_bot. The reply bot is now looked up by its Raven Bot name,
     and a missing bot leaves no message for the poster.
+(5) Pipeline V2: one ref per request, shared by every row a provider failure
+    writes; after the first failure (here the semantic stage) no later stage
+    asks a provider again, and the poster sees that ref.
 
 DB-free (tests/conftest.py mocks frappe). MiniMax is the real provider class
 with ``httpx.Client`` replaced by a stub. No test opens a socket.
@@ -75,6 +78,7 @@ def fm(monkeypatch):
     monkeypatch.setattr(frappe, "get_doc", MagicMock(name="get_doc"), raising=False)
     monkeypatch.setattr(frappe, "enqueue", MagicMock(name="enqueue"), raising=False)
     monkeypatch.setattr(frappe, "flags", MagicMock(), raising=False)
+    monkeypatch.setattr(frappe, "conf", {}, raising=False)
     monkeypatch.setattr(frappe.db, "get_single_value", MagicMock(side_effect=gsv))
     monkeypatch.setattr(frappe.db, "commit", MagicMock())
     monkeypatch.setattr(frappe.db, "exists", MagicMock(return_value=True))
@@ -278,3 +282,122 @@ class TestIotRepliesComeFromTheIotBot:
         assert bot is bots.bots["iot_sensor_bot"]
         assert bots.asked == ["sales_order_bot", "iot_sensor_bot"]
         assert fm.local.message_log == [{"message": "earlier note"}]
+
+
+# ------------------------------------------------------------------- (5) --
+QUERY = "what is the weather of the plant today"
+
+
+def _v2_ready(fm, **fields):
+    fm.get_single.return_value = SettingsDoc(**fields)
+    fm.get_roles = MagicMock(return_value=[])
+    fm.get_all = MagicMock(return_value=[])
+    fm.get_list = MagicMock(return_value=[])
+
+
+def _refs(fm):
+    rows = _rows(fm, "AI provider error")
+    return rows, [r["message"].split("ref: ")[1].split("\n")[0] for r in rows]
+
+
+def _semantic_asks(query, provider):
+    """What the Coordinator does in the semantic stage: one chat call."""
+    provider.chat(messages=[{"role": "user", "content": query}])
+    return None
+
+
+class TestV2OneRefPerFailure:
+    def _route(self, semantic):
+        from unittest.mock import patch
+
+        from raven_ai_agent.api import dispatcher
+
+        with (
+            patch(
+                "raven_ai_agent.api.multi_agent_router.handle_multi_agent_command",
+                return_value=None,
+            ),
+            patch("raven_ai_agent.api.multi_agent_router.semantic_route", semantic),
+        ):
+            return dispatcher.route(QUERY, "user-one")
+
+    def test_a_404_in_the_semantic_stage_stops_there_with_one_ref(
+        self, fm, minimax_stub
+    ):
+        sent, state = minimax_stub
+        state["status"] = 404
+        _v2_ready(fm)
+        res = self._route(_semantic_asks)
+        rows, refs = _refs(fm)
+        assert len(sent) == 1, "the provider was asked again after the first failure"
+        assert len(rows) == 1 and "status: HTTP 404" in rows[0]["message"]
+        assert res["success"] is False and res["stage"] == "semantic_pipeline"
+        assert res["error_ref"] == refs[0] and f"`{refs[0]}`" in res["response"]
+        assert "No se pudo" in res["response"] or "no pudo" in res["response"]
+
+    def test_default_and_fallback_failing_share_the_ref_the_user_sees(
+        self, fm, minimax_stub
+    ):
+        from unittest.mock import patch
+
+        sent, state = minimax_stub
+        state["status"] = 404
+        _v2_ready(fm, fallback_provider="OpenAI")
+        fm.get_single.return_value.secrets["openai_api_key"] = "sk-openai-FB-9999"
+        err = RuntimeError("server")
+        err.status_code = 500
+        client = MagicMock()
+        client.chat.completions.create.side_effect = err
+        with patch(
+            "raven_ai_agent.providers.openai_provider.OpenAI", return_value=client
+        ):
+            res = self._route(lambda q, p: None)
+        rows, refs = _refs(fm)
+        assert [r["title"] for r in rows] == [
+            "AI provider error (minimax)",
+            "AI provider error (openai)",
+        ]
+        assert len(set(refs)) == 1 and res["error_ref"] == refs[0]
+        assert f"`{refs[0]}`" in res["response"]
+        assert len(sent) == 1 and client.chat.completions.create.call_count == 1
+
+    def test_the_job_shows_the_poster_that_ref(self, fm, minimax_stub):
+        from unittest.mock import patch
+
+        from raven_ai_agent.api import pipeline_v2
+
+        sent, state = minimax_stub
+        state["status"] = 404
+        _v2_ready(fm)
+        with (
+            patch(
+                "raven_ai_agent.api.multi_agent_router.handle_multi_agent_command",
+                return_value=None,
+            ),
+            patch(
+                "raven_ai_agent.api.multi_agent_router.semantic_route", _semantic_asks
+            ),
+        ):
+            pipeline_v2.process_command("req-1", "MSG-1", "chan-1", QUERY, "user-one")
+        rows, refs = _refs(fm)
+        assert len(rows) == 1 and len(sent) == 1
+        replies = _replies(fm)
+        assert len(replies) == 1 and f"`{refs[0]}`" in replies[0]
+
+    def test_after_a_failure_process_query_asks_no_provider(self, fm, minimax_stub):
+        sent, _ = minimax_stub
+        _v2_ready(fm)
+        from raven_ai_agent.api.agent_v2 import RaymondLucyAgentV2
+
+        agent = RaymondLucyAgentV2("user-one")
+        agent.provider_failures.append("HTTP 404")
+        res = agent.process_query(QUERY)
+        assert sent == [] and res["error_ref"] == agent.error_ref
+        assert f"`{agent.error_ref}`" in res["response"]
+
+    def test_a_good_answer_is_untouched(self, fm, minimax_stub):
+        sent, _ = minimax_stub
+        _v2_ready(fm)
+        res = self._route(lambda q, p: None)
+        assert res["success"] is True and "stub answer" in res["response"]
+        assert len(sent) == 1 and not _rows(fm, "AI provider error")
