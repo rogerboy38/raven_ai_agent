@@ -470,6 +470,10 @@ def process_message_v2(message: str, conversation_history: str = None, provider:
         conversation_history: JSON string of previous messages
         provider: Override provider (optional)
     """
+    from raven_ai_agent.api import ai_settings
+    off = ai_settings.api_switched_off()  # TASKS-472 E.2
+    if off is not None:
+        return off
     user = frappe.session.user
     agent = RaymondLucyAgentV2(user, provider_override=provider)
     
@@ -530,6 +534,10 @@ def route_to_skill(query: str) -> Dict:
     
     Useful for testing skill routing.
     """
+    from raven_ai_agent.api import ai_settings
+    off = ai_settings.api_switched_off()  # TASKS-472 E.2
+    if off is not None:
+        return off
     user = frappe.session.user
     agent = RaymondLucyAgentV2(user)
     

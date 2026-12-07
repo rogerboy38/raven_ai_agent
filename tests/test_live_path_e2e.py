@@ -19,9 +19,11 @@ def frappe_mock():
     return frappe
 
 
-def _settings(frappe, flag=1, ack=1):
+def _settings(frappe, flag=1, ack=1, enabled=1):
+    # `enabled` is AI Agent Settings.enabled, the TASKS-472 E.2 switch.
     def gsv(doctype, field):
-        return {"agent_pipeline_v2_enabled": flag, "pipeline_ack_enabled": ack}.get(field)
+        return {"agent_pipeline_v2_enabled": flag, "pipeline_ack_enabled": ack,
+                "enabled": enabled}.get(field)
     frappe.db.get_single_value = MagicMock(side_effect=gsv)
 
 

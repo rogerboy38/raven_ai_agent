@@ -464,9 +464,32 @@ class RaymondLucyAgent(
 
 
 # ==================== API ENTRY POINTS ====================
+# The mentions handle_raven_message answers. Each entry mirrors one branch of
+# its routing below; a message matching none of them reaches no agent there.
+_AGENT_SUBSTRINGS = (
+    "sales_order_bot", "sales_order_follow_up", "rnd_bot", "executive", "iot",
+    "manufacturing", "@mfg", "@workflow", "@orchestrator", "@pipeline",
+)
+_AGENT_PREFIXES = ("@ai", "@payment")
+
+
+def _agent_addressed(plain_text: str) -> bool:
+    """True when handle_raven_message would hand this text to an agent.
+
+    Kept as wide as the routing below (a substring match there is a substring
+    match here), so the E.2 switch sits in front of every branch.
+    """
+    low = (plain_text or "").lower()
+    return low.startswith(_AGENT_PREFIXES) or any(s in low for s in _AGENT_SUBSTRINGS)
+
+
 @frappe.whitelist()
 def process_message(message: str, conversation_history: str = None) -> Dict:
     """API endpoint for processing messages"""
+    from raven_ai_agent.api import ai_settings
+    off = ai_settings.api_switched_off()  # TASKS-472 E.2
+    if off is not None:
+        return off
     user = frappe.session.user
     agent = RaymondLucyAgent(user)
 
@@ -500,6 +523,19 @@ def handle_raven_message(doc=None, method=None):
 
         # Strip HTML to get plain text (Raven wraps messages in <p> tags)
         plain_text = BeautifulSoup(doc.text, "html.parser").get_text().strip()
+
+        # TASKS-472 E.2: the on/off switch. A message that no agent would take
+        # leaves here as before, without reading any settings. A message for
+        # an agent goes no further unless AI Agent Settings.enabled is 1:
+        # off means no routing, no provider call, nothing posted.
+        if not _agent_addressed(plain_text):
+            return
+        from raven_ai_agent.api import ai_settings
+        try:
+            if not ai_settings.is_enabled():
+                return
+        except ai_settings.AISettingsUnavailable:
+            return
 
         frappe.logger().info(f"[AI Agent] Raw text: {doc.text[:100]}")
         frappe.logger().info(f"[AI Agent] Plain text: {plain_text[:100]}")

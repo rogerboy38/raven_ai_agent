@@ -113,7 +113,23 @@ def process_command(
     ack_name: str = None,
 ) -> None:
     """Background job: run V2 agent, reply, audit. Never raises."""
-    from raven_ai_agent.api import dispatcher
+    from raven_ai_agent.api import ai_settings, dispatcher
+
+    # TASKS-472 E.2: the switch is read again when the job runs. A job
+    # enqueued before the agent was switched off routes nothing, calls no
+    # provider and posts nothing; only its own acknowledgement is taken back.
+    try:
+        enabled = ai_settings.is_enabled()
+    except ai_settings.AISettingsUnavailable:
+        enabled = False
+    if not enabled:
+        if ack_name:
+            try:
+                frappe.delete_doc("Raven Message", ack_name, ignore_permissions=True, force=True)
+                frappe.db.commit()
+            except Exception:
+                pass
+        return
 
     started = time.monotonic()
     status, intent, skill, error_text, response = "Failed", None, None, None, None

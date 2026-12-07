@@ -13,9 +13,12 @@ def frappe_mock():
     return frappe
 
 
-def _mk_settings(frappe, flag=1, ack=1):
+def _mk_settings(frappe, flag=1, ack=1, enabled=1):
+    # `enabled` is AI Agent Settings.enabled, the TASKS-472 E.2 switch: the job
+    # re-reads it, so every process_command test states it.
     def gsv(doctype, field):
-        return {"agent_pipeline_v2_enabled": flag, "pipeline_ack_enabled": ack}.get(field)
+        return {"agent_pipeline_v2_enabled": flag, "pipeline_ack_enabled": ack,
+                "enabled": enabled}.get(field)
     frappe.db.get_single_value = MagicMock(side_effect=gsv)
 
 
@@ -72,6 +75,7 @@ class TestDispatch:
 class TestProcessCommand:
     def _run(self, frappe_mock, agent_result=None, agent_raises=None):
         from raven_ai_agent.api import pipeline_v2
+        _mk_settings(frappe_mock)
         inserted = []
 
         def get_doc(payload):
@@ -122,6 +126,7 @@ class TestProcessCommand:
 class TestBotAttribution:
     def test_reply_sent_via_raven_bot_with_markdown(self, frappe_mock):
         from raven_ai_agent.api import pipeline_v2
+        _mk_settings(frappe_mock)
         bot = MagicMock(); bot.name = "sales_order_bot"
         bot.send_message.return_value = "MSG-REPLY-1"
         calls = []
@@ -146,6 +151,7 @@ class TestBotAttribution:
 
     def test_reply_falls_back_to_raw_insert_without_bot(self, frappe_mock):
         from raven_ai_agent.api import pipeline_v2
+        _mk_settings(frappe_mock)
         inserted = []
 
         def get_doc(*args):
