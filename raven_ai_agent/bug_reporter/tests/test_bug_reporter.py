@@ -307,7 +307,7 @@ def test_capture_enabled_logs_and_enqueues():
     assert frappe._captured_log_errors[0]["reference_name"] == fp
     # TASKS-475 G.2: the row carries no user and no query text at all
     body = frappe._captured_log_errors[0]["message"]
-    assert "luis@example.com" not in body and "<EMAIL>" not in body
+    assert "@example" not in body and "<EMAIL>" not in body
     assert "ACC-PAY-2026-00001" not in body and "SO-00752" not in body
     assert "exception: RuntimeError" in body
     # Enqueue happened
