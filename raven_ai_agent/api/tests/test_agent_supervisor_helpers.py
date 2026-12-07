@@ -70,12 +70,13 @@ def test_is_enabled_off_by_default():
 
     os.environ.pop("RAVEN_INTELLIGENCE_LAYER", None)
     assert supv.is_enabled() in (False, True)  # depends on settings stub; mostly False
+    # TASKS-473 F.3: the environment flag is no longer read; only AI Agent
+    # Settings.intelligence_layer_enabled (0 in the stub) decides.
     os.environ["RAVEN_INTELLIGENCE_LAYER"] = "1"
-    assert supv.is_enabled() is True
-    os.environ["RAVEN_INTELLIGENCE_LAYER"] = "0"
-    # When the env value is "0" we fall back to the settings stub which returns 0.
-    assert supv.is_enabled() is False
-    os.environ.pop("RAVEN_INTELLIGENCE_LAYER", None)
+    try:
+        assert supv.is_enabled() is False
+    finally:
+        os.environ.pop("RAVEN_INTELLIGENCE_LAYER", None)
     print("test_is_enabled_off_by_default OK")
 
 

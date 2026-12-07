@@ -96,8 +96,8 @@ class RaymondLucyAgentV2:
         self.skill_router = get_router(agent=self)
 
         # Initialize Agentic-Design-Patterns intelligence layer (opt-in).
-        # Enabled when AI Agent Settings has `intelligence_layer_enabled` truthy
-        # OR when the env flag RAVEN_INTELLIGENCE_LAYER=1 is set. The layer is
+        # Enabled when AI Agent Settings has `intelligence_layer_enabled`
+        # truthy (TASKS-473 F.3: the setting only). The layer is
         # provider-agnostic and only activated for queries flagged as complex.
         self.intelligence = None
         if PATTERNS_AVAILABLE and self.provider is not None and self._intelligence_enabled():
@@ -115,9 +115,8 @@ class RaymondLucyAgentV2:
                 self.intelligence = None
 
     def _intelligence_enabled(self) -> bool:
-        import os
-        if str(os.environ.get("RAVEN_INTELLIGENCE_LAYER", "")).strip() in ("1", "true", "True"):
-            return True
+        # TASKS-473 F.3: AI Agent Settings.intelligence_layer_enabled only;
+        # no environment variable switches on extra provider calls.
         return bool(self.settings.get("intelligence_layer_enabled"))
 
     def _memory_retriever(self, query: str, k: int = 5):

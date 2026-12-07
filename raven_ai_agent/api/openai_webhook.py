@@ -14,8 +14,27 @@ import hmac
 import hashlib
 import requests
 
+# TASKS-473 F.3: the relay obeys AI Agent Settings.enabled. Off (or a switch
+# that cannot be read) is refused with a plain status before anything is
+# read from the request: no signature check, no key read, nothing relayed.
+RELAY_OFF = {"status": "refused", "reason": "AI agent switched off"}
+
+
+def _relay_switched_off():
+    from raven_ai_agent.api import ai_settings
+
+    if ai_settings.job_may_run():
+        return None
+    frappe.local.response["http_status_code"] = 503
+    return dict(RELAY_OFF)
+
+
 @frappe.whitelist(allow_guest=True)  # Allow OpenAI to call this
 def handler():
+    off = _relay_switched_off()
+    if off is not None:
+        return off
+
     # Security: Verify HMAC signature
     secret = frappe.get_conf().webhook_secret
     signature = frappe.get_request_header("X-Signature")

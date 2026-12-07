@@ -11,8 +11,9 @@ The supervisor only adds:
   * pre-dispatch:   Guardrails  +  RAG short-circuit  +  Plan injection
   * post-dispatch:  Reflection (post-revise)         + telemetry
 
-When the env flag ``RAVEN_INTELLIGENCE_LAYER`` is unset, both functions are
-transparent passthroughs — so flipping the flag off is a single-step rollback.
+When AI Agent Settings.intelligence_layer_enabled is off, both functions are
+transparent passthroughs — so unticking it is a single-step rollback. (The
+environment flag that used to turn it on is no longer read: TASKS-473 F.3.)
 
 Two public functions
 --------------------
@@ -32,7 +33,6 @@ Both are safe to call when patterns are not installed — they fall back to no-o
 """
 from __future__ import annotations
 
-import os
 from typing import Any, Dict, Optional
 
 import frappe
@@ -70,10 +70,8 @@ def is_enabled() -> bool:
     """True when the intelligence layer should run for this request."""
     if not _PATTERNS_AVAILABLE:
         return False
-    flag = os.environ.get("RAVEN_INTELLIGENCE_LAYER", "").strip().lower()
-    if flag in {"1", "true", "yes", "on"}:
-        return True
-    # Per-site fallback
+    # TASKS-473 F.3: AI Agent Settings.intelligence_layer_enabled only; no
+    # environment variable turns the layer on.
     try:
         return bool(
             frappe.db.get_single_value("AI Agent Settings", "intelligence_layer_enabled")
