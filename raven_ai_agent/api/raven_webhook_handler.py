@@ -14,8 +14,9 @@ from raven_ai_agent.api import error_rows
 from frappe import whitelist
 import frappe
 
-# TASKS-475d ruling 5: the two unsigned guest handlers (handle_webhook and
-# handle_sales_order_webhook) stay guest endpoints but refuse unless signed,
+# TASKS-475d ruling 5: the unsigned guest handler handle_webhook stays a guest
+# endpoint but refuses unless signed (ruling (b) removed the other one,
+# handle_sales_order_webhook, whose body called functions defined nowhere),
 # with the OpenAI relay's own scheme and code (api/openai_webhook.py): the
 # site config's ``webhook_secret`` absent -> 503 (nothing else read); then an
 # ``X-Signature`` header equal to the HMAC-SHA256 hex of the raw body
@@ -80,26 +81,6 @@ def validate(doc, method):
         frappe.throw("Please enable at least one trigger event", title="Configuration Error")
         # In your hooks.py or custom app
 from frappe import whitelist
-
-@whitelist(allow_guest=True)
-def handle_sales_order_webhook():
-    refused = _unsigned_refusal()  # TASKS-475d ruling 5, before the body
-    if refused is not None:
-        return refused
-    # 1. Verify request
-    verify_webhook()
-    
-    # 2. Get payload
-    payload = frappe.request.get_json()
-    so_name = payload.get('name')
-    
-    # 3. Process based on workflow state
-    if payload.get('workflow_state') == 'Submitted':
-        create_installation_project(payload)
-        reserve_inventory(so_name)
-        notify_team(payload)
-    
-    return {"success": True}
 
 @whitelist(allow_guest=True)
 def create_installation_project(payload):

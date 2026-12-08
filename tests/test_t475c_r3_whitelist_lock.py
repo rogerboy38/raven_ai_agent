@@ -115,7 +115,6 @@ TABLE = {
     "raven_ai_agent.api.raven_v2_functions:submit_bom_creator": AGENT,
     "raven_ai_agent.api.raven_webhook_handler:create_installation_project": GUEST,
     "raven_ai_agent.api.raven_webhook_handler:handle": GUEST,
-    "raven_ai_agent.api.raven_webhook_handler:handle_sales_order_webhook": GUEST,
     "raven_ai_agent.api.raven_webhook_handler:handle_webhook": GUEST,
     "raven_ai_agent.api.sales_invoice_upload:upload_pedimento": AGENT,
     "raven_ai_agent.api.sales_order_upload:upload_customer_po": AGENT,
@@ -398,10 +397,11 @@ def _all_defs():
 class TestWalker:
     def test_the_walker_sees_the_whole_package(self):
         found = _walk()
-        # 116 whitelisted functions at the head of this round (118 at
-        # 6836913c, minus git_pull and deploy_raven).
-        assert len(found) == 116
-        assert len({k for k, *_ in found}) == 115
+        # 115 whitelisted functions at the head of this round (118 at
+        # 6836913c, minus git_pull and deploy_raven, minus
+        # handle_sales_order_webhook: TASKS-475d ruling (b)).
+        assert len(found) == 115
+        assert len({k for k, *_ in found}) == 114
 
     def test_every_whitelisted_function_is_declared_and_every_declared_one_exists(self):
         counts = Counter(k for k, *_ in _walk())

@@ -1,8 +1,9 @@
 """TASKS-475d ruling 5: the two unsigned guest handlers refuse unless signed.
 
-``api/raven_webhook_handler.py``: ``handle_webhook`` and
-``handle_sales_order_webhook`` stay ``allow_guest=True``. Their first
-statement asks ``_unsigned_refusal()``, which reuses the OpenAI relay's own
+``api/raven_webhook_handler.py``: ``handle_webhook`` stays
+``allow_guest=True``. (The other one, ``handle_sales_order_webhook``, was
+removed by ruling (b): ``tests/test_t475d_rb_sales_order_webhook_removed.py``.)
+Its first statement asks ``_unsigned_refusal()``, which reuses the OpenAI relay's own
 code (``api/openai_webhook.py``: ``_webhook_secret``, ``_signature_ok``,
 ``_refuse``), in this order:
 
@@ -17,9 +18,6 @@ code (``api/openai_webhook.py``: ``_webhook_secret``, ``_signature_ok``,
 
 A refusal writes no Error Log row (neither ``frappe.log_error`` nor the
 app's ``error_rows``), shows no message and does not read the JSON body.
-A signed request to ``handle_sales_order_webhook`` reaches its body, whose
-first call ``verify_webhook()`` is not defined anywhere: a NameError (HTTP
-500 on a site), as before this ruling for every caller.
 
 DB-free (tests/conftest.py mocks frappe); no socket is opened.
 """
@@ -37,7 +35,7 @@ SECRET = "guest-handler-secret-5150"
 BODY = json.dumps({"name": "SO-1", "workflow_state": "Draft"}).encode()
 NOT_CONFIGURED = {"status": "refused", "reason": "webhook not configured"}
 UNSIGNED = {"status": "refused", "reason": "invalid signature"}
-HANDLERS = ["handle_webhook", "handle_sales_order_webhook"]
+HANDLERS = ["handle_webhook"]
 SRC = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
     "raven_ai_agent",
@@ -162,12 +160,6 @@ class TestSigned:
         assert "http_status_code" not in fw.local.response
         order = fw._r5["order"]
         assert order[:3] == ["conf", "body", ("header", "X-Signature")]
-
-    def test_handle_sales_order_webhook_reaches_its_undefined_call(self, fw):
-        with pytest.raises(NameError) as exc:
-            _handler("handle_sales_order_webhook")()
-        assert "verify_webhook" in str(exc.value)
-        assert "http_status_code" not in fw.local.response
 
     @pytest.mark.parametrize("name", HANDLERS)
     def test_the_compare_is_constant_time(self, fw, monkeypatch, name):
