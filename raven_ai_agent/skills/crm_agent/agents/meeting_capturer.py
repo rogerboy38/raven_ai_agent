@@ -122,9 +122,10 @@ def on_communication_after_insert(doc, method=None):
     # checks above (which never capture), so other communications read no
     # settings. Off: nothing is captured. Settings that cannot be read: one
     # Error Log row (E.4), nothing else; the Communication is saved either way.
+    # TASKS-475e ruling 7: at most one such row per hour (hook_may_run).
     from raven_ai_agent.api import ai_settings
 
-    if not ai_settings.job_may_run():
+    if not ai_settings.hook_may_run("communication"):
         return
     try:
         MeetingCapturerAgent().capture(doc.name)

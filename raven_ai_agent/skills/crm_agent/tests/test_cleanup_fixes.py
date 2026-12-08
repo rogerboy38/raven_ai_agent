@@ -268,9 +268,10 @@ class TestHookEntrypoints(unittest.TestCase):
     def test_lead_after_insert_enqueues(self):
         from raven_ai_agent.skills.crm_agent.agents import lead_enricher
         doc = types.SimpleNamespace(name="LEAD-001")
-        # TASKS-473b point 8: the hook runs only with AI Agent Settings.enabled = 1.
+        # TASKS-473b point 8: the hook runs only with AI Agent Settings.enabled = 1
+        # (TASKS-475e ruling 7: asked through hook_may_run).
         with patch.object(lead_enricher.frappe, "enqueue") as mock_enq, \
-                patch("raven_ai_agent.api.ai_settings.job_may_run", return_value=True):
+                patch("raven_ai_agent.api.ai_settings.hook_may_run", return_value=True):
             lead_enricher.on_lead_after_insert(doc)
         mock_enq.assert_called_once()
         kwargs = mock_enq.call_args.kwargs

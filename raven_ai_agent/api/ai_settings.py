@@ -100,6 +100,40 @@ def job_may_run() -> bool:
         return False
 
 
+# TASKS-475e ruling 7: while the settings cannot be read, each document hook
+# kind writes at most one Error Log row per hour per site, not one per save.
+HOOK_ROW_TTL = 3600  # seconds
+HOOK_ROW_KEY = "raven_ai_agent:settings_unreadable_row:{kind}"
+
+
+def _first_hook_row_this_hour(kind: str) -> bool:
+    """True when this hook kind has written no settings row in the last hour
+    (and marks it now). One atomic Redis SET NX EX on the site's own key
+    (``frappe.cache.make_key``). A cache that fails answers True: the row is
+    written (fail visible)."""
+    try:
+        cache = frappe.cache
+        key = cache.make_key(HOOK_ROW_KEY.format(kind=kind))
+        return cache.set(key, 1, ex=HOOK_ROW_TTL, nx=True) is not None
+    except Exception:
+        return True
+
+
+def hook_may_run(kind: str) -> bool:
+    """``job_may_run`` for the Lead, Opportunity and Communication hooks.
+
+    True only when ``enabled`` is 1. Off: False. A switch that cannot be
+    read: False, and the one Error Log row (E.4) only when this ``kind`` has
+    written none in the last hour (TASKS-475e ruling 7). The save goes on.
+    """
+    try:
+        return is_enabled()
+    except AISettingsUnavailable as exc:
+        if _first_hook_row_this_hour(kind):
+            report_settings_failure(exc)
+        return False
+
+
 def daily_summary_may_run() -> bool:
     """TASKS-473b (a): the daily summary job runs only when ``enabled`` is 1
     AND ``daily_summary_enabled`` is 1.

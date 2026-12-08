@@ -150,10 +150,11 @@ def on_lead_after_insert(doc, method=None):
     TASKS-473b point 8: AI Agent Settings.enabled first. Off: nothing is
     queued or run. Settings that cannot be read: one Error Log row (E.4),
     nothing else; the Lead is saved either way.
+    TASKS-475e ruling 7: at most one such row per hour (``hook_may_run``).
     """
     from raven_ai_agent.api import ai_settings
 
-    if not ai_settings.job_may_run():
+    if not ai_settings.hook_may_run("lead"):
         return
     try:
         frappe.enqueue(
