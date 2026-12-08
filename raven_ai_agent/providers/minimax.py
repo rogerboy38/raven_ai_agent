@@ -149,9 +149,11 @@ class MiniMaxProvider(LLMProvider):
             "max_tokens": max_tokens
         }
         
-        # Debug logging
-        frappe.logger().debug(f"[MiniMax] Request URL: {url}")
-        frappe.logger().debug(f"[MiniMax] Payload: {payload}")
+        # Debug logging: sizes only, never the prompt (TASKS-475e ruling 6)
+        frappe.logger().debug(
+            f"[MiniMax] request: model {model}, {len(formatted_messages)} messages, "
+            f"{sum(len(m['content']) for m in formatted_messages)} characters"
+        )
         
         with httpx.Client(timeout=60.0) as client:
             response = client.post(
@@ -163,14 +165,18 @@ class MiniMaxProvider(LLMProvider):
                 json=payload
             )
             
-            # Log response for debugging. On 404 MiniMax names the model in
-            # the body ("... is no longer available"), so surface that body
-            # instead of a bare HTTPStatusError - it is the whole diagnosis.
+            # On 404 MiniMax names the model in the body ("... is no longer
+            # available"), so raise an error naming the model instead of a
+            # bare HTTPStatusError - it is the whole diagnosis.
             if response.status_code != 200:
-                frappe.logger().error(f"[MiniMax] Error {response.status_code}: {response.text}")
+                # TASKS-475e ruling 6: status and body size only, never the
+                # body (it can echo the prompt), in the log and the error.
+                frappe.logger().error(
+                    f"[MiniMax] Error {response.status_code} ({len(response.content)} bytes)"
+                )
                 if response.status_code == 404:
                     raise ProviderHTTPError(
-                        f"MiniMax model {model!r} is not available (HTTP 404): {response.text[:300]}",
+                        f"MiniMax model {model!r} is not available (HTTP 404)",
                         404,
                     )
                 response.raise_for_status()
@@ -178,7 +184,8 @@ class MiniMaxProvider(LLMProvider):
             
             # Check for API-level errors
             if "error" in data:
-                raise Exception(f"MiniMax API error: {data['error']}")
+                # TASKS-475e ruling 6: not the error text (response content)
+                raise Exception("MiniMax API error (an error object in the response)")
             
             content = data["choices"][0]["message"]["content"]
             import re as _re
@@ -215,11 +222,14 @@ class MiniMaxProvider(LLMProvider):
                 # check the stream yields nothing and the caller sees an empty
                 # answer instead of an error.
                 if response.status_code != 200:
-                    body = response.read().decode("utf-8", "replace")
-                    frappe.logger().error(f"[MiniMax] Stream error {response.status_code}: {body}")
+                    # TASKS-475e ruling 6: status and body size only.
+                    size = len(response.read())
+                    frappe.logger().error(
+                        f"[MiniMax] Stream error {response.status_code} ({size} bytes)"
+                    )
                     raise ProviderHTTPError(
                         f"MiniMax model {model!r} is not available "
-                        f"(HTTP {response.status_code}): {body[:300]}",
+                        f"(HTTP {response.status_code})",
                         response.status_code,
                     )
                 for line in response.iter_lines():
