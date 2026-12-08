@@ -20,7 +20,7 @@ def _install_stubs():
     if "frappe" not in sys.modules:
         fake = types.ModuleType("frappe")
         fake.conf = {}
-        fake.logger = lambda: types.SimpleNamespace(debug=lambda *a, **kw: None,
+        fake.logger = lambda *a, **kw: types.SimpleNamespace(debug=lambda *a, **kw: None,
                                                   warning=lambda *a, **kw: None)
         fake.log_error = lambda *a, **kw: None
         pw = types.ModuleType("frappe.utils.password")

@@ -6,6 +6,7 @@ and auto-learning skill system.
 
 import frappe
 from raven_ai_agent.api import agent_role
+from raven_ai_agent.api.app_log import app_logger  # TASKS-475e ruling 6
 import json
 from typing import Optional, Dict, List
 
@@ -56,7 +57,7 @@ class RaymondLucyAgentV2:
             if provider_override.strip().lower() in in_use:
                 provider_name = provider_override.strip().lower()
             else:
-                frappe.logger().warning(
+                app_logger().warning(
                     "[AI Agent V2] provider override ignored: not the default or fallback provider")
         
         self.cost_monitor = CostMonitor()
@@ -93,14 +94,14 @@ class RaymondLucyAgentV2:
                 settings=self.settings,
                 factory=get_provider,
             )
-            frappe.logger().info(f"[AI Agent V2] Using provider: {provider_name}")
+            app_logger().info(f"[AI Agent V2] Using provider: {provider_name}")
         except Exception as e:
             self._provider_build_failures.append((provider_name.lower(), e))
             # Fallback to configured fallback provider
             fallback = self.settings.get("fallback_provider")
             if fallback and fallback != provider_name:
                 try:
-                    frappe.logger().warning(f"[AI Agent V2] Primary provider failed, using fallback: {fallback}")
+                    app_logger().warning(f"[AI Agent V2] Primary provider failed, using fallback: {fallback}")
                     # Already the fallback: a failing call is final.
                     self.provider = FallbackProvider(
                         get_provider(fallback.lower(), self.settings),
@@ -116,7 +117,7 @@ class RaymondLucyAgentV2:
                 self._provider_error = str(e)
         if self._provider_error:
             # Lazy failure: skills, help and other non-LLM paths must still work.
-            frappe.logger().warning(
+            app_logger().warning(
                 f"[AI Agent V2] No LLM provider available (deferred): {self._provider_error}"
             )
         
@@ -423,7 +424,8 @@ class RaymondLucyAgentV2:
             # Sanitize: never leak raw provider errors (API keys echoes,
             # HTTP bodies) into chat. The Error Log rows carry e.ref.
             ref = e.ref
-            frappe.logger().error(f"[AI Agent V2] provider failure ref={ref}")
+            # TASKS-475e ruling 6: the named logger, no request form
+            app_logger().error(f"[AI Agent V2] provider failure ref={ref}")
             try:
                 from raven_ai_agent.bug_reporter.collector import capture
 

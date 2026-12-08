@@ -22,6 +22,7 @@ import httpx
 from typing import Dict, List, Optional, Generator
 from .base import LLMProvider, ProviderHTTPError
 from ._secrets import resolve_secret
+from raven_ai_agent.api.app_log import app_logger  # TASKS-475e ruling 6: no request form
 
 
 class MiniMaxProvider(LLMProvider):
@@ -93,7 +94,7 @@ class MiniMaxProvider(LLMProvider):
         if configured and configured in self.MODELS:
             return configured
         if configured:
-            frappe.logger().warning(
+            app_logger().warning(
                 f"[MiniMax] model {configured!r} is retired or unknown; "
                 f"using {self.DEFAULT_MODEL}"
             )
@@ -150,7 +151,7 @@ class MiniMaxProvider(LLMProvider):
         }
         
         # Debug logging: sizes only, never the prompt (TASKS-475e ruling 6)
-        frappe.logger().debug(
+        app_logger().debug(
             f"[MiniMax] request: model {model}, {len(formatted_messages)} messages, "
             f"{sum(len(m['content']) for m in formatted_messages)} characters"
         )
@@ -171,7 +172,7 @@ class MiniMaxProvider(LLMProvider):
             if response.status_code != 200:
                 # TASKS-475e ruling 6: status and body size only, never the
                 # body (it can echo the prompt), in the log and the error.
-                frappe.logger().error(
+                app_logger().error(
                     f"[MiniMax] Error {response.status_code} ({len(response.content)} bytes)"
                 )
                 if response.status_code == 404:
@@ -224,7 +225,7 @@ class MiniMaxProvider(LLMProvider):
                 if response.status_code != 200:
                     # TASKS-475e ruling 6: status and body size only.
                     size = len(response.read())
-                    frappe.logger().error(
+                    app_logger().error(
                         f"[MiniMax] Stream error {response.status_code} ({size} bytes)"
                     )
                     raise ProviderHTTPError(

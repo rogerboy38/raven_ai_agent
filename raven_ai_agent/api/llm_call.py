@@ -61,7 +61,9 @@ def log_provider_error(
             ),
         )
     except Exception:
-        frappe.logger().error(
+        from raven_ai_agent.api.app_log import app_logger  # TASKS-475e ruling 6
+
+        app_logger().error(
             f"[AI Agent] {PROVIDER_ERROR_TITLE} ({provider}, ref {ref})"
         )
     try:
