@@ -106,19 +106,11 @@ def validate(doc, method):
     # Validate at least one trigger is enabled
     if not any(row.enabled for row in doc.get("trigger_events", [])):
         frappe.throw("Please enable at least one trigger event", title="Configuration Error")
-        # In your hooks.py or custom app
-from frappe import whitelist
 
-@whitelist(allow_guest=True)
-def create_installation_project(payload):
-    """Create project in Project Management tool"""
-    project = frappe.get_doc({
-        'doctype': 'Project',
-        'project_name': f"Installation - {payload['customer']}",
-        'expected_start_date': payload['delivery_date'],
-        'sales_order': payload['name']
-    }).insert()
-    
+# TASKS-475e ruling 3: the guest create_installation_project is removed (no
+# longer web-callable, and nothing in the app, its JS, hooks or fixtures, or
+# the other bench apps called it).
+
 # In hooks.py
 def handle_sales_order(doc, method):
     if doc.doctype == 'Sales Order' and doc.workflow_state == 'Submitted':

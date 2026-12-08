@@ -113,7 +113,6 @@ TABLE = {
     "raven_ai_agent.api.raven_v2_functions:search_memories": AGENT,
     "raven_ai_agent.api.raven_v2_functions:store_memory": AGENT,
     "raven_ai_agent.api.raven_v2_functions:submit_bom_creator": AGENT,
-    "raven_ai_agent.api.raven_webhook_handler:create_installation_project": GUEST,
     "raven_ai_agent.api.raven_webhook_handler:handle": GUEST,
     "raven_ai_agent.api.raven_webhook_handler:handle_webhook": GUEST,
     "raven_ai_agent.api.sales_invoice_upload:upload_pedimento": AGENT,
@@ -398,12 +397,13 @@ def _all_defs():
 class TestWalker:
     def test_the_walker_sees_the_whole_package(self):
         found = _walk()
-        # 114 whitelisted functions (118 at 6836913c, minus git_pull and
+        # 113 whitelisted functions (118 at 6836913c, minus git_pull and
         # deploy_raven, minus handle_sales_order_webhook: TASKS-475d ruling
         # (b), minus the shadowed first sales_order_webhook.handler:
-        # TASKS-475e ruling 2), each defined once.
-        assert len(found) == 114
-        assert len({k for k, *_ in found}) == 114
+        # TASKS-475e ruling 2, minus create_installation_project: TASKS-475e
+        # ruling 3), each defined once.
+        assert len(found) == 113
+        assert len({k for k, *_ in found}) == 113
 
     def test_every_whitelisted_function_is_declared_and_every_declared_one_exists(self):
         counts = Counter(k for k, *_ in _walk())
