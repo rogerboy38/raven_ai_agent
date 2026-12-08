@@ -26,6 +26,14 @@ walks every ``@frappe.whitelist`` and holds the table of classes.
 
 TASKS-475c rulings 1 and 2: ``require_read(doctype, name)`` refuses (403) a
 caller who may not read that one document.
+
+TASKS-475d ruling 3: a missing document and a refused one get the same
+answer. Frappe's permission check on a document name loads the document, and
+for a missing one ``frappe.throw``s "<DocType> <name> not found", which also
+queues that sentence in ``frappe.local.message_log`` (it would reach the
+caller as ``_server_messages``). ``may`` takes out whatever the check queued,
+so the refusal leaves the same status, sentence, ``exc_type`` and
+``_server_messages`` whether the document is missing or refused.
 """
 
 import frappe
@@ -109,21 +117,55 @@ def require_system_manager() -> None:
         refuse(SYSTEM_MANAGER_REFUSAL)
 
 
-def require_read(doctype: str, name) -> None:
-    """Refuse (403) a caller without read permission on that one document
-    (TASKS-475c rulings 1 and 2).
+def _messages_shown():
+    """How many entries ``frappe.local.message_log`` holds now; None when it
+    holds no list."""
+    try:
+        log = frappe.local.message_log
+    except Exception:
+        return None
+    return len(log) if isinstance(log, list) else None
+
+
+def _forget_messages_since(shown) -> None:
+    """Trim ``frappe.local.message_log`` back to its first ``shown`` entries."""
+    if shown is None:
+        return
+    try:
+        log = frappe.local.message_log
+        if isinstance(log, list) and len(log) > shown:
+            del log[shown:]
+    except Exception:
+        pass
+
+
+def may(doctype: str, name, ptype: str) -> bool:
+    """True only when Frappe answers exactly True to ``ptype`` on that one
+    document.
 
     A name that is empty or not a string counts as no permission (an empty
     one would otherwise ask only the DocType-level permission), and so do a
-    document that does not exist and a check that fails.
+    document that does not exist and a check that fails. TASKS-475d ruling 3:
+    any message the check queued (Frappe's "not found" for a missing
+    document) is taken out again, so nothing tells a missing document from a
+    refused one.
     """
-    allowed = False
-    if isinstance(name, str) and name:
-        try:
-            allowed = frappe.has_permission(doctype, "read", doc=name) is True
-        except Exception:
-            allowed = False
-    if not allowed:
+    if not (isinstance(name, str) and name):
+        return False
+    shown = _messages_shown()
+    try:
+        return frappe.has_permission(doctype, ptype, doc=name) is True
+    except Exception:
+        return False
+    finally:
+        _forget_messages_since(shown)
+
+
+def require_read(doctype: str, name) -> None:
+    """Refuse (403) a caller without read permission on that one document
+    (TASKS-475c rulings 1 and 2; see ``may``). A missing document gets the
+    same answer (TASKS-475d ruling 3)."""
+    if not may(doctype, name, "read"):
         refuse(READ_REFUSAL.format(doctype=doctype))
 
 
