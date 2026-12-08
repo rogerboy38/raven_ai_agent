@@ -30,7 +30,7 @@ def fix_invoice_debit_to(invoice_name, new_debit_to):
     Returns:
         dict with success status and message
     """
-    agent_role.require_system_manager()  # TASKS-475d ruling 1
+    agent_role.require_system_or_accounts_manager()  # TASKS-475d ruling (a)
     # Permission check
     if not frappe.has_permission("Sales Invoice", "write"):
         frappe.throw("You don't have permission to modify Sales Invoices")
@@ -104,6 +104,8 @@ def repost_invoice_gl(invoice_name):
     """Trigger GL entry creation for a submitted Sales Invoice with 0 GL entries.
     
     After fixing debit_to, this re-runs the GL entry posting logic.
+
+    Requires System Manager or Accounts Manager role
     
     Args:
         invoice_name: Sales Invoice name
@@ -111,7 +113,7 @@ def repost_invoice_gl(invoice_name):
     Returns:
         dict with success status and GL entry count
     """
-    agent_role.require_system_manager()  # TASKS-475d ruling 1
+    agent_role.require_system_or_accounts_manager()  # TASKS-475d ruling (a)
     if not frappe.has_permission("Sales Invoice", "write"):
         frappe.throw("You don't have permission to modify Sales Invoices")
     

@@ -4,9 +4,13 @@
   web-callable (no ``@frappe.whitelist``): command line only.
 - The migration fixer's APIs, ``utils.bom_migration.import_bom`` and the bug
   reporter's two setup calls require System Manager; so do (TASKS-475d
-  ruling 1) ``api_force_fix_bom``, ``git_status``, the two invoice fixers,
-  ``api_clear_cache`` and the bug ``acknowledge``
-  (``agent_role.require_system_manager``; AI Agent User alone is refused).
+  ruling 1) ``api_force_fix_bom``, ``git_status``, ``api_clear_cache`` and
+  the bug ``acknowledge`` (``agent_role.require_system_manager``; AI Agent
+  User alone is refused).
+- TASKS-475d ruling (a): the two invoice fixers (``fix_invoice_debit_to``,
+  ``repost_invoice_gl``) are a third class: System Manager OR Accounts
+  Manager (``agent_role.require_system_or_accounts_manager``; AI Agent User
+  alone is refused).
 - Every other non-guest whitelisted function requires AI Agent User or
   System Manager (``agent_role.require_agent_role``; consolidation keeps its
   475b ``consolidation_scope``, which checks the role first).
@@ -53,6 +57,8 @@ ROLE = "AI Agent User"
 SM = "System Manager"
 
 AGENT, SMGR, GUEST = "agent", "sm", "guest"
+ACCT = "sm_or_accounts"  # TASKS-475d ruling (a)
+AM = "Accounts Manager"
 
 # module:function -> class. The reply's table.
 TABLE = {
@@ -63,8 +69,8 @@ TABLE = {
     "raven_ai_agent.agents.bom_creator_agent:submit_bom_creator": AGENT,
     "raven_ai_agent.agents.bom_creator_agent:validate_bom_creator": AGENT,
     "raven_ai_agent.api.account_utils:discover_customer_account": AGENT,
-    "raven_ai_agent.api.account_utils:fix_invoice_debit_to": SMGR,  # TASKS-475d ruling 1
-    "raven_ai_agent.api.account_utils:repost_invoice_gl": SMGR,  # TASKS-475d ruling 1
+    "raven_ai_agent.api.account_utils:fix_invoice_debit_to": ACCT,  # TASKS-475d ruling (a)
+    "raven_ai_agent.api.account_utils:repost_invoice_gl": ACCT,  # TASKS-475d ruling (a)
     "raven_ai_agent.api.agent:handle_raven_message": AGENT,
     "raven_ai_agent.api.agent:process_message": AGENT,
     "raven_ai_agent.api.agent_v2:get_available_providers": AGENT,
@@ -269,7 +275,11 @@ SPLITS = {
     ],
 }
 
-CHECK_OF = {AGENT: "require_agent_role", SMGR: "require_system_manager"}
+CHECK_OF = {
+    AGENT: "require_agent_role",
+    SMGR: "require_system_manager",
+    ACCT: "require_system_or_accounts_manager",
+}
 
 
 # ----------------------------------------------------------------- walker --
@@ -457,7 +467,9 @@ class TestWalker:
         """Every dotted path the app hands to Frappe (hooks.py strings and
         ``frappe.enqueue("...")`` in the code) names no checked whitelisted
         function: those run as the user who triggered them."""
-        checked = {k.replace(":", ".") for k, c in TABLE.items() if c in (AGENT, SMGR)}
+        checked = {
+            k.replace(":", ".") for k, c in TABLE.items() if c in (AGENT, SMGR, ACCT)
+        }
         paths = []
         for path in list(_production_files()):
             src = open(path, encoding="utf-8").read()
@@ -625,6 +637,14 @@ MODULES_FIRST = MODULES[0]
 ALLOWED_READS = {"get_roles", "msgprint", "PermissionError"}
 
 
+def _expected_refusal(agent_role, key):
+    return {
+        AGENT: agent_role.ROLE_REFUSAL,
+        SMGR: agent_role.SYSTEM_MANAGER_REFUSAL,
+        ACCT: agent_role.ACCOUNTS_REFUSAL,
+    }[TABLE[key]]
+
+
 class TestRefusalComesFirst:
     @pytest.mark.parametrize("key", NON_GUEST)
     def test_a_caller_without_the_role_gets_403_before_any_read(self, monkeypatch, key):
@@ -634,10 +654,7 @@ class TestRefusalComesFirst:
         fn = getattr(mod, fn_name)
         from raven_ai_agent.api import agent_role
 
-        if TABLE[key] == AGENT:
-            expected = agent_role.ROLE_REFUSAL
-        else:
-            expected = agent_role.SYSTEM_MANAGER_REFUSAL
+        expected = _expected_refusal(agent_role, key)
         del reads[:]
         with pytest.raises(_PermissionError) as exc:
             fn(*_dummy_args(fn))
@@ -645,7 +662,9 @@ class TestRefusalComesFirst:
         assert set(reads) <= ALLOWED_READS, (key, reads)
         assert reads[0] == "get_roles", (key, reads)
 
-    @pytest.mark.parametrize("key", sorted(k for k, c in TABLE.items() if c == SMGR))
+    @pytest.mark.parametrize(
+        "key", sorted(k for k, c in TABLE.items() if c in (SMGR, ACCT))
+    )
     def test_ai_agent_user_alone_is_refused_by_the_system_manager_class(
         self, monkeypatch, key
     ):
@@ -658,7 +677,7 @@ class TestRefusalComesFirst:
         del reads[:]
         with pytest.raises(_PermissionError) as exc:
             fn(*_dummy_args(fn))
-        assert str(exc.value) == agent_role.SYSTEM_MANAGER_REFUSAL
+        assert str(exc.value) == _expected_refusal(agent_role, key)
         assert set(reads) <= ALLOWED_READS, (key, reads)
 
     def test_frappe_registers_exactly_the_table(self, monkeypatch):

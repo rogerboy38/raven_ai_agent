@@ -1,8 +1,11 @@
 """TASKS-475d ruling 1: six functions move from AI Agent User to System
 Manager.
 
+TASKS-475d ruling (a) then moved the two invoice fixers to System Manager OR
+Accounts Manager (``tests/test_t475d_ra_accounts_manager.py``); the four
+below stay System Manager only.
+
 ``api.bom_fixer.api_force_fix_bom``, ``api.webhook.git_status``,
-``api.account_utils.fix_invoice_debit_to`` and ``repost_invoice_gl``,
 ``api.cache_layer.api_clear_cache`` and the Raven Agent Bug module's
 ``acknowledge`` start with ``agent_role.require_system_manager()``: a caller
 holding AI Agent User alone (or no role) gets the 403 with the System
@@ -10,8 +13,9 @@ Manager sentence before any other ``frappe`` read; a System Manager passes
 the check.
 
 The walker (``test_t475c_r3_whitelist_lock``) holds the class of every
-whitelisted function; this file pins these six to the System Manager class
-so a later edit of that table cannot quietly move them back.
+whitelisted function; this file pins these four to the System Manager class
+so a later edit of that table cannot quietly move them back. An Accounts
+Manager (without System Manager) is refused by these four.
 
 DB-free (tests/conftest.py mocks frappe); nothing reaches a network.
 """
@@ -36,11 +40,9 @@ from test_t475c_r3_whitelist_lock import (
     _recording_frappe,
 )
 
-SIX = {
+FOUR = {
     "raven_ai_agent.api.bom_fixer:api_force_fix_bom": "api/bom_fixer.py",
     "raven_ai_agent.api.webhook:git_status": "api/webhook.py",
-    "raven_ai_agent.api.account_utils:fix_invoice_debit_to": "api/account_utils.py",
-    "raven_ai_agent.api.account_utils:repost_invoice_gl": "api/account_utils.py",
     "raven_ai_agent.api.cache_layer:api_clear_cache": "api/cache_layer.py",
     "raven_ai_agent.raven_ai_agent.doctype.raven_agent_bug.raven_agent_bug:acknowledge": (
         "raven_ai_agent/doctype/raven_agent_bug/raven_agent_bug.py"
@@ -49,20 +51,20 @@ SIX = {
 
 
 def test_the_six_are_system_manager_in_the_table():
-    assert {k: TABLE[k] for k in SIX} == {k: SMGR for k in SIX}
+    assert {k: TABLE[k] for k in FOUR} == {k: SMGR for k in FOUR}
 
 
-@pytest.mark.parametrize("key", sorted(SIX))
+@pytest.mark.parametrize("key", sorted(FOUR))
 def test_the_first_statement_is_require_system_manager(key):
     name = key.split(":")[1]
-    tree = ast.parse(open(os.path.join(PKG, SIX[key]), encoding="utf-8").read())
+    tree = ast.parse(open(os.path.join(PKG, FOUR[key]), encoding="utf-8").read())
     [fn] = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == name]
     first = _body_after_docstring(fn)[0]
     assert ast.unparse(first) == "agent_role.require_system_manager()"
 
 
-@pytest.mark.parametrize("roles", [[ROLE], ["Employee"], []])
-@pytest.mark.parametrize("key", sorted(SIX))
+@pytest.mark.parametrize("roles", [[ROLE], ["Employee"], [], ["Accounts Manager"]])
+@pytest.mark.parametrize("key", sorted(FOUR))
 def test_without_system_manager_403_before_any_read(monkeypatch, key, roles):
     rec, reads, _ = _recording_frappe(roles=roles)
     mod_name, fn_name = key.split(":")

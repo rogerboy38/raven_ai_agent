@@ -35,6 +35,10 @@ caller as ``_server_messages``). ``may`` takes out whatever the check queued,
 so the refusal leaves the same status, sentence, ``exc_type`` and
 ``_server_messages`` whether the document is missing or refused.
 
+TASKS-475d ruling (a): the two invoice fixers accept System Manager OR
+Accounts Manager (``require_system_or_accounts_manager``); the other System
+Manager functions stay System Manager only.
+
 TASKS-475d ruling 2: PO extraction needs WRITE permission on the Sales
 Order (``require_write``) and a File attached to that Sales Order
 (``require_attached``); every extraction refusal is the one sentence
@@ -46,6 +50,7 @@ import frappe
 
 AGENT_ROLE = "AI Agent User"
 SYSTEM_MANAGER = "System Manager"
+ACCOUNTS_MANAGER = "Accounts Manager"
 
 ROLE_REFUSAL = (
     "You need the AI Agent User role (or System Manager) to use this. / "
@@ -58,6 +63,10 @@ OTHER_USER_REFUSAL = (
 SYSTEM_MANAGER_REFUSAL = (
     "You need the System Manager role to use this. / "
     "Necesita el rol System Manager para usar esto."
+)
+ACCOUNTS_REFUSAL = (
+    "You need the System Manager or Accounts Manager role to use this. / "
+    "Necesita el rol System Manager o Accounts Manager para usar esto."
 )
 READ_REFUSAL = (
     "You do not have permission to read this {doctype}. / "
@@ -129,6 +138,17 @@ def require_system_manager() -> None:
     """
     if not is_system_manager():
         refuse(SYSTEM_MANAGER_REFUSAL)
+
+
+def require_system_or_accounts_manager() -> None:
+    """Refuse (403) a caller holding neither System Manager nor Accounts
+    Manager (TASKS-475d ruling (a): the two invoice fixers).
+
+    AI Agent User alone does not pass.
+    """
+    roles = _caller_roles()
+    if SYSTEM_MANAGER not in roles and ACCOUNTS_MANAGER not in roles:
+        refuse(ACCOUNTS_REFUSAL)
 
 
 def _messages_shown():
