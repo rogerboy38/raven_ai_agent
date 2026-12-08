@@ -9,77 +9,56 @@ import hmac
 import hashlib
 
 # ============================================================
-# Handler 1: sales_order_webhook.handler
+# Handler: sales_order_webhook.handler (Sales Order Webhook Handler)
 # ============================================================
 
 import frappe
 import hmac
 import hashlib
 
-@frappe.whitelist(allow_guest=True)
-def handler():
-    # 1. Verify the webhook secret (from Raven Webhook Handler)
-    webhook_config = frappe.get_doc("Raven Webhook Handler", "Sales Order Webhook")  # Replace with your Webhook Handler name
-    secret = webhook_config.get_password("secret_key")  # Gets the encrypted secret
-    
-    # 2. Validate HMAC signature
-    received_signature = frappe.get_request_header("X-Raven-Signature")
-    payload = frappe.request.get_data(as_text=True)
-    
-    computed_signature = hmac.new(
-        secret.encode("utf-8"),
-        payload.encode("utf-8"),
-        hashlib.sha256
-    ).hexdigest()
-    
-    if not hmac.compare_digest(received_signature, computed_signature):
-        frappe.throw("Invalid signature", frappe.AuthenticationError)
-    
-    # 3. Process the Sales Order data
-    data = frappe.parse_json(payload)
-    sales_order = data.get("doc")  # Contains the full Sales Order data
-    
-    if sales_order.get("docstatus") == 1:  # Submitted SO
-        # Example: Create a Project from the Sales Order
-        project = frappe.get_doc({
-            "doctype": "Project",
-            "project_name": f"Installation - {sales_order.get('name')}",
-            "sales_order": sales_order.get("name"),
-            "expected_start_date": sales_order.get("delivery_date")
-        }).insert()
-        
-        frappe.db.commit()
-        
-        return {"success": True, "project_id": project.name}
-    
-    return {"success": False, "error": "Sales Order not submitted"}
+# TASKS-475e ruling 2: the guest endpoint refuses unless signed. Its own
+# secret (the site config's ``so_webhook_secret``, as before) absent, empty,
+# blank or not a string -> 503 (nothing else read); then the ``X-Signature``
+# header must equal the HMAC-SHA256 hex of the raw body (its scheme as
+# before), compared in constant time by the relay's own code
+# (api/openai_webhook.py ``_signature_ok``), missing or wrong -> 401. Both
+# refusals go through the relay's ``_refuse``: no Error Log row, no message,
+# no throw. Only then is the body parsed. The module used to define
+# ``handler`` twice; the first (shadowed, never served) definition is gone.
+from raven_ai_agent.api import openai_webhook as _relay
 
-# ============================================================
-# Handler 2: Sales Order Webhook Handler
-# ============================================================
+WEBHOOK_NOT_CONFIGURED = {"status": "refused", "reason": "webhook not configured"}
+WEBHOOK_UNSIGNED = {"status": "refused", "reason": "invalid signature"}
 
-import frappe
-import hmac
-import hashlib
+
+def _so_webhook_secret():
+    """The site's ``so_webhook_secret`` as bytes; None when it is not set."""
+    try:
+        secret = frappe.get_site_config().get("so_webhook_secret")
+    except Exception:
+        return None
+    if not isinstance(secret, str) or not secret.strip():
+        return None
+    return secret.encode("utf-8")
+
+
+def _unsigned_refusal():
+    """None for a signed request; else the refusal body (503 or 401)."""
+    secret = _so_webhook_secret()
+    if secret is None:
+        return _relay._refuse(503, WEBHOOK_NOT_CONFIGURED)
+    if not _relay._signature_ok(secret, frappe.request.get_data()):
+        return _relay._refuse(401, WEBHOOK_UNSIGNED)
+    return None
+
 
 @frappe.whitelist(allow_guest=True)
 def handler():
-    # 1. Verify signature
-    secret = frappe.get_site_config().so_webhook_secret
-    signature = frappe.get_request_header("X-Signature")
+    # 1. Verify signature (TASKS-475e ruling 2), before the body
+    refused = _unsigned_refusal()
+    if refused is not None:
+        return refused
     payload = frappe.request.get_data(as_text=True)
-    
-    if not secret:
-        frappe.throw("Webhook secret not configured")
-    
-    computed_sig = hmac.new(
-        secret.encode('utf-8'),
-        payload.encode('utf-8'),
-        hashlib.sha256
-    ).hexdigest()
-    
-    if not hmac.compare_digest(signature, computed_sig):
-        frappe.throw("Invalid signature", frappe.AuthenticationError)
 
     # 2. Process payload
     data = frappe.parse_json(payload)

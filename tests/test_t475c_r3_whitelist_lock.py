@@ -177,9 +177,10 @@ TABLE = {
     "raven_ai_agent.utils.vector_store:store_with_embedding": AGENT,
     "raven_ai_agent.utils.vector_store:vector_search": AGENT,
 }
-# The Sales Order webhook module defines ``handler`` twice (the second
-# shadows the first); both are guest endpoints.
-DEFINED_TWICE = {"raven_ai_agent.api.sales_order_webhook:handler": 2}
+# The Sales Order webhook module defined ``handler`` twice (the second
+# shadowed the first); TASKS-475e ruling 2 deleted the shadowed one, so no
+# whitelisted function is defined twice any more.
+DEFINED_TWICE = {}
 
 # Command line only: plain functions, not whitelisted.
 CLI_ONLY = {
@@ -397,10 +398,11 @@ def _all_defs():
 class TestWalker:
     def test_the_walker_sees_the_whole_package(self):
         found = _walk()
-        # 115 whitelisted functions at the head of this round (118 at
-        # 6836913c, minus git_pull and deploy_raven, minus
-        # handle_sales_order_webhook: TASKS-475d ruling (b)).
-        assert len(found) == 115
+        # 114 whitelisted functions (118 at 6836913c, minus git_pull and
+        # deploy_raven, minus handle_sales_order_webhook: TASKS-475d ruling
+        # (b), minus the shadowed first sales_order_webhook.handler:
+        # TASKS-475e ruling 2), each defined once.
+        assert len(found) == 114
         assert len({k for k, *_ in found}) == 114
 
     def test_every_whitelisted_function_is_declared_and_every_declared_one_exists(self):
