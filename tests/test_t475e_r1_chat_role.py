@@ -260,13 +260,18 @@ class TestNoRoleNoAccess:
         assert [r[2] for r in _replies(fm)] == [CHAT_REFUSAL]
 
     def test_a_reply_that_cannot_be_posted_writes_no_row(self, fm):
-        for bot in fm._r1["bots"].values():
-            bot.send_message = MagicMock(side_effect=RuntimeError("down"))
-        fm.get_doc.side_effect = None
-        fm.get_doc.return_value = MagicMock(
-            insert=MagicMock(side_effect=RuntimeError("down"))
-        )
+        attempts = []
+
+        def get_doc(*args, **kw):
+            attempts.append(args[0] if args else None)
+            if args and args[0] == "Raven Bot":
+                raise RuntimeError("no bot")
+            return MagicMock(insert=MagicMock(side_effect=RuntimeError("down")))
+
+        fm.get_doc.side_effect = get_doc
         assert _run(fm, "@ai hello") == set()
+        # the raw insert was tried (and failed), and still no row
+        assert any(isinstance(a, dict) for a in attempts)
         fm.log_error.assert_not_called()
         fm.enqueue.assert_not_called()
 
