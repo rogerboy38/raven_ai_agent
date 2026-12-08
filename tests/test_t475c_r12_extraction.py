@@ -9,7 +9,10 @@
 (2) ``extract_po_from_attachment`` requires, after the role, read permission
     on that File and on that Sales Order (``frappe.has_permission(doctype,
     "read", doc=name)``); ``manual_extract`` and ``validate_po_against_so``
-    require read permission on that Sales Order. A refusal is HTTP 403 with
+    require read permission on that Sales Order. TASKS-475d ruling 2 turns
+    the Sales Order check of the two extraction entries into WRITE (and
+    adds the attachment check: ``test_t475d_r2_extraction_write.py``);
+    ``validate_po_against_so`` keeps read. A refusal is HTTP 403 with
     a bilingual sentence, before the switch and before any other read. A
     name that is empty or not a string, a document that does not exist or a
     check that fails count as no permission. ``manual_extract``'s File list
@@ -40,6 +43,9 @@ def fm(monkeypatch):
     state = types.SimpleNamespace(
         roles=[ROLE],
         readable={("File", "FILE-1"), ("Sales Order", "SO-1")},
+        # TASKS-475d ruling 2: write on the Sales Order; File -> attachment
+        writable={("Sales Order", "SO-1")},
+        attached={"FILE-1": ("Sales Order", "SO-1")},
         perm_raises=False,
         perm_value=None,
         enabled=1,
@@ -61,7 +67,16 @@ def fm(monkeypatch):
             raise frappe.DoesNotExistError(f"{doctype} {doc} not found")
         if state.perm_value is not None:
             return state.perm_value
+        if ptype == "write":
+            return (doctype, doc) in state.writable
         return (doctype, doc) in state.readable
+
+    def get_value(doctype, name, fields=None, *a, **kw):
+        state.order.append(("get_value", doctype))
+        if doctype != "File" or name not in state.attached:
+            return None
+        dt, dn = state.attached[name]
+        return {"attached_to_doctype": dt, "attached_to_name": dn}
 
     def gsv(doctype, field, *a, **kw):
         state.single_value_reads.append((doctype, field))
@@ -86,6 +101,7 @@ def fm(monkeypatch):
         frappe, "session", types.SimpleNamespace(user=UPLOADER), raising=False
     )
     monkeypatch.setattr(frappe.db, "get_single_value", MagicMock(side_effect=gsv))
+    monkeypatch.setattr(frappe.db, "get_value", MagicMock(side_effect=get_value))
     monkeypatch.setattr(
         frappe, "get_doc", MagicMock(side_effect=get_doc), raising=False
     )
@@ -211,27 +227,29 @@ class TestExtractNeedsReadOnFileAndSalesOrder:
         }
         assert job == [("FILE-1", "SO-1")]
         assert fm._r12.perm_calls == [
+            ("Sales Order", "write", "SO-1", None),  # TASKS-475d ruling 2
             ("File", "read", "FILE-1", None),
-            ("Sales Order", "read", "SO-1", None),
         ]
 
     @pytest.mark.parametrize(
-        "readable,doctype",
+        "readable,writable",
         [
-            ({("Sales Order", "SO-1")}, "File"),
-            ({("File", "FILE-1")}, "Sales Order"),
-            (set(), "File"),
+            ({("Sales Order", "SO-1")}, {("Sales Order", "SO-1")}),
+            ({("File", "FILE-1")}, set()),
+            (set(), set()),
         ],
     )
     def test_a_missing_read_is_403_before_the_switch_and_any_read(
-        self, fm, job, readable, doctype
+        self, fm, job, readable, writable
     ):
         from raven_ai_agent.api import po_extractor
 
         fm._r12.readable = readable
+        fm._r12.writable = writable
         with pytest.raises(fm.PermissionError) as exc:
             po_extractor.extract_po_from_attachment("FILE-1", "SO-1")
-        assert str(exc.value) == _refusals().READ_REFUSAL.format(doctype=doctype)
+        # TASKS-475d rulings 2 and 3: one sentence for every extraction refusal
+        assert str(exc.value) == _refusals().EXTRACTION_REFUSAL
         assert job == []
         assert fm._r12.single_value_reads == []
         assert not fm.get_doc.called and not fm.get_single.called
@@ -301,7 +319,7 @@ class TestManualExtractNeedsReadOnTheSalesOrder:
         assert out["status"] == "queued"
         steps = [s for s, _ in fm._r12.order]
         assert steps[:3] == ["get_roles", "has_permission", "switch"]
-        assert fm._r12.perm_calls == [("Sales Order", "read", "SO-1", None)]
+        assert fm._r12.perm_calls == [("Sales Order", "write", "SO-1", None)]
         # the File list is Frappe's permission-checked get_list
         assert fm.get_list.call_args.args[0] == "File"
         assert "ignore_permissions" not in fm.get_list.call_args.kwargs
@@ -311,9 +329,10 @@ class TestManualExtractNeedsReadOnTheSalesOrder:
         from raven_ai_agent.api import po_extractor
 
         fm._r12.readable = {("File", "FILE-1")}
+        fm._r12.writable = set()
         with pytest.raises(fm.PermissionError) as exc:
             po_extractor.manual_extract("SO-1")
-        assert str(exc.value) == _refusals().READ_REFUSAL.format(doctype="Sales Order")
+        assert str(exc.value) == _refusals().EXTRACTION_REFUSAL
         assert fm._r12.single_value_reads == []
         assert not fm.get_list.called and not fm.enqueue.called
 

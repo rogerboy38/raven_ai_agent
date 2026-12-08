@@ -153,6 +153,11 @@ def fm(monkeypatch):
     monkeypatch.setattr(
         frappe, "has_permission", MagicMock(return_value=True), raising=False
     )
+    # TASKS-475d ruling 2: and the File is attached to that Sales Order (the
+    # attachment rules are in test_t475d_r2_extraction_write.py).
+    from raven_ai_agent.api import agent_role
+
+    monkeypatch.setattr(agent_role, "is_attached_to", lambda *a: True)
     monkeypatch.setenv("OPENAI_API_KEY", "sk-env-TEST-R1")
     frappe._r1 = types.SimpleNamespace(state=state, doc=doc, saved=saved)
     return frappe

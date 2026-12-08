@@ -34,6 +34,12 @@ queues that sentence in ``frappe.local.message_log`` (it would reach the
 caller as ``_server_messages``). ``may`` takes out whatever the check queued,
 so the refusal leaves the same status, sentence, ``exc_type`` and
 ``_server_messages`` whether the document is missing or refused.
+
+TASKS-475d ruling 2: PO extraction needs WRITE permission on the Sales
+Order (``require_write``) and a File attached to that Sales Order
+(``require_attached``); every extraction refusal is the one sentence
+``EXTRACTION_REFUSAL``, so a refused, missing or elsewhere-attached File and
+a refused or missing Sales Order all answer alike.
 """
 
 import frappe
@@ -56,6 +62,14 @@ SYSTEM_MANAGER_REFUSAL = (
 READ_REFUSAL = (
     "You do not have permission to read this {doctype}. / "
     "No tiene permiso para leer este documento ({doctype})."
+)
+WRITE_REFUSAL = (
+    "You do not have permission to change this {doctype}. / "
+    "No tiene permiso para modificar este documento ({doctype})."
+)
+EXTRACTION_REFUSAL = (
+    "You may not run a purchase order extraction for this Sales Order. / "
+    "No puede ejecutar una extracción de orden de compra para esta orden de venta."
 )
 REFUSAL_TITLE = "Not permitted / No permitido"
 
@@ -161,12 +175,52 @@ def may(doctype: str, name, ptype: str) -> bool:
         _forget_messages_since(shown)
 
 
-def require_read(doctype: str, name) -> None:
+def require_read(doctype: str, name, refusal: str = None) -> None:
     """Refuse (403) a caller without read permission on that one document
     (TASKS-475c rulings 1 and 2; see ``may``). A missing document gets the
     same answer (TASKS-475d ruling 3)."""
     if not may(doctype, name, "read"):
-        refuse(READ_REFUSAL.format(doctype=doctype))
+        refuse(refusal or READ_REFUSAL.format(doctype=doctype))
+
+
+def require_write(doctype: str, name, refusal: str = None) -> None:
+    """Refuse (403) a caller without write permission on that one document
+    (TASKS-475d ruling 2; see ``may``)."""
+    if not may(doctype, name, "write"):
+        refuse(refusal or WRITE_REFUSAL.format(doctype=doctype))
+
+
+def is_attached_to(file_name, doctype: str, name) -> bool:
+    """True only when the File ``file_name`` exists and is attached to
+    exactly that document (``attached_to_doctype`` and ``attached_to_name``
+    both equal). Any message the read queued is taken out (ruling 3)."""
+    if not all(isinstance(v, str) and v for v in (file_name, doctype, name)):
+        return False
+    shown = _messages_shown()
+    try:
+        row = frappe.db.get_value(
+            "File",
+            file_name,
+            ["attached_to_doctype", "attached_to_name"],
+            as_dict=True,
+        )
+    except Exception:
+        return False
+    finally:
+        _forget_messages_since(shown)
+    if not row:
+        return False
+    return (
+        row.get("attached_to_doctype") == doctype
+        and row.get("attached_to_name") == name
+    )
+
+
+def require_attached(file_name, doctype: str, name, refusal: str) -> None:
+    """Refuse (403) unless the File is attached to that one document
+    (TASKS-475d ruling 2)."""
+    if not is_attached_to(file_name, doctype, name):
+        refuse(refusal)
 
 
 def consolidation_scope(user=None):

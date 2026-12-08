@@ -76,14 +76,20 @@ def extract_po_from_attachment(file_docname, sales_order_name):
 
     TASKS-475b ruling 1: the caller must hold AI Agent User or System
     Manager; checked first, before the switch and any read (403 otherwise).
-    TASKS-475c ruling 2: then read permission on that File and that Sales
-    Order.
+    TASKS-475d ruling 2: then write permission on that Sales Order, read
+    permission on that File, and that File attached to that Sales Order.
     """
     agent_role.require_agent_role()
-    # TASKS-475c ruling 2: the caller must be able to read that File and that
-    # Sales Order (403 otherwise), before the switch and any other read.
-    agent_role.require_read("File", file_docname)
-    agent_role.require_read("Sales Order", sales_order_name)
+    # TASKS-475d rulings 2 and 3 (were 475c ruling 2's read checks): 403
+    # before the switch and before anything is read, written or queued. The
+    # File's attachment fields are read only after the Sales Order write and
+    # File read checks. One sentence for every refusal, so a missing, refused
+    # or elsewhere-attached File (or a missing or refused Sales Order) look
+    # the same.
+    refusal = agent_role.EXTRACTION_REFUSAL
+    agent_role.require_write("Sales Order", sales_order_name, refusal)
+    agent_role.require_read("File", file_docname, refusal)
+    agent_role.require_attached(file_docname, "Sales Order", sales_order_name, refusal)
     return run_po_extraction(file_docname, sales_order_name)
 
 
@@ -264,9 +270,12 @@ def manual_extract(sales_order_name):
     """
     # TASKS-475b ruling 1: the role first (403), before the switch.
     agent_role.require_agent_role()
-    # TASKS-475c ruling 2: read permission on that Sales Order, before the
-    # switch (its File list below is Frappe's permission-checked get_list).
-    agent_role.require_read("Sales Order", sales_order_name)
+    # TASKS-475d ruling 2 (was 475c's read): write permission on that Sales
+    # Order, before the switch (its File list below is Frappe's
+    # permission-checked get_list of that Sales Order's attachments).
+    agent_role.require_write(
+        "Sales Order", sales_order_name, agent_role.EXTRACTION_REFUSAL
+    )
     # TASKS-475 G.1: the switch next; off queues nothing.
     from raven_ai_agent.api import ai_settings
 
