@@ -216,7 +216,13 @@ class EnhancedSearch:
             
             return results
             
-        except (ImportError, Exception):
+        except Exception as exc:
+            # TASKS-475e ruling 4: AI Agent Settings that cannot be read are
+            # not a reason to answer from keyword search; the caller writes
+            # the one row and answers (semantic_search_api).
+            from raven_ai_agent.api import ai_settings
+            if isinstance(exc, ai_settings.AISettingsUnavailable):
+                raise
             # Fallback to scoring-based search
             return self.search_with_scoring(query, limit)
     
@@ -332,5 +338,9 @@ def semantic_search_api(user: str, query: str, limit: int = 5) -> List[Dict]:
     off = _switched_off()  # TASKS-472, second read, finding 3
     if off is not None:
         return off
+    from raven_ai_agent.api import ai_settings
     search = EnhancedSearch(user=user)
-    return search.semantic_search(query, limit)
+    try:
+        return search.semantic_search(query, limit)
+    except ai_settings.AISettingsUnavailable as exc:  # TASKS-475e ruling 4
+        return ai_settings.unreadable_api_response(exc)
