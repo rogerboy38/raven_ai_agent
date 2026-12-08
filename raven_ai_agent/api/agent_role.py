@@ -40,10 +40,12 @@ Accounts Manager (``require_system_or_accounts_manager``); the other System
 Manager functions stay System Manager only.
 
 TASKS-475d ruling 2: PO extraction needs WRITE permission on the Sales
-Order (``require_write``) and a File attached to that Sales Order
-(``require_attached``); every extraction refusal is the one sentence
-``EXTRACTION_REFUSAL``, so a refused, missing or elsewhere-attached File and
-a refused or missing Sales Order all answer alike.
+Order and a File attached to that Sales Order (``is_attached_to``); every
+extraction refusal is the one sentence ``EXTRACTION_REFUSAL``, so a refused,
+missing or elsewhere-attached File and a refused or missing Sales Order all
+answer alike. TASKS-475d (d): ``extract_po_from_attachment`` computes its
+checks as booleans (``may``, ``is_attached_to``) and raises from one
+``refuse`` line, so even Frappe's traceback is the same for every refusal.
 """
 
 import frappe
@@ -234,13 +236,6 @@ def is_attached_to(file_name, doctype: str, name) -> bool:
         row.get("attached_to_doctype") == doctype
         and row.get("attached_to_name") == name
     )
-
-
-def require_attached(file_name, doctype: str, name, refusal: str) -> None:
-    """Refuse (403) unless the File is attached to that one document
-    (TASKS-475d ruling 2)."""
-    if not is_attached_to(file_name, doctype, name):
-        refuse(refusal)
 
 
 def consolidation_scope(user=None):

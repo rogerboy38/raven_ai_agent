@@ -86,10 +86,18 @@ def extract_po_from_attachment(file_docname, sales_order_name):
     # File read checks. One sentence for every refusal, so a missing, refused
     # or elsewhere-attached File (or a missing or refused Sales Order) look
     # the same.
-    refusal = agent_role.EXTRACTION_REFUSAL
-    agent_role.require_write("Sales Order", sales_order_name, refusal)
-    agent_role.require_read("File", file_docname, refusal)
-    agent_role.require_attached(file_docname, "Sales Order", sales_order_name, refusal)
+    # TASKS-475d (d): the checks are booleans, in this order and
+    # short-circuiting (no File read when the Sales Order check fails, no
+    # attachment read when the File check fails), and every refusal is
+    # raised from the one line below, so Frappe's traceback (``exc``) is the
+    # same for every kind of refusal.
+    allowed = (
+        agent_role.may("Sales Order", sales_order_name, "write")
+        and agent_role.may("File", file_docname, "read")
+        and agent_role.is_attached_to(file_docname, "Sales Order", sales_order_name)
+    )
+    if not allowed:
+        agent_role.refuse(agent_role.EXTRACTION_REFUSAL)
     return run_po_extraction(file_docname, sales_order_name)
 
 
