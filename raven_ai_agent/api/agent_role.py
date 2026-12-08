@@ -83,6 +83,11 @@ EXTRACTION_REFUSAL = (
     "No puede ejecutar una extracción de orden de compra para esta orden de venta."
 )
 REFUSAL_TITLE = "Not permitted / No permitido"
+# TASKS-475e ruling 1: the one reply a chat author without the role gets.
+CHAT_REFUSAL = (
+    "You do not have access to the AI agent (role AI Agent User needed). / "
+    "No tiene acceso al agente de IA (se necesita el rol AI Agent User)."
+)
 
 
 def _caller_roles() -> frozenset:
@@ -103,6 +108,21 @@ def holds_agent_role() -> bool:
 
 def is_system_manager() -> bool:
     return SYSTEM_MANAGER in _caller_roles()
+
+
+def user_may_chat(user) -> bool:
+    """TASKS-475e ruling 1: True only when ``user`` (a Raven Message's
+    author) holds AI Agent User or System Manager. A user that is empty or
+    not a string, or roles that cannot be read, count as no access."""
+    if not (isinstance(user, str) and user):
+        return False
+    try:
+        roles = frappe.get_roles(user)
+    except Exception:
+        return False
+    if not isinstance(roles, (list, tuple, set, frozenset)):
+        return False
+    return AGENT_ROLE in roles or SYSTEM_MANAGER in roles
 
 
 def session_user():

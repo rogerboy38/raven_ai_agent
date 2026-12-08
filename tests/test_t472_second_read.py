@@ -11,6 +11,18 @@ from unittest.mock import MagicMock
 
 import pytest
 
+
+@pytest.fixture(autouse=True)
+def _author_holds_the_agent_role(monkeypatch):
+    """TASKS-475e ruling 1: the chat messages in this file come from an
+    AI Agent User (doc.owner), so they pass the role check and are routed."""
+    import frappe
+
+    monkeypatch.setattr(
+        frappe, "get_roles", lambda *a, **k: ["AI Agent User"], raising=False
+    )
+
+
 FAKE_PAT = "ghp_FAKE_TEST_TOKEN_0000"
 
 

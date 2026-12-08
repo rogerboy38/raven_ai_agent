@@ -508,6 +508,21 @@ def _reply_settings_unreadable(channel_id: str, exc) -> None:
     _insert_bot_message(channel_id, ai_settings.settings_unreadable_reply(ref))
 
 
+def _reply_no_access(channel_id: str) -> None:
+    """TASKS-475e ruling 1: the one bilingual "no access" reply, posted the
+    way the settings reply is (pipeline_v2._insert_bot_message: the first
+    Raven Bot of sales_order_bot, iot_sensor_bot). No Error Log row: a reply
+    that cannot be posted leaves one bench log line (its class only)."""
+    from raven_ai_agent.api.pipeline_v2 import _insert_bot_message
+
+    try:
+        _insert_bot_message(channel_id, agent_role.CHAT_REFUSAL)
+    except Exception as exc:
+        frappe.logger().warning(
+            f"[AI Agent] no-access reply not posted ({type(exc).__name__})"
+        )
+
+
 @frappe.whitelist()
 def process_message(message: str, conversation_history: str = None) -> Dict:
     """API endpoint for processing messages"""
@@ -570,6 +585,12 @@ def handle_raven_message_internal(doc=None, method=None):
         from raven_ai_agent.api import ai_settings
         try:
             if not ai_settings.is_enabled():
+                return
+            # TASKS-475e ruling 1: right after the Enabled gate, the message's
+            # author (doc.owner) must hold AI Agent User or System Manager.
+            # Without it: one bilingual "no access" reply, nothing else.
+            if not agent_role.user_may_chat(doc.owner):
+                _reply_no_access(doc.channel_id)
                 return
             ai_settings.load_settings()
         except ai_settings.AISettingsUnavailable as exc:

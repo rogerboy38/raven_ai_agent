@@ -9,6 +9,17 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def _author_holds_the_agent_role(monkeypatch):
+    """TASKS-475e ruling 1: the chat messages in this file come from an
+    AI Agent User (doc.owner), so they pass the role check and are routed."""
+    import frappe
+
+    monkeypatch.setattr(
+        frappe, "get_roles", lambda *a, **k: ["AI Agent User"], raising=False
+    )
+
+
 @pytest.fixture()
 def frappe_mock():
     import frappe
