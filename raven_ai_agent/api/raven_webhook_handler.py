@@ -14,8 +14,35 @@ from raven_ai_agent.api import error_rows
 from frappe import whitelist
 import frappe
 
+# TASKS-475d ruling 5: the two unsigned guest handlers (handle_webhook and
+# handle_sales_order_webhook) stay guest endpoints but refuse unless signed,
+# with the OpenAI relay's own scheme and code (api/openai_webhook.py): the
+# site config's ``webhook_secret`` absent -> 503 (nothing else read); then an
+# ``X-Signature`` header equal to the HMAC-SHA256 hex of the raw body
+# (constant-time compare), missing or wrong -> 401. Only then the handler's
+# own body runs. A refusal writes no row and shows no message.
+from raven_ai_agent.api import openai_webhook as _relay
+
+WEBHOOK_NOT_CONFIGURED = {"status": "refused", "reason": "webhook not configured"}
+WEBHOOK_UNSIGNED = {"status": "refused", "reason": "invalid signature"}
+
+
+def _unsigned_refusal():
+    """None for a signed request; else the refusal body (503 or 401)."""
+    secret = _relay._webhook_secret()
+    if secret is None:
+        return _relay._refuse(503, WEBHOOK_NOT_CONFIGURED)
+    payload = frappe.request.get_data()
+    if not _relay._signature_ok(secret, payload):
+        return _relay._refuse(401, WEBHOOK_UNSIGNED)
+    return None
+
+
 @frappe.whitelist(allow_guest=True)
 def handle_webhook(**kwargs):
+    refused = _unsigned_refusal()  # TASKS-475d ruling 5, before the body
+    if refused is not None:
+        return refused
     try:
         data = frappe.request.get_json()
         
@@ -56,6 +83,9 @@ from frappe import whitelist
 
 @whitelist(allow_guest=True)
 def handle_sales_order_webhook():
+    refused = _unsigned_refusal()  # TASKS-475d ruling 5, before the body
+    if refused is not None:
+        return refused
     # 1. Verify request
     verify_webhook()
     

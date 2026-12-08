@@ -369,7 +369,14 @@ def w_alexa_row():
 def w_webhook_handler_row():  # no message: Frappe used its with-context trace
     from raven_ai_agent.api import raven_webhook_handler
 
-    out = raven_webhook_handler.handle_webhook(message=QUERY)
+    # TASKS-475d ruling 5: a signed request reaches the body (the signature
+    # rules are in test_t475d_r5_guest_signature.py).
+    gate = raven_webhook_handler._unsigned_refusal
+    raven_webhook_handler._unsigned_refusal = lambda: None
+    try:
+        out = raven_webhook_handler.handle_webhook(message=QUERY)
+    finally:
+        raven_webhook_handler._unsigned_refusal = gate
     assert out["success"] is False
 
 
