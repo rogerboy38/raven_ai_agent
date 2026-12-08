@@ -1,8 +1,9 @@
 """TASKS-473 F.4: a bot answers only when it is addressed by its @mention.
 
 Triggers after F.4 (``api/agent.py``):
-- at the start of the message: ``@ai`` (V2 dispatch when Pipeline V2 is on,
-  else the legacy @ai routing), ``@payment``;
+- at the start of the message: ``@payment``; ``@ai`` was read there too
+  until TASKS-475e ruling 8 made it read anywhere (V2 dispatch when Pipeline
+  V2 is on, else the legacy @ai routing);
 - anywhere in the message: ``@sales_order_bot``, ``@sales_order_follow_up``,
   ``@rnd_bot``, ``@executive``, ``@iot``, ``@manufacturing``, ``@mfg``,
   ``@workflow``, ``@orchestrator``, ``@pipeline``.
@@ -137,6 +138,7 @@ MENTIONS = [
     ("@mfg status", {"mfg"}),
     ("@payment ACC-PAY-0001", {"payment"}),
     ("@ai payment ACC-PAY-0001", {"payment"}),
+    ("hello @ai", {"router"}),  # TASKS-475e ruling 8: @ai anywhere
     ("@workflow run", {"workflow"}),
     ("@orchestrator status", {"workflow"}),
     ("@pipeline status", {"workflow"}),
@@ -176,7 +178,8 @@ BARE_WORDS = [
     "x.@executive",
     "x.@iot_sensor_bot status",
     "@ai-bot status",
-    "hello @ai",
+    "mail x@ai.com",
+    "name@ai",
     "hello @payment",
     "@workflows run",
     "@pipelines status",

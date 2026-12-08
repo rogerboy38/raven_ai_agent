@@ -395,15 +395,17 @@ class RaymondLucyAgent(
 # TASKS-473 F.4: a bot answers only when it is addressed by its @mention. The
 # mentions handle_raven_message answers; each one is a branch of its routing
 # below, and a message that mentions none of them reaches no agent there.
-#   - read at the start of the message: @ai, @payment
-#   - read anywhere in the message: the named bots' handles
+#   - read at the start of the message: @payment
+#   - read anywhere in the message: @ai (TASKS-475e ruling 8) and the named
+#     bots' handles
 # A bare word ("iot", "executive", "manufacturing", inside a word or not)
 # routes nothing. A mention is "@" + handle as a whole token, any case: not
 # inside a word or an address ("@aircraft", "@iot_x", "x@iot", "@iot.invalid").
-_START_MENTIONS = ("ai", "payment")
+_START_MENTIONS = ("payment",)
 # "iot_sensor_bot" (second read, finding 3) is the IoT bot's own Raven name,
 # the mention Raven's @-picker inserts; it routes like "@iot".
 _BOT_MENTIONS = (
+    "ai",  # TASKS-475e ruling 8: anywhere, as the bot handles
     "sales_order_bot", "sales_order_follow_up", "rnd_bot", "executive", "iot",
     "iot_sensor_bot", "manufacturing", "mfg", "workflow", "orchestrator", "pipeline",
 )
@@ -421,6 +423,22 @@ def _mentions(plain_text: str, handle: str) -> bool:
 def _starts_with_mention(plain_text: str, handle: str) -> bool:
     """True when the text begins with the @mention of this handle."""
     return bool(_MENTION_RE[handle].match(plain_text or ""))
+
+
+# TASKS-475e ruling 8: the @ai mention (wherever it stands) and the spaces
+# after it, taken out of the text to give the query, as the bot handles are.
+_AI_MENTION_STRIP = re.compile(_MENTION_RE["ai"].pattern + r"[ \t]*", re.IGNORECASE)
+
+
+def _ai_query(plain_text: str) -> str:
+    """The text with every @ai mention removed, stripped: the @ai query."""
+    return _AI_MENTION_STRIP.sub("", plain_text or "").strip()
+
+
+# "@ai payment" (the @ai mention, then the word payment), wherever it stands.
+_AI_PAYMENT_STRIP = re.compile(
+    _MENTION_RE["ai"].pattern + r"[ \t]+payment[ \t]*", re.IGNORECASE
+)
 
 
 # Elements after which the plain text gets a line break (second read,
@@ -607,14 +625,14 @@ def handle_raven_message_internal(doc=None, method=None):
         # When AI Agent Settings.agent_pipeline_v2_enabled is on, @ai messages
         # are acknowledged instantly and processed by RaymondLucyAgentV2 in a
         # background job. Legacy pipeline below remains untouched when off.
-        if _starts_with_mention(plain_text, "ai"):
+        if _mentions(plain_text, "ai"):
             try:
                 from raven_ai_agent.api import pipeline_v2
                 if pipeline_v2.is_enabled():
                     pipeline_v2.dispatch(
                         message_name=doc.name,
                         channel_id=doc.channel_id,
-                        query=plain_text[3:].strip(),
+                        query=_ai_query(plain_text),
                         user=doc.owner,
                     )
                     return
@@ -628,8 +646,8 @@ def handle_raven_message_internal(doc=None, method=None):
         # ==================== PRE-PROCESSOR: Data Quality Scanner ====================
         # Run scanner FIRST for scan/validate commands - pre-flight validation
         # This bypasses routing complexity and ensures data quality checks run before operations
-        if _starts_with_mention(plain_text, "ai"):
-            query = plain_text[3:].strip()
+        if _mentions(plain_text, "ai"):
+            query = _ai_query(plain_text)
             q_lower = query.lower()
             
             # T141: COA validation -> coa_validator skill (before DQS grabs "validate")
@@ -672,7 +690,7 @@ def handle_raven_message_internal(doc=None, method=None):
         # ==================== END PRE-PROCESSOR ====================
 
         # Check for @ai trigger (now on plain text) — route to correct agent by intent
-        if _starts_with_mention(plain_text, "ai"):
+        if _mentions(plain_text, "ai"):
             # Detect intent to route to specialized agents
             q_lower = query.lower()
 
@@ -845,12 +863,9 @@ def handle_raven_message_internal(doc=None, method=None):
 
         # Check for @payment bot (also handles @ai payment)
         # Add support for @ai payment prefix - strip both prefixes
-        if plain_text.lower().startswith("@ai payment"):
-            # Handle @ai payment commands
-            query = plain_text
-            for tag in ["@ai payment", "@AI PAYMENT", "@Ai payment"]:
-                query = query.replace(tag, "")
-            query = query.strip()
+        if _AI_PAYMENT_STRIP.search(plain_text):
+            # Handle @ai payment commands (TASKS-475e ruling 8: anywhere)
+            query = _AI_PAYMENT_STRIP.sub("", plain_text).strip()
             if not query:
                 query = "help"
             bot_name = "payment_bot"
