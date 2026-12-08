@@ -196,7 +196,9 @@ class TestShape:
 
         assert raven_webhook_handler._relay is openai_webhook
         src = open(SRC, encoding="utf-8").read()
-        assert "hmac" not in src and "hashlib" not in src
+        # the HMAC itself is the relay's; ``hmac`` is imported only for
+        # ``handle``'s constant-time compare (TASKS-475d ruling (c))
+        assert "hmac.new" not in src and "hashlib" not in src
         tree = self._tree()
         [gate] = [
             n

@@ -22,6 +22,8 @@ import frappe
 # ``X-Signature`` header equal to the HMAC-SHA256 hex of the raw body
 # (constant-time compare), missing or wrong -> 401. Only then the handler's
 # own body runs. A refusal writes no row and shows no message.
+import hmac
+
 from raven_ai_agent.api import openai_webhook as _relay
 
 WEBHOOK_NOT_CONFIGURED = {"status": "refused", "reason": "webhook not configured"}
@@ -59,12 +61,37 @@ def handle_webhook(**kwargs):
 # Handler 2: Raven Webhook Handler Script
 # ============================================================
 
+# TASKS-475d ruling (c): ``handle`` keeps its own secret and header (the
+# site config's ``raven_webhook_secret``, the ``X-Raven-Secret`` header),
+# compared with the relay's constant-time compare (``hmac.compare_digest``,
+# as in api/openai_webhook.py), and refuses with the relay's ``_refuse``:
+# ``raven_webhook_secret`` unset, empty or blank -> 503 (nothing else read);
+# the header missing, empty or different -> 401. No request passes without a
+# secret. A refusal writes no row, shows no message and reads no body.
+def _raven_secret_refusal():
+    """None when the header carries the site's secret; else the refusal."""
+    try:
+        expected = getattr(frappe.get_conf(), "raven_webhook_secret", None)
+    except Exception:
+        expected = None
+    if not isinstance(expected, str) or not expected.strip():
+        return _relay._refuse(503, WEBHOOK_NOT_CONFIGURED)
+    try:
+        given = frappe.get_request_header("X-Raven-Secret")
+    except Exception:
+        given = None
+    if not isinstance(given, str) or not given:
+        return _relay._refuse(401, WEBHOOK_UNSIGNED)
+    if not hmac.compare_digest(given.encode("utf-8"), expected.encode("utf-8")):
+        return _relay._refuse(401, WEBHOOK_UNSIGNED)
+    return None
+
+
 @frappe.whitelist(allow_guest=True)
 def handle():
-    # Verify secret if needed
-    secret = frappe.get_request_header("X-Raven-Secret")
-    if secret != frappe.conf.raven_webhook_secret:
-        frappe.throw("Invalid secret", frappe.AuthenticationError)
+    refused = _raven_secret_refusal()  # TASKS-475d ruling (c), before the body
+    if refused is not None:
+        return refused
     
     data = frappe.request.get_json()
     # Process your webhook data here
