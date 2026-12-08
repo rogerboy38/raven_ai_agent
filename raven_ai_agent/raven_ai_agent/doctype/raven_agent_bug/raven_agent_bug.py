@@ -31,7 +31,7 @@ def acknowledge(name: str) -> dict:
     Sets autonomy_paused=0 and clears alarm flags.  Does NOT delete the
     record (history is valuable).
     """
-    agent_role.require_agent_role()
+    agent_role.require_system_manager()  # TASKS-475d ruling 1
     bug = frappe.get_doc("Raven Agent Bug", name)
     bug.autonomy_paused = 0
     bug.autonomy_paused_at = None

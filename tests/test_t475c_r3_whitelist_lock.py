@@ -3,7 +3,9 @@
 - ``api.webhook.git_pull`` and ``api.deploy.deploy_raven`` are no longer
   web-callable (no ``@frappe.whitelist``): command line only.
 - The migration fixer's APIs, ``utils.bom_migration.import_bom`` and the bug
-  reporter's two setup calls require System Manager
+  reporter's two setup calls require System Manager; so do (TASKS-475d
+  ruling 1) ``api_force_fix_bom``, ``git_status``, the two invoice fixers,
+  ``api_clear_cache`` and the bug ``acknowledge``
   (``agent_role.require_system_manager``; AI Agent User alone is refused).
 - Every other non-guest whitelisted function requires AI Agent User or
   System Manager (``agent_role.require_agent_role``; consolidation keeps its
@@ -61,8 +63,8 @@ TABLE = {
     "raven_ai_agent.agents.bom_creator_agent:submit_bom_creator": AGENT,
     "raven_ai_agent.agents.bom_creator_agent:validate_bom_creator": AGENT,
     "raven_ai_agent.api.account_utils:discover_customer_account": AGENT,
-    "raven_ai_agent.api.account_utils:fix_invoice_debit_to": AGENT,
-    "raven_ai_agent.api.account_utils:repost_invoice_gl": AGENT,
+    "raven_ai_agent.api.account_utils:fix_invoice_debit_to": SMGR,  # TASKS-475d ruling 1
+    "raven_ai_agent.api.account_utils:repost_invoice_gl": SMGR,  # TASKS-475d ruling 1
     "raven_ai_agent.api.agent:handle_raven_message": AGENT,
     "raven_ai_agent.api.agent:process_message": AGENT,
     "raven_ai_agent.api.agent_v2:get_available_providers": AGENT,
@@ -74,12 +76,12 @@ TABLE = {
     "raven_ai_agent.api.batch_sync:single_sync_so": AGENT,
     "raven_ai_agent.api.bom_fixer:api_check_and_fix_item": AGENT,
     "raven_ai_agent.api.bom_fixer:api_fix_multiple_items": AGENT,
-    "raven_ai_agent.api.bom_fixer:api_force_fix_bom": AGENT,
+    "raven_ai_agent.api.bom_fixer:api_force_fix_bom": SMGR,  # TASKS-475d ruling 1
     "raven_ai_agent.api.bom_helpers:create_work_order_from_bom": AGENT,
     "raven_ai_agent.api.bom_helpers:diagnose_and_fix_work_order": AGENT,
     "raven_ai_agent.api.bom_helpers:validate_and_fix_bom": AGENT,
     "raven_ai_agent.api.cache_layer:api_cache_stats": AGENT,
-    "raven_ai_agent.api.cache_layer:api_clear_cache": AGENT,
+    "raven_ai_agent.api.cache_layer:api_clear_cache": SMGR,  # TASKS-475d ruling 1
     "raven_ai_agent.api.channel_utils:diagnose_realtime_connection": AGENT,
     "raven_ai_agent.api.channel_utils:get_all_non_dm_channels": AGENT,
     "raven_ai_agent.api.channel_utils:get_channels_for_bot": AGENT,
@@ -115,7 +117,7 @@ TABLE = {
     "raven_ai_agent.api.tds_resolver:api_create_work_order_from_tds": AGENT,
     "raven_ai_agent.api.tds_resolver:api_create_work_orders_from_so_with_tds": AGENT,
     "raven_ai_agent.api.tds_resolver:api_resolve_tds_bom": AGENT,
-    "raven_ai_agent.api.webhook:git_status": AGENT,
+    "raven_ai_agent.api.webhook:git_status": SMGR,  # TASKS-475d ruling 1
     "raven_ai_agent.api.webhook:ping": AGENT,
     "raven_ai_agent.api.weight_api:get_device_config": AGENT,
     "raven_ai_agent.api.weight_api:get_weight_history": AGENT,
@@ -132,7 +134,7 @@ TABLE = {
     "raven_ai_agent.raven_ai_agent.api:get_latest_readings": AGENT,
     "raven_ai_agent.raven_ai_agent.api:submit_batch_readings": AGENT,
     "raven_ai_agent.raven_ai_agent.api:submit_sensor_reading": AGENT,
-    "raven_ai_agent.raven_ai_agent.doctype.raven_agent_bug.raven_agent_bug:acknowledge": AGENT,
+    "raven_ai_agent.raven_ai_agent.doctype.raven_agent_bug.raven_agent_bug:acknowledge": SMGR,  # TASKS-475d ruling 1
     "raven_ai_agent.skills.crm_agent.tools.activities:add_note": AGENT,
     "raven_ai_agent.skills.crm_agent.tools.activities:create_todo": AGENT,
     "raven_ai_agent.skills.crm_agent.tools.activities:schedule_event": AGENT,

@@ -122,7 +122,7 @@ def git_status(app_name: str = "raven_ai_agent") -> Dict:
     
     Returns current branch, commit, and any uncommitted changes.
     """
-    agent_role.require_agent_role()
+    agent_role.require_system_manager()  # TASKS-475d ruling 1
     allowed_apps = ["raven_ai_agent"]
     if app_name not in allowed_apps:
         return {

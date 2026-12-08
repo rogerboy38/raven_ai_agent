@@ -454,5 +454,5 @@ def api_fix_multiple_items(item_codes: str, auto_fix: bool = False) -> Dict:
 @frappe.whitelist()
 def api_force_fix_bom(bom_name: str, label_code: str) -> Dict:
     """API wrapper for force_fix_submitted_bom"""
-    agent_role.require_agent_role()
+    agent_role.require_system_manager()  # TASKS-475d ruling 1
     return force_fix_submitted_bom(bom_name, label_code)

@@ -288,7 +288,7 @@ def api_cache_stats() -> str:
 @frappe.whitelist()
 def api_clear_cache(namespace: str = None) -> str:
     """API endpoint to clear cache (specific namespace or all)."""
-    agent_role.require_agent_role()
+    agent_role.require_system_manager()  # TASKS-475d ruling 1
     if namespace and namespace in CACHE_TTL:
         cache_invalidate_namespace(namespace)
         return json.dumps({"status": "ok", "cleared": namespace})

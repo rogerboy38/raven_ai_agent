@@ -30,7 +30,7 @@ def fix_invoice_debit_to(invoice_name, new_debit_to):
     Returns:
         dict with success status and message
     """
-    agent_role.require_agent_role()
+    agent_role.require_system_manager()  # TASKS-475d ruling 1
     # Permission check
     if not frappe.has_permission("Sales Invoice", "write"):
         frappe.throw("You don't have permission to modify Sales Invoices")
@@ -111,7 +111,7 @@ def repost_invoice_gl(invoice_name):
     Returns:
         dict with success status and GL entry count
     """
-    agent_role.require_agent_role()
+    agent_role.require_system_manager()  # TASKS-475d ruling 1
     if not frappe.has_permission("Sales Invoice", "write"):
         frappe.throw("You don't have permission to modify Sales Invoices")
     
