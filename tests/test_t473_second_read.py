@@ -20,6 +20,13 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+import test_t473_small_fixes as small_fixes
+from test_t473_small_fixes import QUERY, _refs, _rows, _v2_ready
+
+# the fixtures of test_t473_small_fixes
+fm = small_fixes.fm
+minimax_stub = small_fixes.minimax_stub
+
 
 @pytest.fixture(autouse=True)
 def _author_holds_the_agent_role(monkeypatch):
@@ -31,13 +38,6 @@ def _author_holds_the_agent_role(monkeypatch):
         frappe, "get_roles", lambda *a, **k: ["AI Agent User"], raising=False
     )
 
-
-import test_t473_small_fixes as small_fixes
-from test_t473_small_fixes import QUERY, _refs, _rows, _v2_ready
-
-# the fixtures of test_t473_small_fixes
-fm = small_fixes.fm
-minimax_stub = small_fixes.minimax_stub
 
 # ------------------------------------------------------------------- (1) --
 
