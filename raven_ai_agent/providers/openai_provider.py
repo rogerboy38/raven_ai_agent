@@ -7,6 +7,7 @@ from typing import Dict, List, Optional, Generator
 from openai import OpenAI
 from .base import LLMProvider
 from ._secrets import resolve_secret
+from .openai_client import OPENAI_BASE_URL, build_client
 
 
 class OpenAIProvider(LLMProvider):
@@ -33,7 +34,8 @@ class OpenAIProvider(LLMProvider):
             label="OpenAI API key",
         )
         self.api_key = api_key
-        self.client = OpenAI(api_key=api_key)
+        # TASKS-475e ruling 5: explicit base URL, nothing from OPENAI_* env.
+        self.client = build_client(OpenAI, api_key, OPENAI_BASE_URL)
         # OpenAI's own default only when OpenAI is the provider as set and
         # `model` is empty; never a fallback from another provider.
         self.default_model = settings.get("model") or self.DEFAULT_MODEL

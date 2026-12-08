@@ -291,6 +291,7 @@ class TestSensorAlertReachesNoAgent:
 from test_t472_iot import SettingsDoc  # noqa: E402
 
 OPENAI_KEY = "sk-openai-SET-3333"
+OPENAI_URL = "https://api.openai.com/v1"  # the SDK's own default, now explicit
 
 
 def _switch(fm, enabled):
@@ -407,7 +408,11 @@ class TestVectorApisHonourTheSwitch:
 
         assert vs.vector_search("user-one", "what did we decide") == []
         assert _embedding_calls(openai_stub) == 1
-        assert openai_stub[0]["kwargs"] == {"api_key": OPENAI_KEY}
+        # TASKS-475e ruling 5: plus the explicit base URL
+        assert openai_stub[0]["kwargs"] == {
+            "api_key": OPENAI_KEY,
+            "base_url": OPENAI_URL,
+        }
 
 
 class TestVectorStoreKeyOnlyForOpenAIAsSet:
@@ -439,7 +444,9 @@ class TestVectorStoreKeyOnlyForOpenAIAsSet:
         doc.secrets["openai_api_key"] = OPENAI_KEY
         fm.get_single = MagicMock(return_value=doc)
         VectorStore()
-        assert [b["kwargs"] for b in openai_stub] == [{"api_key": OPENAI_KEY}]
+        assert [b["kwargs"] for b in openai_stub] == [
+            {"api_key": OPENAI_KEY, "base_url": OPENAI_URL}  # TASKS-475e ruling 5
+        ]
 
 
 class TestMultimodalNoEnvironmentKey:

@@ -14,6 +14,7 @@ from typing import Dict, List, Optional, Generator
 from openai import OpenAI
 from .base import LLMProvider
 from ._secrets import resolve_secret
+from .openai_client import build_client
 
 
 class DeepSeekProvider(LLMProvider):
@@ -49,11 +50,9 @@ class DeepSeekProvider(LLMProvider):
         )
         self.api_key = api_key
 
-        # Use OpenAI client with DeepSeek base URL
-        self.client = OpenAI(
-            api_key=api_key,
-            base_url=self.BASE_URL,
-        )
+        # Use OpenAI client with DeepSeek base URL (TASKS-475e ruling 5:
+        # nothing from OPENAI_* env)
+        self.client = build_client(OpenAI, api_key, self.BASE_URL)
         
         self.default_model = settings.get("deepseek_model") or self.DEFAULT_MODEL
         self.model = self.default_model

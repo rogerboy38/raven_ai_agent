@@ -38,7 +38,9 @@ class BaseMixin:
     def __init__(self, user: str):
         self.user = user
         self.settings = self._get_settings()
-        self.client = OpenAI(api_key=self.settings.get("openai_api_key"))
+        # TASKS-475e ruling 5: explicit base URL, nothing from OPENAI_* env.
+        from raven_ai_agent.providers.openai_client import OPENAI_BASE_URL, build_client
+        self.client = build_client(OpenAI, self.settings.get("openai_api_key"), OPENAI_BASE_URL)
         self.model = self.settings.get("model")
         self.autonomy_level = 1  # Default to COPILOT
         

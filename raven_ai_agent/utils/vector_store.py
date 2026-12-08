@@ -60,7 +60,9 @@ class VectorStore:
                 api_key = settings.get("openai_api_key")
         if not api_key:
             raise VectorStoreUnavailable("Vector search needs OpenAI as the default or fallback provider, with its key")
-        self.client = OpenAI(api_key=api_key)
+        # TASKS-475e ruling 5: explicit base URL, nothing from OPENAI_* env.
+        from raven_ai_agent.providers.openai_client import OPENAI_BASE_URL, build_client
+        self.client = build_client(OpenAI, api_key, OPENAI_BASE_URL)
     
     def _embed(self, input, pick):
         """One embedding request; a failure writes ONE Error Log row.

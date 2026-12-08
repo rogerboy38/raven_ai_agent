@@ -4,6 +4,7 @@ Ollama LLM Provider (local, via OpenAI-compatible /v1 endpoint)
 from typing import Dict, List, Optional, Generator
 from openai import OpenAI
 from .base import LLMProvider
+from .openai_client import build_client
 
 # TASKS-475b ruling 2: Ollama takes no key and none is read. The OpenAI SDK
 # refuses an empty key and reads OPENAI_API_KEY from the environment when
@@ -24,7 +25,8 @@ class OllamaProvider(LLMProvider):
         base_url = (settings.get("ollama_base_url") or "").strip()
         if not base_url:
             raise ValueError("Ollama base URL not configured. Set AI Agent Settings.ollama_base_url.")
-        self.client = OpenAI(base_url=base_url, api_key=NO_KEY)
+        # TASKS-475e ruling 5: nothing from OPENAI_* env.
+        self.client = build_client(OpenAI, NO_KEY, base_url)
         self.default_model = settings.get("ollama_model") or self.DEFAULT_MODEL
 
     def chat(
