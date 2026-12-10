@@ -79,7 +79,7 @@ def submit_weight_reading(barrel_serial, gross_weight, device_id, tara_weight=No
                 tara_weight=tara_weight
             )
         except Exception as e:
-            logger.error(f"amb_w_tds API call failed: {e}")
+            logger.error(f"amb_w_tds API call failed: {type(e).__name__}")
             # Continue to log locally even if external API fails
 
         # Log the weight reading
@@ -107,7 +107,7 @@ def submit_weight_reading(barrel_serial, gross_weight, device_id, tara_weight=No
     except frappe.PermissionError:
         raise
     except Exception as e:
-        logger.error(f"submit_weight_reading error: {e}")
+        logger.error(f"submit_weight_reading error: {type(e).__name__}")
         return {
             'status': 'error',
             'message': str(e)
@@ -151,7 +151,7 @@ def log_weight_reading(barrel_serial, gross_weight, device_id, tara_weight=None,
             f"from {device_id}"
         )
     except Exception as e:
-        logger.warning(f"Failed to log weight reading: {e}")
+        logger.warning(f"Failed to log weight reading: {type(e).__name__}")
 
 
 def _send_raven_notification(barrel_serial, weight, device_id):
@@ -184,10 +184,10 @@ def _send_raven_notification(barrel_serial, weight, device_id):
                 text=message
             )
 
-        logger.info(f"Raven notification sent: {message}")
+        logger.info(f"Raven notification sent ({len(message or '')} chars)")
 
     except Exception as e:
-        logger.warning(f"Failed to send Raven notification: {e}")
+        logger.warning(f"Failed to send Raven notification: {type(e).__name__}")
 
 
 @frappe.whitelist(allow_guest=False)
@@ -330,7 +330,7 @@ def validate_barrel_serial(serial):
         }
 
     except Exception as e:
-        logger.warning(f"validate_barrel_serial error: {e}")
+        logger.warning(f"validate_barrel_serial error: {type(e).__name__}")
         # Return valid on database errors to avoid blocking operations
         return {
             'valid': True,
@@ -391,7 +391,7 @@ def get_weight_history(barrel_serial=None, device_id=None, limit=50):
             'readings': readings
         }
     except Exception as e:
-        logger.error(f"get_weight_history error: {e}")
+        logger.error(f"get_weight_history error: {type(e).__name__}")
         return {
             'status': 'error',
             'message': str(e)

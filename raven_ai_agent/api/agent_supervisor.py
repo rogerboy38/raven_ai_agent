@@ -107,7 +107,7 @@ def pre_supervise(query: str, user: str, bot_name: Optional[str]) -> Dict[str, A
     try:
         complexity = intel.classify_complexity(query).label
     except Exception as exc:  # noqa: BLE001
-        app_logger().debug(f"[AgentSupervisor] classify failed: {exc}")
+        app_logger().debug(f"[AgentSupervisor] classify failed: {type(exc).__name__}")
         complexity = "simple"
     base["complexity"] = complexity
 
@@ -156,7 +156,7 @@ def pre_supervise(query: str, user: str, bot_name: Optional[str]) -> Dict[str, A
                 pass
             return base
     except Exception as exc:  # noqa: BLE001
-        app_logger().debug(f"[AgentSupervisor] guardrails failed: {exc}")
+        app_logger().debug(f"[AgentSupervisor] guardrails failed: {type(exc).__name__}")
 
     # 3. RAG short-circuit: only for the natural-language fallback path.
     if complexity == "rag" and bot_name in (None, "", "sales_order_bot"):
@@ -176,7 +176,7 @@ def pre_supervise(query: str, user: str, bot_name: Optional[str]) -> Dict[str, A
                 }
                 return base
         except Exception as exc:  # noqa: BLE001
-            app_logger().debug(f"[AgentSupervisor] RAG failed: {exc}")
+            app_logger().debug(f"[AgentSupervisor] RAG failed: {type(exc).__name__}")
 
     # 4. Plan injection: prepend a numbered backbone for multi-step requests.
     if complexity == "planning":
@@ -189,7 +189,7 @@ def pre_supervise(query: str, user: str, bot_name: Optional[str]) -> Dict[str, A
                     f"{plan.as_markdown()}"
                 )
         except Exception as exc:  # noqa: BLE001
-            app_logger().debug(f"[AgentSupervisor] plan failed: {exc}")
+            app_logger().debug(f"[AgentSupervisor] plan failed: {type(exc).__name__}")
 
     return base
 
@@ -259,7 +259,7 @@ def supervise(
                 except Exception:
                     pass
         except Exception as exc:  # noqa: BLE001
-            app_logger().debug(f"[AgentSupervisor] reflection failed: {exc}")
+            app_logger().debug(f"[AgentSupervisor] reflection failed: {type(exc).__name__}")
 
     result.setdefault("supervisor", {})
     result["supervisor"].update(
@@ -297,7 +297,7 @@ def _get_layer(user: str):
             secondary_providers=_collect_secondary_providers(provider_name, settings),
         )
     except Exception as exc:  # noqa: BLE001
-        app_logger().debug(f"[AgentSupervisor] cannot build layer: {exc}")
+        app_logger().debug(f"[AgentSupervisor] cannot build layer: {type(exc).__name__}")
         return None
 
 
@@ -326,7 +326,7 @@ def _make_memory_retriever(user: str):
                 )
             return out
         except Exception as exc:  # noqa: BLE001
-            app_logger().debug(f"[AgentSupervisor] memory retriever: {exc}")
+            app_logger().debug(f"[AgentSupervisor] memory retriever: {type(exc).__name__}")
             return []
 
     return _retrieve

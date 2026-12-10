@@ -74,7 +74,7 @@ class BrowserSkill:
             result = await handler(params)
             return {"success": True, "result": result}
         except Exception as e:
-            app_logger().error(f"[Browser Skill] Action failed: {e}")
+            app_logger().error(f"[Browser Skill] Action failed: {type(e).__name__}")
             return {"success": False, "error": str(e)}
     
     async def _navigate(self, params: Dict) -> Dict:

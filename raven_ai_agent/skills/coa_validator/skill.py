@@ -69,7 +69,7 @@ class COAValidatorSkill(SkillBase):
             fn = frappe.get_attr(VALIDATORS[doctype])
             result = fn(name)  # evaluates + saves; returns {message, summary} or {error}
         except Exception as e:
-            app_logger().error(f"[coa_validator] {name}: {e}")
+            app_logger().error(f"[coa_validator] {name}: {type(e).__name__}")
             return self._reply(f"❌ Validation failed for **{name}**: {e}", 0.9)
 
         if isinstance(result, dict) and result.get("error"):

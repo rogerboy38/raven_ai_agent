@@ -77,7 +77,7 @@ def publish_message(
         return True
         
     except Exception as e:
-        app_logger().error(f"[Raven AI Agent] Failed to publish realtime event: {e}")
+        app_logger().error(f"[Raven AI Agent] Failed to publish realtime event: {type(e).__name__}")
         
         # Log environment info for debugging
         if config.debug_mode:

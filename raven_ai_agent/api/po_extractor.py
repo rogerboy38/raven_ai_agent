@@ -154,7 +154,7 @@ def run_po_extraction(file_docname, sales_order_name):
                 so.save(ignore_permissions=True)
                 frappe.db.commit()
             except Exception as e:
-                app_logger().error(f"Failed to save extraction: {e}")
+                app_logger().error(f"Failed to save extraction: {type(e).__name__}")
             
             # Notify via Raven
             notify_user(so, extraction_data, result)
@@ -170,7 +170,7 @@ def run_po_extraction(file_docname, sales_order_name):
             return {"status": "error", "message": result.get("error")}
             
     except Exception as e:
-        app_logger().error(f"PO Extraction failed: {e}")
+        app_logger().error(f"PO Extraction failed: {type(e).__name__}")
         return {"status": "error", "message": str(e)}
 
 

@@ -79,9 +79,11 @@ def test_the_walk_sees_the_app_log_itself():
     assert any(_is_frappe_logger_call(n) for n in ast.walk(trees[APP_LOG]))
 
 
-# Names that hold the user's text (or text derived from it) on the paths the
-# letter lists; a log f-string may use them only inside a call (len, type,
-# bool, sorted...), never as the value itself.
+# Names that hold the user's text (or text derived from it, or an
+# exception's message); a log call may use them only inside a call (len,
+# type, bool, sorted...), never as the value itself. TASKS-490 review: the
+# whole package, the app log AND every stdlib logger, f-strings, ``%s``
+# arguments and ``.format`` arguments alike.
 TEXT_NAMES = {
     "query",
     "q",
@@ -102,34 +104,84 @@ TEXT_NAMES = {
     "content",
     "e",
     "exc",
+    "err",
+    "ex",
+    "error",
     "url",
+    "command",
+    "cmd",
+    "step",
+    "data",
+    "payload",
+    "question",
+    "answer",
+    "reply",
+    "user_text",
+    "user_input",
+    "input_text",
+    "instruction",
+    "output",
 }
-LEVELS = {"debug", "info", "warning", "error", "exception", "critical"}
+# Attributes and ``.get`` keys of those names that are ids, flags or numbers.
+SAFE_ATTRS = {
+    "name",
+    "channel_id",
+    "status_code",
+    "owner",
+    "__name__",
+    "source_agent",
+    "target_agent",
+    "action",
+    "message_type",
+    "value",
+}
+SAFE_KEYS = {"success", "confidence", "intent", "request_id", "ids", "md_path", "agent"}
+LEVELS = {"debug", "info", "warning", "warn", "error", "exception", "critical", "log"}
+LOGGER_NAMES = {"logger", "log", "LOG", "LOGGER", "_logger", "_log", "_LOG", "logging"}
 
 
 def _bare_text(expr):
-    """The text name an f-string value shows as it is, or None."""
+    """The text an expression shows as it is, or None."""
     node = expr
+    attrs = []
     while isinstance(node, (ast.Subscript, ast.Attribute)):
-        if isinstance(node, ast.Attribute) and node.attr in ("text", "content"):
-            return ast.unparse(expr)
+        if isinstance(node, ast.Attribute):
+            if node.attr in ("text", "content"):
+                return ast.unparse(expr)
+            attrs.append(node.attr)
         node = node.value
     if isinstance(node, ast.Name) and node.id in TEXT_NAMES:
-        if isinstance(expr, ast.Attribute) and expr.attr in (
-            "name",
-            "channel_id",
-            "status_code",
-        ):
+        if attrs and attrs[-1] in SAFE_ATTRS:
             return None
         return ast.unparse(expr)
-    if (
-        isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Name)
-        and node.func.id in ("str", "repr")
-    ):
-        if node.args and _bare_text(node.args[0]):
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+        if node.func.id in ("str", "repr") and node.args and _bare_text(node.args[0]):
             return ast.unparse(expr)
+        return None
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+        inner = node.func.value
+        if node.func.attr == "get" and node.args:
+            key = node.args[0]
+            if isinstance(key, ast.Constant) and key.value in SAFE_KEYS:
+                return None
+            return _bare_text(inner) and ast.unparse(expr)
+        if node.func.attr in ("strip", "lower", "upper", "replace", "join", "format"):
+            return _bare_text(inner) and ast.unparse(expr)
     return None
+
+
+def _is_logger(value):
+    if (
+        isinstance(value, ast.Call)
+        and isinstance(value.func, ast.Name)
+        and value.func.id == "app_logger"
+    ):
+        return True
+    if isinstance(value, ast.Name) and value.id in LOGGER_NAMES:
+        return True
+    if isinstance(value, ast.Call) and ast.unparse(value.func) == "logging.getLogger":
+        return True
+    return isinstance(value, ast.Attribute) and value.attr in LOGGER_NAMES
 
 
 def _log_calls(tree):
@@ -138,61 +190,73 @@ def _log_calls(tree):
             isinstance(node, ast.Call)
             and isinstance(node.func, ast.Attribute)
             and node.func.attr in LEVELS
-            and isinstance(node.func.value, ast.Call)
-            and isinstance(node.func.value.func, ast.Name)
-            and node.func.value.func.id == "app_logger"
+            and _is_logger(node.func.value)
         ):
             yield node
-
-
-# The files of the lines the letter names (chat hook, workflow, scanner,
-# intent resolver, skill router, DeepSeek, voice) plus their twins.
-NAMED_FILES = {
-    os.path.join("api", "agent.py"),
-    os.path.join("api", "command_router.py"),
-    os.path.join("api", "handlers", "base.py"),
-    os.path.join("api", "context_builder.py"),
-    os.path.join("api", "intent_resolver.py"),
-    os.path.join("skills", "router.py"),
-    os.path.join("skills", "data_quality_scanner", "skill.py"),
-    os.path.join("skills", "bom_agent", "skill.py"),
-    os.path.join("skills", "migration_fixer", "skill.py"),
-    os.path.join("providers", "deepseek.py"),
-    os.path.join("voice", "elevenlabs.py"),
-    os.path.join("bug_reporter", "destinations", "github.py"),
-}
 
 
 def _text_in_log_lines(rel, tree):
     out = []
     for call in _log_calls(tree):
-        for arg in call.args:
+        for i, arg in enumerate(call.args):
+            shown = []
             for v in ast.walk(arg):
                 if isinstance(v, ast.FormattedValue):
-                    shown = _bare_text(v.value)
-                    if shown:
-                        out.append(f"{rel}:{call.lineno} {{{shown}}}")
+                    shown.append(_bare_text(v.value))
+            if i > 0 or not isinstance(arg, (ast.Constant, ast.JoinedStr)):
+                # a %-argument, or a message that is a name/expression
+                shown.append(_bare_text(arg))
+            if (
+                isinstance(arg, ast.Call)
+                and isinstance(arg.func, ast.Attribute)
+                and arg.func.attr == "format"
+            ):
+                shown += [_bare_text(x) for x in arg.args]
+            out += [f"{rel}:{call.lineno} {{{s}}}" for s in shown if s]
     return out
 
 
-def test_no_log_line_of_the_named_paths_shows_user_text():
+def test_no_log_line_of_the_package_shows_user_text():
     found = []
-    trees = dict(_sources())
-    for rel in sorted(NAMED_FILES):
-        found += _text_in_log_lines(rel, trees[rel])
+    for rel, tree in _sources():
+        found += _text_in_log_lines(rel, tree)
     assert found == []
 
 
 def test_the_text_detector_sees_a_text_line():
-    # The detector's positive (a negative needs its positive).
+    # The detector's positives (a negative needs its positive).
     tree = ast.parse(
-        'app_logger().info(f"[x] Query: {query[:50]} {doc.text} {str(e)} {len(query)}")'
+        'app_logger().info(f"[x] Query: {query[:50]} {doc.text} {str(e)} {len(query)}")\n'
+        'logger.warning("pipeline for: %s", command)\n'
+        'logging.getLogger(__name__).info("x {}".format(step))\n'
+        'self.logger.error(f"failed: {exc}")\n'
+        "log.debug(f\"{type(e).__name__} {doc.name} {result.get('success')} {len(data)}\")\n"
     )
     assert _text_in_log_lines("x.py", tree) == [
         "x.py:1 {query[:50]}",
         "x.py:1 {doc.text}",
         "x.py:1 {str(e)}",
+        "x.py:2 {command}",
+        "x.py:3 {step}",
+        "x.py:4 {exc}",
     ]
+
+
+def test_the_detector_reaches_stdlib_loggers():
+    """``logging.getLogger(...).info`` is a chained call: named loggers are
+    found through the names they are bound to; check that the package's
+    stdlib loggers are bound to one of those names."""
+    bound = set()
+    for rel, tree in _sources():
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Assign)
+                and isinstance(node.value, ast.Call)
+                and ast.unparse(node.value.func) == "logging.getLogger"
+            ):
+                for t in node.targets:
+                    bound.add(ast.unparse(t).split(".")[-1])
+    assert bound and bound <= LOGGER_NAMES, bound
 
 
 # --- behaviour: DeepSeek and voice keep no remote body ---------------------

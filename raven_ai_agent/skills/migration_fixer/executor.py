@@ -284,7 +284,7 @@ def _log_folio_failure(frappe, folio, error):
         from raven_ai_agent.api.app_log import app_logger  # TASKS-490 A1
 
         app_logger(frappe).warning(
-            f"folio {folio}, batch stage: {type(error).__name__}: {error}", exc_info=error
+            f"folio {folio}, batch stage: {type(error).__name__}", exc_info=error
         )
     except Exception:  # noqa: BLE001 — logging is best-effort
         pass

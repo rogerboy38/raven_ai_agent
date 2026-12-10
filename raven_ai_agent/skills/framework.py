@@ -184,7 +184,7 @@ class SkillRegistry:
             try:
                 self._load_skill_from_dir(item, skill_dir)
             except Exception as e:
-                app_logger().error(f"[SkillRegistry] Failed to load skill '{item}': {e}")
+                app_logger().error(f"[SkillRegistry] Failed to load skill '{item}': {type(e).__name__}")
     
     def _load_skill_from_dir(self, skill_name: str, skill_dir: str):
         """Load a skill from its directory"""
@@ -226,7 +226,7 @@ class SkillRegistry:
                     self._register_function_skill(skill_name, handler, metadata)
                     
         except ImportError as e:
-            app_logger().debug(f"[SkillRegistry] Could not import {skill_name}: {e}")
+            app_logger().debug(f"[SkillRegistry] Could not import {skill_name}: {type(e).__name__}")
     
     def _parse_skill_md(self, filepath: str) -> Dict:
         """Parse SKILL.md frontmatter"""
@@ -377,7 +377,7 @@ class SkillRouter:
                         "data": result.get("data")
                     }
             except Exception as e:
-                app_logger().error(f"[SkillRouter] Error in skill {skill_name}: {e}")
+                app_logger().error(f"[SkillRouter] Error in skill {skill_name}: {type(e).__name__}")
                 skill.record_usage(success=False)
         
         return None
@@ -435,7 +435,7 @@ class SkillRouter:
             try:
                 res = skill.can_handle(query)
             except Exception as exc:  # noqa: BLE001
-                app_logger().warning(f"[SkillRouter] can_handle failed for {name}: {exc}")
+                app_logger().warning(f"[SkillRouter] can_handle failed for {name}: {type(exc).__name__}")
                 continue
             # Contract is Tuple[bool, float]; tolerate skills returning bare bool
             if isinstance(res, tuple):

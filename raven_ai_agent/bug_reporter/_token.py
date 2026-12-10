@@ -72,7 +72,7 @@ def _from_db(doctype: str, fieldname: str) -> Optional[str]:
             return v.strip()
     except Exception as exc:  # noqa: BLE001
         app_logger().debug(
-            f"[bug_reporter] get_decrypted_password({doctype}.{fieldname}) failed: {exc}"
+            f"[bug_reporter] get_decrypted_password({doctype}.{fieldname}) failed: {type(exc).__name__}"
         )
     return None
 

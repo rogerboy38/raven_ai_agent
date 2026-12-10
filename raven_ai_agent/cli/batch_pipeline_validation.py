@@ -233,7 +233,7 @@ def _symlink_latest_report(md_path: str | None, json_path: str | None):
         
         app_logger().info("raven_ai_agent: symlinked reports to %s", reports_dir)
     except Exception as e:
-        app_logger().warning("raven_ai_agent: failed to create symlinks: %s", e)
+        app_logger().warning("raven_ai_agent: failed to create symlinks: %s", type(e).__name__)
 
 
 if __name__ == "__main__":

@@ -133,7 +133,7 @@ class BatchSelector:
             batch = self._parse_batch_data(batch_data[0], golden_number)
             return SelectionResult(success=True, batch=batch, message="Batch found successfully")
         except Exception as e:
-            logger.error(f"Error searching for batch {golden_number}: {e}")
+            logger.error(f"Error searching for batch {golden_number}: {type(e).__name__}")
             return SelectionResult(success=False, message=f"Error: {str(e)}", error_code="API_ERROR")
     
     def _search_by_date_range(self, start_date: str, end_date: str) -> SelectionResult:

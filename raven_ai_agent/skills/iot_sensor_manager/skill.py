@@ -228,7 +228,7 @@ class IoTSensorManagerSkill(SkillBase):
                 r["unit"] = SENSOR_TYPES.get(sensor_type, {}).get("unit", "")
                 return r
         except Exception as e:
-            app_logger().error(f"[IoTSensorManager] Error fetching reading: {e}")
+            app_logger().error(f"[IoTSensorManager] Error fetching reading: {type(e).__name__}")
         return None
 
     def _get_reading_history(self, bot_id: str, sensor_type: str, limit: int = 10) -> List[Dict]:
@@ -249,7 +249,7 @@ class IoTSensorManagerSkill(SkillBase):
                 r["unit"] = unit
             return rows
         except Exception as e:
-            app_logger().error(f"[IoTSensorManager] Error fetching history: {e}")
+            app_logger().error(f"[IoTSensorManager] Error fetching history: {type(e).__name__}")
             return []
 
     def _check_thresholds(self, sensor_type: str, value: float) -> str:
@@ -293,5 +293,5 @@ class IoTSensorManagerSkill(SkillBase):
             frappe.db.commit()
             return doc.name
         except Exception as e:
-            app_logger().error(f"[IoTSensorManager] Error logging reading: {e}")
+            app_logger().error(f"[IoTSensorManager] Error logging reading: {type(e).__name__}")
             return None

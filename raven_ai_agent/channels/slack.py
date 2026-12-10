@@ -63,7 +63,7 @@ class SlackAdapter(ChannelAdapter):
             
             return None
         except Exception as e:
-            app_logger().error(f"[Slack] Failed to parse webhook: {e}")
+            app_logger().error(f"[Slack] Failed to parse webhook: {type(e).__name__}")
             return None
     
     def send_message(self, recipient_id: str, message: OutgoingMessage) -> Dict:
@@ -93,7 +93,7 @@ class SlackAdapter(ChannelAdapter):
             response = requests.post(url, headers=headers, json=payload)
             return response.json()
         except Exception as e:
-            app_logger().error(f"[Slack] Failed to send message: {e}")
+            app_logger().error(f"[Slack] Failed to send message: {type(e).__name__}")
             return {"error": str(e)}
     
     def _create_button_blocks(self, message: OutgoingMessage) -> list:
@@ -140,6 +140,6 @@ class SlackAdapter(ChannelAdapter):
                     "email": user.get("profile", {}).get("email")
                 }
         except Exception as e:
-            app_logger().error(f"[Slack] Failed to get user info: {e}")
+            app_logger().error(f"[Slack] Failed to get user info: {type(e).__name__}")
         
         return None

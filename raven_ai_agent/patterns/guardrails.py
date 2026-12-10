@@ -93,7 +93,7 @@ class Guardrails:
             try:
                 v = rule(action)
             except Exception as exc:  # never let a rule crash the agent
-                logger.warning("Guardrail rule %s errored: %s", rule.__name__, exc)
+                logger.warning("Guardrail rule %s errored: %s", rule.__name__, type(exc).__name__)
                 continue
             if v is not None:
                 report.violations.append(v)

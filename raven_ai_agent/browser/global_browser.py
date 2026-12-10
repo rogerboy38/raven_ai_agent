@@ -34,7 +34,7 @@ def _stream_subprocess_output(stream, log_prefix: str, log_level: str = "info"):
                 else:
                     logger.info(f"{log_prefix} {line}")
     except Exception as e:
-        logger.warning(f"{log_prefix} 读取流时出错: {e}")
+        logger.warning(f"{log_prefix} 读取流时出错: {type(e).__name__}")
     finally:
         stream.close()
 
@@ -126,7 +126,7 @@ async def launch_chrome_debug(use_chrome_channel: bool = False, headless: bool =
                     os.remove(file_path)
                     logger.info(f"已删除浏览器单例文件: {file_path}")
             except Exception as e:
-                logger.warning(f"删除浏览器单例文件失败 {file_path}: {str(e)}")
+                logger.warning(f"删除浏览器单例文件失败 {file_path}: {type(e).__name__}")
 
         # 检查是否已有 Chrome 实例在 9222 端口运行
         logger.info("[GlobalBrowser] Checking if Chrome is already running on port 9222...")
@@ -256,7 +256,7 @@ async def launch_chrome_debug(use_chrome_channel: bool = False, headless: bool =
             await asyncio.sleep(1000)
 
     except Exception as e:
-        logger.exception(f"Failed to launch Chrome browser: {str(e)}")
+        logger.exception(f"Failed to launch Chrome browser: {type(e).__name__}")
         metrics_counter_inc("agent_browser_launch", {"status": "failed"})
         raise
 

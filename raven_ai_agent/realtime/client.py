@@ -191,23 +191,23 @@ class RealtimeClient:
         @self._sio.event
         def connect_error(data):
             self._state = ConnectionState.ERROR
-            logger.error(f"Connection error: {data}")
+            logger.error(f"Connection error: {type(data).__name__}")
             self._trigger_handlers('connect_error', {'error': data})
         
         # Raven-specific events
         @self._sio.on('raven_channel_message')
         def on_channel_message(data):
-            logger.debug(f"Channel message received: {data}")
+            logger.debug(f"Channel message received ({type(data).__name__})")
             self._trigger_handlers('raven_channel_message', data)
         
         @self._sio.on('raven_message_updated')
         def on_message_updated(data):
-            logger.debug(f"Message updated: {data}")
+            logger.debug(f"Message updated ({type(data).__name__})")
             self._trigger_handlers('raven_message_updated', data)
         
         @self._sio.on('raven_message_deleted')
         def on_message_deleted(data):
-            logger.debug(f"Message deleted: {data}")
+            logger.debug(f"Message deleted ({type(data).__name__})")
             self._trigger_handlers('raven_message_deleted', data)
     
     def _trigger_handlers(self, event: str, data: Any):
@@ -217,7 +217,7 @@ class RealtimeClient:
             try:
                 handler(data)
             except Exception as e:
-                logger.error(f"Error in event handler for {event}: {e}")
+                logger.error(f"Error in event handler for {event}: {type(e).__name__}")
     
     def connect(self) -> bool:
         """
@@ -249,7 +249,7 @@ class RealtimeClient:
             return self._state == ConnectionState.CONNECTED
         except Exception as e:
             self._state = ConnectionState.ERROR
-            logger.error(f"Failed to connect: {e}")
+            logger.error(f"Failed to connect: {type(e).__name__}")
             return False
     
     def disconnect(self):
@@ -304,7 +304,7 @@ class RealtimeClient:
                 self._sio.emit(event, payload)
             return True
         except Exception as e:
-            logger.error(f"Failed to emit {event}: {e}")
+            logger.error(f"Failed to emit {event}: {type(e).__name__}")
             return False
     
     def join_room(self, room: str) -> bool:
@@ -326,7 +326,7 @@ class RealtimeClient:
             logger.debug(f"Joined room: {room}")
             return True
         except Exception as e:
-            logger.error(f"Failed to join room {room}: {e}")
+            logger.error(f"Failed to join room {room}: {type(e).__name__}")
             return False
     
     def leave_room(self, room: str) -> bool:
@@ -348,7 +348,7 @@ class RealtimeClient:
             logger.debug(f"Left room: {room}")
             return True
         except Exception as e:
-            logger.error(f"Failed to leave room {room}: {e}")
+            logger.error(f"Failed to leave room {room}: {type(e).__name__}")
             return False
     
     def on(self, event: str, handler: Callable):

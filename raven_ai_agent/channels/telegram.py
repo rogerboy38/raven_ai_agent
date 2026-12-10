@@ -81,7 +81,7 @@ class TelegramAdapter(ChannelAdapter):
                 }
             )
         except Exception as e:
-            app_logger().error(f"[Telegram] Failed to parse webhook: {e}")
+            app_logger().error(f"[Telegram] Failed to parse webhook: {type(e).__name__}")
             return None
     
     def send_message(self, recipient_id: str, message: OutgoingMessage) -> Dict:
@@ -101,7 +101,7 @@ class TelegramAdapter(ChannelAdapter):
             response = requests.post(url, json=payload)
             return response.json()
         except Exception as e:
-            app_logger().error(f"[Telegram] Failed to send message: {e}")
+            app_logger().error(f"[Telegram] Failed to send message: {type(e).__name__}")
             return {"error": str(e)}
     
     def _send_with_buttons(self, recipient_id: str, message: OutgoingMessage) -> Dict:
@@ -121,7 +121,7 @@ class TelegramAdapter(ChannelAdapter):
             response = requests.post(url, json=payload)
             return response.json()
         except Exception as e:
-            app_logger().error(f"[Telegram] Failed to send message with buttons: {e}")
+            app_logger().error(f"[Telegram] Failed to send message with buttons: {type(e).__name__}")
             return {"error": str(e)}
     
     def send_typing_indicator(self, recipient_id: str):
@@ -150,7 +150,7 @@ class TelegramAdapter(ChannelAdapter):
                 file_response = requests.get(download_url)
                 return file_response.content
         except Exception as e:
-            app_logger().error(f"[Telegram] Failed to download file: {e}")
+            app_logger().error(f"[Telegram] Failed to download file: {type(e).__name__}")
         
         return None
     

@@ -344,7 +344,7 @@ Respond with JSON: {{"po_number": "", "customer": "", "date": "", "items": [], "
         result = self.ingest_file(file_data, file_type, content)
         
         if "error" in result:
-            app_logger().error(f"Multimodal ingest failed: {result['error']}")
+            app_logger().error("Multimodal ingest failed")  # TASKS-490 A1: no error text
             return None
         
         # Build memory content

@@ -185,7 +185,7 @@ def _execute_single_step(
 
     except Exception as e:
         error = str(e)
-        logger.error(f"Error executing step {agent_name}: {e}")
+        logger.error(f"Error executing step {agent_name}: {type(e).__name__}")
         
         # Publish error event
         if event_bus and CONTEXT_MANAGER_AVAILABLE:
@@ -260,7 +260,10 @@ def execute_pipeline(
     results = []
     
     for i, step in enumerate(pipeline):
-        logger.info(f"Executing pipeline step {i+1}/{len(pipeline)}: {step}")
+        logger.info(  # TASKS-490 A1: the agent, not the sub-command text
+            f"Executing pipeline step {i+1}/{len(pipeline)}: "
+            f"{step.get('agent') if isinstance(step, dict) else type(step).__name__}"
+        )
         
         # Execute step
         step_result = _execute_single_step(
@@ -378,7 +381,7 @@ def handle_multi_agent_command(command: str, user: str) -> Optional[str]:
     pipeline = build_agent_pipeline(command)
     
     if not pipeline:
-        logger.warning(f"Could not build pipeline for command: {command}")
+        logger.warning(f"Could not build pipeline for a command of {len(command or '')} chars")
         return None
     
     # Get context if available
@@ -500,8 +503,8 @@ def semantic_route(command: str, provider) -> Optional[str]:
             and decision.confidence >= 0.75
             and semantic_guard(decision.agent, command)):
         logger.info(
-            "Coordinator pattern matched %s (confidence=%.2f) for: %s",
-            decision.agent, decision.confidence, command,
+            "Coordinator pattern matched %s (confidence=%.2f) for a command of %d chars",
+            decision.agent, decision.confidence, len(command or ""),
         )
         return decision.agent
     return None

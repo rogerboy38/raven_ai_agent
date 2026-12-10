@@ -106,7 +106,7 @@ def _publish_as_administrator(
             }).insert(ignore_permissions=True)
             return _site_url("HD Ticket", doc.name)
         except Exception as exc:  # noqa: BLE001
-            app_logger().warning(f"[bug_reporter] HD Ticket create failed: {exc}")
+            app_logger().warning(f"[bug_reporter] HD Ticket create failed: {type(exc).__name__}")
 
     # Tier 2: built-in Issue
     if _doctype_exists("Issue"):
@@ -120,7 +120,7 @@ def _publish_as_administrator(
             }).insert(ignore_permissions=True)
             return _site_url("Issue", doc.name)
         except Exception as exc:  # noqa: BLE001
-            app_logger().warning(f"[bug_reporter] Issue create failed: {exc}")
+            app_logger().warning(f"[bug_reporter] Issue create failed: {type(exc).__name__}")
 
     # Tier 3: nothing — Error Log already has everything.
     return None

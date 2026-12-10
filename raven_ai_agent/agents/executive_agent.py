@@ -67,7 +67,7 @@ class ExecutiveInsightsAgent:
                     return result["result"]
             return []
         except Exception as e:
-            app_logger().warning(f"[Executive Agent] Insights query failed: {e}")
+            app_logger().warning(f"[Executive Agent] Insights query failed: {type(e).__name__}")
             return []
     
     def _query_direct(self, sql: str, values: tuple = None) -> List[Dict]:
@@ -75,7 +75,7 @@ class ExecutiveInsightsAgent:
         try:
             return frappe.db.sql(sql, values, as_dict=True)
         except Exception as e:
-            app_logger().error(f"[Executive Agent] SQL error: {e}")
+            app_logger().error(f"[Executive Agent] SQL error: {type(e).__name__}")
             return []
     
     def process_command(self, query: str) -> str:
@@ -194,7 +194,7 @@ class ExecutiveInsightsAgent:
             return msg
             
         except Exception as e:
-            app_logger().error(f"[Executive Agent] Helicopter view error: {str(e)}")
+            app_logger().error(f"[Executive Agent] Helicopter view error: {type(e).__name__}")
             return f"❌ Error generating executive summary: {str(e)}"
     
     # ─────────────────────────────────────────────────────────────────
@@ -451,7 +451,7 @@ class ExecutiveInsightsAgent:
                 return "## ✅ All Clear!\n\n🎉 No urgent items requiring follow-up."
                 
         except Exception as e:
-            app_logger().error(f"[Executive Agent] Dog view error: {str(e)}")
+            app_logger().error(f"[Executive Agent] Dog view error: {type(e).__name__}")
             return f"❌ Error: {str(e)}"
     
     # ─────────────────────────────────────────────────────────────────

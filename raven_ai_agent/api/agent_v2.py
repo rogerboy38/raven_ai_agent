@@ -141,7 +141,7 @@ class RaymondLucyAgentV2:
                 app_logger().info("[AI Agent V2] IntelligenceLayer activated")
             except Exception as exc:
                 app_logger().warning(
-                    f"[AI Agent V2] IntelligenceLayer init failed: {exc}"
+                    f"[AI Agent V2] IntelligenceLayer init failed: {type(exc).__name__}"
                 )
                 self.intelligence = None
 
@@ -167,7 +167,7 @@ class RaymondLucyAgentV2:
                 })
             return normalised
         except Exception as exc:
-            app_logger().debug(f"[AI Agent V2] memory retriever error: {exc}")
+            app_logger().debug(f"[AI Agent V2] memory retriever error: {type(exc).__name__}")
             return []
 
     def _collect_secondary_providers(self) -> Dict:
@@ -364,7 +364,7 @@ class RaymondLucyAgentV2:
                         plan_preview = plan.as_markdown()
             except Exception as exc:
                 app_logger().debug(
-                    f"[AI Agent V2] IntelligenceLayer pre-step skipped: {exc}"
+                    f"[AI Agent V2] IntelligenceLayer pre-step skipped: {type(exc).__name__}"
                 )
         if getattr(self, "provider_exhausted", None):
             # TASKS-473 F.5 (5): a provider call above failed on the default
@@ -481,7 +481,7 @@ class RaymondLucyAgentV2:
                     reflection_used = bool(refined.accepted)
             except Exception as exc:
                 app_logger().debug(
-                    f"[AI Agent V2] Reflection skipped: {exc}"
+                    f"[AI Agent V2] Reflection skipped: {type(exc).__name__}"
                 )
 
         return {

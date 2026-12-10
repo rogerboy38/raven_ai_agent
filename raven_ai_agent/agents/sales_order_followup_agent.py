@@ -151,7 +151,7 @@ class SalesOrderFollowupAgent:
                         si.customer_address = qo.shipping_address_name
                         app_logger().info(f"Raven AI: Got shipping_address from Quotation: {qo.shipping_address_name}")
                 except Exception as e:
-                    app_logger().warning(f"Raven AI: Could not get Quotation {quotation_name}: {e}")
+                    app_logger().warning(f"Raven AI: Could not get Quotation {quotation_name}: {type(e).__name__}")
             
             # 1b. Get from Customer's Dynamic Link
             if not getattr(si, 'customer_address', None):
@@ -372,7 +372,7 @@ class SalesOrderFollowupAgent:
                                 si.debit_to = valid[0].name
                                 app_logger().info(f"Raven AI: Found any account: {si.debit_to}")
             except Exception as e:
-                app_logger().error(f"Raven AI: Account validation error: {e}")
+                app_logger().error(f"Raven AI: Account validation error: {type(e).__name__}")
                 pass
         
         # === 4. COST CENTER ===
@@ -389,7 +389,7 @@ class SalesOrderFollowupAgent:
                         si.cost_center = valid[0].name
                         app_logger().info(f"Raven AI: Found cost center: {si.cost_center}")
             except Exception as e:
-                app_logger().error(f"Raven AI: Cost center validation error: {e}")
+                app_logger().error(f"Raven AI: Cost center validation error: {type(e).__name__}")
                 pass
         
         return errors

@@ -608,7 +608,7 @@ class TaskValidator:
         except ImportError as e:
             return {"success": False, "error": f"Party Account module not available: {str(e)}"}
         except Exception as e:
-            app_logger().error(f"Party Account command error: {e}")
+            app_logger().error(f"Party Account command error: {type(e).__name__}")
             return {"success": False, "error": f"Error: {str(e)}"}
 
     def _handle_fix(self, doc_name: str, doc_type: str) -> Dict:
@@ -774,7 +774,7 @@ class TaskValidator:
         except frappe.DoesNotExistError:
             return {"success": False, "error": f"Document **{doc_name}** not found."}
         except Exception as e:
-            app_logger().error(f"Fix command error: {e}")
+            app_logger().error(f"Fix command error: {type(e).__name__}")
             return {"success": False, "error": f"Error fixing document: {str(e)}"}
 
     def _get_customer_default_address(self, customer: str) -> str:

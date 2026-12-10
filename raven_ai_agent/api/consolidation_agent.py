@@ -115,7 +115,7 @@ class ConsolidationAgent:
                 insights = self._consolidate_user_memories(user_memories)
                 total_insights += insights
             except Exception as e:
-                app_logger().error(f"ConsolidationAgent: Error for {user_id}: {e}")
+                app_logger().error(f"ConsolidationAgent: Error for {user_id}: {type(e).__name__}")
 
         return {
             "status": "completed",
@@ -275,7 +275,7 @@ Focus on:
                 pass
 
         except Exception as e:
-            app_logger().error(f"ConsolidationAgent: LLM error: {e}")
+            app_logger().error(f"ConsolidationAgent: LLM error: {type(e).__name__}")
 
         return []
 

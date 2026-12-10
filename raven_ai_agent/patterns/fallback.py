@@ -68,7 +68,7 @@ class FallbackChain:
                 value = handler(**kwargs)
             except Exception as exc:  # broad on purpose: we want to fall through
                 duration = int((time.perf_counter() - t0) * 1000)
-                logger.warning("FallbackChain handler %s raised: %s", name, exc)
+                logger.warning("FallbackChain handler %s raised: %s", name, type(exc).__name__)
                 attempts.append(
                     AttemptLog(name=name, ok=False, duration_ms=duration, error=str(exc))
                 )

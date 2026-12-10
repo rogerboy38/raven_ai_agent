@@ -142,7 +142,7 @@ class CostMonitor:
             frappe.db.commit()
         except Exception as e:
             # Log might not exist, just track in memory
-            app_logger().warning(f"[CostMonitor] Could not log usage: {e}")
+            app_logger().warning(f"[CostMonitor] Could not log usage: {type(e).__name__}")
         
         # Check budgets and generate alerts
         alert = self._check_budgets(cost)

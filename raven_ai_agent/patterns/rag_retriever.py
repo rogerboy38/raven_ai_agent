@@ -68,7 +68,7 @@ class RAGRetriever:
         try:
             raw_hits = self.retriever(query, self.top_k) or []
         except Exception as exc:  # pragma: no cover
-            logger.warning("RAG retriever raised: %s", exc)
+            logger.warning("RAG retriever raised: %s", type(exc).__name__)
             raw_hits = []
 
         retrieved: List[Retrieved] = []
