@@ -5,6 +5,7 @@ Extract information from images, PDFs, and other files
 Phase 4 of Memory Enhancement Project
 """
 import frappe
+from raven_ai_agent.api.app_log import app_logger  # TASKS-490 A1
 import base64
 import requests
 from typing import Dict, List, Optional
@@ -343,7 +344,7 @@ Respond with JSON: {{"po_number": "", "customer": "", "date": "", "items": [], "
         result = self.ingest_file(file_data, file_type, content)
         
         if "error" in result:
-            frappe.logger().error(f"Multimodal ingest failed: {result['error']}")
+            app_logger().error(f"Multimodal ingest failed: {result['error']}")
             return None
         
         # Build memory content

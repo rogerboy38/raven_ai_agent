@@ -20,6 +20,7 @@ Usage:
     #           "mode_of_payment": "Wire Transfer", "_audit": [...]}
 """
 import frappe
+from raven_ai_agent.api.app_log import app_logger  # TASKS-490 A1
 from typing import Dict, List, Optional, Any
 from frappe.utils import nowdate
 from raven_ai_agent.utils.doc_resolver import resolve_document_name
@@ -59,7 +60,7 @@ def log_decision(field: str, value: str, tier: int, reason: str,
     
     # Also log to frappe logger for server-side audit
     try:
-        frappe.logger("raven_ai_agent").info(
+        app_logger().info(
             f"CFDI Decision: {field}={value} | "
             f"Tier {tier} ({tier_labels.get(tier,'?')}) | "
             f"{reason} | doc={doc_name}"

@@ -4,6 +4,7 @@ Integration with WhatsApp Business API via Meta Cloud API
 """
 
 import frappe
+from raven_ai_agent.api.app_log import app_logger  # TASKS-490 A1
 import requests
 from typing import Dict, Optional
 from .base import ChannelAdapter, IncomingMessage, OutgoingMessage
@@ -71,7 +72,7 @@ class WhatsAppAdapter(ChannelAdapter):
                 }
             )
         except Exception as e:
-            frappe.logger().error(f"[WhatsApp] Failed to parse webhook: {e}")
+            app_logger().error(f"[WhatsApp] Failed to parse webhook: {e}")
             return None
     
     def send_message(self, recipient_id: str, message: OutgoingMessage) -> Dict:
@@ -110,7 +111,7 @@ class WhatsAppAdapter(ChannelAdapter):
             response = requests.post(url, headers=headers, json=payload)
             return response.json()
         except Exception as e:
-            frappe.logger().error(f"[WhatsApp] Failed to send message: {e}")
+            app_logger().error(f"[WhatsApp] Failed to send message: {e}")
             return {"error": str(e)}
     
     def send_typing_indicator(self, recipient_id: str):
@@ -144,6 +145,6 @@ class WhatsAppAdapter(ChannelAdapter):
                 media_response = requests.get(media_url, headers=headers)
                 return media_response.content
         except Exception as e:
-            frappe.logger().error(f"[WhatsApp] Failed to download media: {e}")
+            app_logger().error(f"[WhatsApp] Failed to download media: {e}")
         
         return None

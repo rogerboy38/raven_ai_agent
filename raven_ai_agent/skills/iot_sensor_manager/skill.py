@@ -6,6 +6,7 @@ Handles temperature, humidity, motion, and general sensor queries.
 Logs readings to ERPNext via IoT Sensor Reading DocType.
 """
 import frappe
+from raven_ai_agent.api.app_log import app_logger  # TASKS-490 A1
 from typing import Dict, List, Optional
 from datetime import datetime, timedelta
 from raven_ai_agent.skills.framework import SkillBase
@@ -227,7 +228,7 @@ class IoTSensorManagerSkill(SkillBase):
                 r["unit"] = SENSOR_TYPES.get(sensor_type, {}).get("unit", "")
                 return r
         except Exception as e:
-            frappe.logger().error(f"[IoTSensorManager] Error fetching reading: {e}")
+            app_logger().error(f"[IoTSensorManager] Error fetching reading: {e}")
         return None
 
     def _get_reading_history(self, bot_id: str, sensor_type: str, limit: int = 10) -> List[Dict]:
@@ -248,7 +249,7 @@ class IoTSensorManagerSkill(SkillBase):
                 r["unit"] = unit
             return rows
         except Exception as e:
-            frappe.logger().error(f"[IoTSensorManager] Error fetching history: {e}")
+            app_logger().error(f"[IoTSensorManager] Error fetching history: {e}")
             return []
 
     def _check_thresholds(self, sensor_type: str, value: float) -> str:
@@ -292,5 +293,5 @@ class IoTSensorManagerSkill(SkillBase):
             frappe.db.commit()
             return doc.name
         except Exception as e:
-            frappe.logger().error(f"[IoTSensorManager] Error logging reading: {e}")
+            app_logger().error(f"[IoTSensorManager] Error logging reading: {e}")
             return None

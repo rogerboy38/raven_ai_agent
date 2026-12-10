@@ -21,6 +21,7 @@ Handles:
 Author: raven_ai_agent
 """
 import frappe
+from raven_ai_agent.api.app_log import app_logger  # TASKS-490 A1
 import re
 from typing import Dict, List, Optional
 from frappe.utils import nowdate, getdate, flt, add_days
@@ -376,7 +377,7 @@ class WorkflowOrchestrator:
                     f"{d['field']}={d['value']} ({d['tier_label']})"
                     for d in cfdi.get('_audit', [])
                 )
-                frappe.logger('raven_ai_agent').info(
+                app_logger().info(
                     f"SI for {so.name}: {audit_msg}"
                 )
             except ImportError:

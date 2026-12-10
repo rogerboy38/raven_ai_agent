@@ -15,6 +15,7 @@ Quotation is the TRUTH SOURCE. Everything downstream must match.
 
 from __future__ import unicode_literals
 import frappe
+from raven_ai_agent.api.app_log import app_logger  # TASKS-490 A1
 import json
 import re
 from frappe import _
@@ -607,7 +608,7 @@ class TaskValidator:
         except ImportError as e:
             return {"success": False, "error": f"Party Account module not available: {str(e)}"}
         except Exception as e:
-            frappe.logger().error(f"Party Account command error: {e}")
+            app_logger().error(f"Party Account command error: {e}")
             return {"success": False, "error": f"Error: {str(e)}"}
 
     def _handle_fix(self, doc_name: str, doc_type: str) -> Dict:
@@ -773,7 +774,7 @@ class TaskValidator:
         except frappe.DoesNotExistError:
             return {"success": False, "error": f"Document **{doc_name}** not found."}
         except Exception as e:
-            frappe.logger().error(f"Fix command error: {e}")
+            app_logger().error(f"Fix command error: {e}")
             return {"success": False, "error": f"Error fixing document: {str(e)}"}
 
     def _get_customer_default_address(self, customer: str) -> str:

@@ -19,6 +19,7 @@ Changes from original:
 Author: raven_ai_agent
 """
 import frappe
+from raven_ai_agent.api.app_log import app_logger  # TASKS-490 A1
 from typing import Dict, List, Optional
 from frappe.utils import nowdate, getdate, flt
 import re
@@ -137,20 +138,20 @@ class SalesOrderFollowupAgent:
             if quotation_name:
                 try:
                     qo = frappe.get_doc("Quotation", quotation_name)
-                    frappe.logger().info(f"Raven AI: Found Quotation {quotation_name} for SO {so_name}")
+                    app_logger().info(f"Raven AI: Found Quotation {quotation_name} for SO {so_name}")
                     
                     # Priority: customer_address > billing_address > shipping_address
                     if getattr(qo, 'customer_address', None):
                         si.customer_address = qo.customer_address
-                        frappe.logger().info(f"Raven AI: Got customer_address from Quotation: {qo.customer_address}")
+                        app_logger().info(f"Raven AI: Got customer_address from Quotation: {qo.customer_address}")
                     elif getattr(qo, 'billing_address', None):
                         si.billing_address = qo.billing_address
-                        frappe.logger().info(f"Raven AI: Got billing_address from Quotation: {qo.billing_address}")
+                        app_logger().info(f"Raven AI: Got billing_address from Quotation: {qo.billing_address}")
                     elif getattr(qo, 'shipping_address_name', None):
                         si.customer_address = qo.shipping_address_name
-                        frappe.logger().info(f"Raven AI: Got shipping_address from Quotation: {qo.shipping_address_name}")
+                        app_logger().info(f"Raven AI: Got shipping_address from Quotation: {qo.shipping_address_name}")
                 except Exception as e:
-                    frappe.logger().warning(f"Raven AI: Could not get Quotation {quotation_name}: {e}")
+                    app_logger().warning(f"Raven AI: Could not get Quotation {quotation_name}: {e}")
             
             # 1b. Get from Customer's Dynamic Link
             if not getattr(si, 'customer_address', None):
@@ -323,17 +324,17 @@ class SalesOrderFollowupAgent:
                         "account_currency": "MXN"
                     })
                     if has_mxn_entries:
-                        frappe.logger().info(f"Raven AI: Customer {si.customer} has MXN entries, enforcing MXN account")
+                        app_logger().info(f"Raven AI: Customer {si.customer} has MXN entries, enforcing MXN account")
                         target_currency = "MXN"
                 
                 # Check if account is a group OR has wrong currency - need to find valid one
                 needs_fix = False
                 if acct.is_group:
                     needs_fix = True
-                    frappe.logger().info(f"Raven AI: Account {si.debit_to} is group, finding alternative")
+                    app_logger().info(f"Raven AI: Account {si.debit_to} is group, finding alternative")
                 elif getattr(acct, 'account_currency', None) != target_currency:
                     needs_fix = True
-                    frappe.logger().info(f"Raven AI: Account {si.debit_to} currency {acct.account_currency} != {target_currency}")
+                    app_logger().info(f"Raven AI: Account {si.debit_to} currency {acct.account_currency} != {target_currency}")
                 
                 if needs_fix:
                     # Priority 1: Company default receivable with target currency
@@ -342,7 +343,7 @@ class SalesOrderFollowupAgent:
                         check = frappe.get_doc("Account", default)
                         if not check.is_group and getattr(check, 'account_currency', None) == target_currency:
                             si.debit_to = default
-                            frappe.logger().info(f"Raven AI: Using company default: {default}")
+                            app_logger().info(f"Raven AI: Using company default: {default}")
                     
                     # Priority 2: Any receivable account with target currency (not group)
                     if getattr(frappe.get_doc("Account", si.debit_to), 'account_currency', None) != target_currency:
@@ -356,7 +357,7 @@ class SalesOrderFollowupAgent:
                             fields=["name"], limit=5)
                         if valid:
                             si.debit_to = valid[0].name
-                            frappe.logger().info(f"Raven AI: Found receivable: {si.debit_to}")
+                            app_logger().info(f"Raven AI: Found receivable: {si.debit_to}")
                         
                         # Priority 3: Any account with target currency (not group)
                         if getattr(frappe.get_doc("Account", si.debit_to), 'account_currency', None) != target_currency:
@@ -369,9 +370,9 @@ class SalesOrderFollowupAgent:
                                 fields=["name"], limit=5)
                             if valid:
                                 si.debit_to = valid[0].name
-                                frappe.logger().info(f"Raven AI: Found any account: {si.debit_to}")
+                                app_logger().info(f"Raven AI: Found any account: {si.debit_to}")
             except Exception as e:
-                frappe.logger().error(f"Raven AI: Account validation error: {e}")
+                app_logger().error(f"Raven AI: Account validation error: {e}")
                 pass
         
         # === 4. COST CENTER ===
@@ -379,16 +380,16 @@ class SalesOrderFollowupAgent:
             try:
                 cc = frappe.get_doc("Cost Center", si.cost_center)
                 if cc.is_group:
-                    frappe.logger().info(f"Raven AI: Cost Center {si.cost_center} is group, finding alternative")
+                    app_logger().info(f"Raven AI: Cost Center {si.cost_center} is group, finding alternative")
                     # Find any non-group cost center for the company
                     valid = frappe.db.get_all("Cost Center",
                         filters={"company": si.company, "is_group": 0},
                         fields=["name"], limit=5)
                     if valid:
                         si.cost_center = valid[0].name
-                        frappe.logger().info(f"Raven AI: Found cost center: {si.cost_center}")
+                        app_logger().info(f"Raven AI: Found cost center: {si.cost_center}")
             except Exception as e:
-                frappe.logger().error(f"Raven AI: Cost center validation error: {e}")
+                app_logger().error(f"Raven AI: Cost center validation error: {e}")
                 pass
         
         return errors
@@ -476,7 +477,7 @@ class SalesOrderFollowupAgent:
             so = make_sales_order(quotation_name)
             
             # === COMPREHENSIVE COPY FROM QUOTATION (TRUTH SOURCE) ===
-            frappe.logger().info(f"Raven AI: Copying ALL fields from Quotation {quotation_name}")
+            app_logger().info(f"Raven AI: Copying ALL fields from Quotation {quotation_name}")
             
             # 1. COPY ADDRESSES
             if getattr(qt, 'customer_address', None):
@@ -504,7 +505,7 @@ class SalesOrderFollowupAgent:
                     value = getattr(qt, field)
                     if value:
                         setattr(so, field, value)
-                        frappe.logger().info(f"Raven AI: Copied header field {field} = {value}")
+                        app_logger().info(f"Raven AI: Copied header field {field} = {value}")
             
             # 3. COPY PAYMENT TERMS
             if hasattr(qt, 'payment_schedule') and qt.payment_schedule:
@@ -684,14 +685,14 @@ class SalesOrderFollowupAgent:
                     break
             
             if not quotation_name:
-                frappe.logger().warning(f"Raven AI: No source Quotation found for {so_name}, skipping fix")
+                app_logger().warning(f"Raven AI: No source Quotation found for {so_name}, skipping fix")
                 return {
                     "success": True,
                     "message": f"⏭️ Skipped {so_name}: No source Quotation linked"
                 }
             
             qt = frappe.get_doc("Quotation", quotation_name)
-            frappe.logger().info(f"Raven AI: Fixing SO {so_name} from Quotation {quotation_name}")
+            app_logger().info(f"Raven AI: Fixing SO {so_name} from Quotation {quotation_name}")
             
             fixed_count = 0
             
@@ -710,7 +711,7 @@ class SalesOrderFollowupAgent:
                         if frappe.db.exists("Address", qt_value):
                             setattr(so, so_field, qt_value)
                             fixed_count += 1
-                            frappe.logger().info(f"Raven AI: Copied {so_field} = {qt_value} (exact match)")
+                            app_logger().info(f"Raven AI: Copied {so_field} = {qt_value} (exact match)")
                         else:
                             # Intelligent fallback: find address by customer and type
                             address_type = "Billing" if "billing" in qt_field.lower() else "Shipping"
@@ -718,20 +719,20 @@ class SalesOrderFollowupAgent:
                             if fallback_addr:
                                 setattr(so, so_field, fallback_addr)
                                 fixed_count += 1
-                                frappe.logger().info(f"Raven AI: Copied {so_field} = {fallback_addr} (intelligent fallback for missing {qt_value})")
+                                app_logger().info(f"Raven AI: Copied {so_field} = {fallback_addr} (intelligent fallback for missing {qt_value})")
                             else:
                                 # Last resort: find ANY address for customer
                                 any_address = self._find_address_for_customer(so.customer, "")
                                 if any_address:
                                     setattr(so, so_field, any_address)
                                     fixed_count += 1
-                                    frappe.logger().warning(f"Raven AI: Used any address {any_address} for {so_field} (original {qt_value} not found)")
+                                    app_logger().warning(f"Raven AI: Used any address {any_address} for {so_field} (original {qt_value} not found)")
                                 else:
                                     # No valid address found - CLEAR the field to avoid ERPNext validation error
-                                    frappe.logger().warning(f"Raven AI: No address found for customer {so.customer}, clearing invalid {so_field}")
+                                    app_logger().warning(f"Raven AI: No address found for customer {so.customer}, clearing invalid {so_field}")
                                     # Don't set invalid address - just leave it blank
             else:
-                frappe.logger().info(f"Raven AI: SO {so_name} is submitted, skipping address updates")
+                app_logger().info(f"Raven AI: SO {so_name} is submitted, skipping address updates")
             
             # 2. COPY ITEM CUSTOM FIELDS - Works for both draft and submitted
             # Get ALL fields from SO Item that exist on Quotation Item (not just custom fields)
@@ -747,7 +748,7 @@ class SalesOrderFollowupAgent:
             copyable_fields = [f for f in so_item_fields 
                             if f in qt_item_fields and f not in standard_fields]
             
-            frappe.logger().info(f"Raven AI: Copyable fields: {copyable_fields}")
+            app_logger().info(f"Raven AI: Copyable fields: {copyable_fields}")
             
             # EXPLICIT TDS FIELD MAPPING: custom_tds_en_item (QT) -> custom_tds_item (SO)
             tds_field_mapping = {
@@ -775,7 +776,7 @@ class SalesOrderFollowupAgent:
                             if not current_value or not str(current_value).strip():
                                 setattr(so_item, field, qt_value)
                                 fixed_count += 1
-                                frappe.logger().info(f"Raven AI: Copied {field} = {qt_value} for {so_item.item_code}")
+                                app_logger().info(f"Raven AI: Copied {field} = {qt_value} for {so_item.item_code}")
                     
                     # Copy TDS fields with explicit mapping
                     for qt_field, so_field in tds_field_mapping.items():
@@ -785,7 +786,7 @@ class SalesOrderFollowupAgent:
                             if not current_value or not str(current_value).strip():
                                 setattr(so_item, so_field, qt_value)
                                 fixed_count += 1
-                                frappe.logger().info(f"Raven AI: Copied TDS {so_field} = {qt_value} from {qt_field} for {so_item.item_code}")
+                                app_logger().info(f"Raven AI: Copied TDS {so_field} = {qt_value} from {qt_field} for {so_item.item_code}")
             
             # Save if there are changes (only for draft SOs)
             if so.docstatus == 0:
@@ -796,7 +797,7 @@ class SalesOrderFollowupAgent:
                     except Exception as save_err:
                         # If save fails (e.g., invalid address), try to save only items
                         frappe.db.rollback()
-                        frappe.logger().warning(f"Raven AI: Header save failed for {so_name}, trying items only: {save_err}")
+                        app_logger().warning(f"Raven AI: Header save failed for {so_name}, trying items only: {save_err}")
                         # Reload and save only items
                         so = frappe.get_doc("Sales Order", so_name)
                         for so_item in so.items:
@@ -903,7 +904,7 @@ class SalesOrderFollowupAgent:
         found_so_name = self._find_sales_order_intelligent(so_name)
         if found_so_name and found_so_name != so_name:
             so_name = found_so_name
-            frappe.logger().info(f"Raven AI: Resolved '{original_so_name}' to '{so_name}'")
+            app_logger().info(f"Raven AI: Resolved '{original_so_name}' to '{so_name}'")
         
         try:
             so = frappe.get_doc("Sales Order", so_name)
@@ -976,7 +977,7 @@ class SalesOrderFollowupAgent:
             # This is the core intelligence of Raven AI Agent
             fix_errors = self._smart_validate_and_fix_sales_invoice(si, so, so_name, from_dn)
             if fix_errors:
-                frappe.logger().warning(f"Smart validation warnings: {fix_errors}")
+                app_logger().warning(f"Smart validation warnings: {fix_errors}")
 
             si.insert(ignore_permissions=True)
             si.submit()
@@ -1005,7 +1006,7 @@ class SalesOrderFollowupAgent:
             return {"success": False, "error": f"Sales Order '{so_name}' not found."}
         except Exception as e:
             import traceback
-            frappe.logger().error(f"Error creating SI for {so_name}: {traceback.format_exc()}")
+            app_logger().error(f"Error creating SI for {so_name}: {traceback.format_exc()}")
             return {"success": False, "error": f"Error creating Sales Invoice: {str(e)}\n\nDetails: {traceback.format_exc()[:500]}"}
 
     # ========== ORIGINAL METHODS (preserved) ==========

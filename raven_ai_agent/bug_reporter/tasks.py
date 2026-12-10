@@ -19,6 +19,7 @@ from datetime import datetime, timedelta
 from typing import Any, Dict, Optional
 
 import frappe
+from raven_ai_agent.api.app_log import app_logger  # TASKS-490 A1
 from raven_ai_agent.api import error_rows
 
 from .destinations.helpdesk import publish as publish_helpdesk
@@ -70,7 +71,7 @@ def _publish_as_administrator(payload: Dict[str, Any]) -> None:
     try:
         _do_publish(payload)
     except Exception as exc:  # noqa: BLE001
-        frappe.logger().exception(f"[bug_reporter] publish_bug failed: {exc}")
+        app_logger().exception(f"[bug_reporter] publish_bug failed: {exc}")
         # As a last resort, drop a marker into the standard Error Log.
         try:
             # TASKS-475 G.2: the class and the ref, never the message.
@@ -89,7 +90,7 @@ def _do_publish(payload: Dict[str, Any]) -> None:
         return
     if not _doctype_exists("Raven Agent Bug"):
         # Fixtures haven't been migrated yet — Error Log already has it.
-        frappe.logger().info("[bug_reporter] Raven Agent Bug doctype missing; skipping upsert")
+        app_logger().info("[bug_reporter] Raven Agent Bug doctype missing; skipping upsert")
         return
 
     bug, dedup_hit = _upsert_bug(payload)
@@ -105,11 +106,11 @@ def _do_publish(payload: Dict[str, Any]) -> None:
     try:
         github_url = publish_github(payload)
     except Exception as exc:  # noqa: BLE001
-        frappe.logger().warning(f"[bug_reporter] github publish failed: {exc}")
+        app_logger().warning(f"[bug_reporter] github publish failed: {exc}")
     try:
         helpdesk_url = publish_helpdesk(payload, cross_link_url=github_url)
     except Exception as exc:  # noqa: BLE001
-        frappe.logger().warning(f"[bug_reporter] helpdesk publish failed: {exc}")
+        app_logger().warning(f"[bug_reporter] helpdesk publish failed: {exc}")
 
     # Save back URLs.
     try:
@@ -117,7 +118,7 @@ def _do_publish(payload: Dict[str, Any]) -> None:
         bug.db_set("github_url", github_url or "", update_modified=False)
         frappe.db.commit()
     except Exception as exc:  # noqa: BLE001
-        frappe.logger().warning(f"[bug_reporter] save destination urls failed: {exc}")
+        app_logger().warning(f"[bug_reporter] save destination urls failed: {exc}")
 
     # Auto-pause check.
     _maybe_autopause(bug)
@@ -245,7 +246,7 @@ def _maybe_autopause(bug) -> None:
         bug.db_set("autonomy_paused", 1, update_modified=False)
         bug.db_set("autonomy_paused_at", frappe.utils.now(), update_modified=False)
         frappe.db.commit()
-        frappe.logger().warning(
+        app_logger().warning(
             f"[bug_reporter] autonomy paused for bot={bug.bot} "
             f"after {recent} High bugs in {window_minutes}m"
         )
@@ -332,7 +333,7 @@ def _emit_alarm(row: Dict[str, Any], *, level: int) -> None:
                 now=False,
             )
         except Exception as exc:  # noqa: BLE001
-            frappe.logger().warning(f"[bug_reporter] alarm email failed: {exc}")
+            app_logger().warning(f"[bug_reporter] alarm email failed: {exc}")
 
     # 2. Always log to Error Log so it surfaces in Log Settings dashboards.
     try:

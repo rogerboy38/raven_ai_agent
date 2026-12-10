@@ -15,6 +15,7 @@ All @frappe.whitelist() endpoints are preserved here for API compatibility.
 Internal code should import directly from the new modules.
 """
 import frappe
+from raven_ai_agent.api.app_log import app_logger  # TASKS-490 A1
 from raven_ai_agent.api import agent_role
 from raven_ai_agent.api import error_rows
 import json
@@ -279,7 +280,7 @@ class WorkflowExecutor:
                 new_addr = valid[0].name
                 setattr(doc, addr_field, new_addr)
                 doc.save(ignore_permissions=True)
-                frappe.logger().info(
+                app_logger().info(
                     f"[Address Fix] {doc.doctype} {doc.name}: "
                     f"{addr_field} '{old_addr}' -> '{new_addr}'"
                 )
@@ -287,7 +288,7 @@ class WorkflowExecutor:
                 # No valid address found — clear the bad reference
                 setattr(doc, addr_field, None)
                 doc.save(ignore_permissions=True)
-                frappe.logger().warning(
+                app_logger().warning(
                     f"[Address Fix] {doc.doctype} {doc.name}: "
                     f"Cleared invalid {addr_field} '{addr_name}' (no valid address found)"
                 )
@@ -345,7 +346,7 @@ class WorkflowExecutor:
                     dn_status = "Submitted"
                 except Exception as submit_err:
                     submit_note = f"\n⚠️ DN created but auto-submit failed: {str(submit_err)[:200]}"
-                    frappe.logger().warning(f"[Delivery] Auto-submit failed for {dn.name}: {submit_err}")
+                    app_logger().warning(f"[Delivery] Auto-submit failed for {dn.name}: {submit_err}")
             elif confirm and batch_result.get("issues"):
                 submit_note = "\n⚠️ DN left as Draft due to batch assignment issues — review before submitting."
             

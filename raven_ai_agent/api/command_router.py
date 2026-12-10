@@ -5,6 +5,7 @@ Split from agent.py - Phase 2 Optimization + Phase 3 Quality Management + Phase 
 Contains: CommandRouterMixin with autonomy determination and workflow command execution.
 """
 import frappe
+from raven_ai_agent.api.app_log import app_logger  # TASKS-490 A1
 import re
 import urllib.parse
 from typing import Optional, Dict
@@ -36,7 +37,7 @@ class CommandRouterMixin:
 
     def execute_workflow_command(self, query: str, channel_id: str = "", confirm: bool = False) -> Optional[Dict]:
         """Parse and execute workflow commands"""
-        frappe.logger().info(f"[Workflow] Checking query: {query}, confirm: {confirm}")
+        app_logger().info(f"[Workflow] Checking query: {len(query or '')} chars, confirm: {confirm}")
 
         # BUG 89A FIX: Define query_lower at the start before it's referenced
         query_lower = query.lower()
@@ -44,7 +45,7 @@ class CommandRouterMixin:
         try:
             from raven_ai_agent.api.workflows import WorkflowExecutor
         except ImportError:
-            frappe.logger().info("[Workflow] Workflows disabled")
+            app_logger().info("[Workflow] Workflows disabled")
             return None
 
         # ---- VALIDATE: Check for full quotation names ----
@@ -71,7 +72,7 @@ class CommandRouterMixin:
             pending_cmd = frappe.cache().get_value(cache_key)
             if pending_cmd:
                 frappe.cache().delete_value(cache_key)
-                frappe.logger().info(f"[Workflow] Replaying pending command: {pending_cmd}")
+                app_logger().info(f"[Workflow] Replaying pending command ({len(str(pending_cmd))} chars)")
                 query = pending_cmd
                 query_lower = query.lower()
                 # is_confirm stays True
@@ -91,7 +92,7 @@ class CommandRouterMixin:
                 pass  # is_confirm stays as-is from keyword check above
 
         # Quotation patterns
-        frappe.logger().info(f"[Workflow] qtn_match: {qtn_match}, 'sales order' in query: {'sales order' in query_lower}")
+        app_logger().info(f"[Workflow] qtn_match: {bool(qtn_match)}, 'sales order' in query: {'sales order' in query_lower}")
 
         # Dry-run mode
         is_dry_run = "--dry-run" in query_lower or "dry run" in query_lower
@@ -133,12 +134,12 @@ class CommandRouterMixin:
 
         # Submit quotation
         if qtn_match and "submit" in query_lower and "quotation" in query_lower:
-            frappe.logger().info(f"[Workflow] Submitting quotation {qtn_match.group(1)}, confirm={is_confirm}")
+            app_logger().info(f"[Workflow] Submitting quotation {qtn_match.group(1)}, confirm={is_confirm}")
             return executor.submit_quotation(qtn_match.group(1).upper(), confirm=is_confirm)
 
         # Quotation to Sales Order
         if qtn_match and "sales order" in query_lower:
-            frappe.logger().info(f"[Workflow] Creating SO from {qtn_match.group(1)}, confirm={is_confirm}")
+            app_logger().info(f"[Workflow] Creating SO from {qtn_match.group(1)}, confirm={is_confirm}")
             return executor.create_sales_order_from_quotation(qtn_match.group(1).upper(), confirm=is_confirm)
 
         # Sales Order patterns

@@ -18,7 +18,7 @@ AI Routing Audit Log.resolved_intent, so misroutes are observable.
 
 from typing import Dict
 
-import frappe
+from raven_ai_agent.api.app_log import app_logger  # TASKS-490 A1
 
 STAGE_SKILL_EXACT = "skill_exact"
 STAGE_MULTI_AGENT = "multi_agent"
@@ -56,7 +56,7 @@ def route(query: str, user: str) -> Dict:
                     "stage": STAGE_SKILL_EXACT,
                 }
     except Exception:
-        frappe.logger().warning("[Dispatcher] skill_exact stage failed", exc_info=True)
+        app_logger().warning("[Dispatcher] skill_exact stage failed", exc_info=True)
 
     # ---- Stage 2: deterministic multi-agent pipelines -------------------
     try:
@@ -73,7 +73,7 @@ def route(query: str, user: str) -> Dict:
                 "stage": STAGE_MULTI_AGENT,
             }
     except Exception:
-        frappe.logger().warning("[Dispatcher] multi_agent stage failed", exc_info=True)
+        app_logger().warning("[Dispatcher] multi_agent stage failed", exc_info=True)
 
     # ---- Stage 3: semantic coordinator → pipeline key --------------------
     if agent.provider is not None:
@@ -99,7 +99,7 @@ def route(query: str, user: str) -> Dict:
                             "stage": STAGE_SEMANTIC,
                         }
         except Exception:
-            frappe.logger().warning("[Dispatcher] semantic stage failed", exc_info=True)
+            app_logger().warning("[Dispatcher] semantic stage failed", exc_info=True)
 
         # TASKS-473 F.5 (5): a provider failure in this stage already wrote
         # its row with the agent's one ref. The call was asked of the default

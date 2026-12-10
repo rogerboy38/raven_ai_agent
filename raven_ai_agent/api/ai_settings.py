@@ -24,6 +24,7 @@ not clearly 0 or 1, or a read that raises, is ``AISettingsUnavailable``, never
 import uuid
 
 import frappe
+from raven_ai_agent.api.app_log import app_logger  # TASKS-490 A1
 from raven_ai_agent.api import error_rows
 
 SETTINGS_DOCTYPE = "AI Agent Settings"
@@ -308,7 +309,7 @@ def report_settings_failure(exc: "AISettingsUnavailable") -> str:
             message=f"ref: {ref}\nfield: {exc.where}\nexception: {exc.cause_class}",
         )
     except Exception:
-        frappe.logger().error(f"[AI Agent] {SETTINGS_ERROR_TITLE} (ref {ref})")
+        app_logger().error(f"[AI Agent] {SETTINGS_ERROR_TITLE} (ref {ref})")
     return ref
 
 

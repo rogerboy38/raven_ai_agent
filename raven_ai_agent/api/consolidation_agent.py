@@ -5,6 +5,7 @@ Run periodically to find connections between memories and generate insights
 Phase 2 of Memory Enhancement Project
 """
 import frappe
+from raven_ai_agent.api.app_log import app_logger  # TASKS-490 A1
 from raven_ai_agent.api import agent_role
 import json
 from typing import Dict, List
@@ -114,7 +115,7 @@ class ConsolidationAgent:
                 insights = self._consolidate_user_memories(user_memories)
                 total_insights += insights
             except Exception as e:
-                frappe.logger().error(f"ConsolidationAgent: Error for {user_id}: {e}")
+                app_logger().error(f"ConsolidationAgent: Error for {user_id}: {e}")
 
         return {
             "status": "completed",
@@ -274,7 +275,7 @@ Focus on:
                 pass
 
         except Exception as e:
-            frappe.logger().error(f"ConsolidationAgent: LLM error: {e}")
+            app_logger().error(f"ConsolidationAgent: LLM error: {e}")
 
         return []
 

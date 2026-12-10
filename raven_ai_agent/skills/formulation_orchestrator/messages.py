@@ -20,6 +20,7 @@ Usage:
 """
 
 import frappe
+from raven_ai_agent.api.app_log import app_logger  # TASKS-490 A1
 import uuid
 import json
 from dataclasses import dataclass, field, asdict
@@ -237,7 +238,7 @@ class AgentChannel:
             handler: Callable that accepts AgentMessage and returns AgentMessage
         """
         cls._handlers[agent_name] = handler
-        frappe.logger().info(f"[AgentChannel] Registered handler for: {agent_name}")
+        app_logger().info(f"[AgentChannel] Registered handler for: {agent_name}")
     
     @classmethod
     def get_handler(cls, agent_name: str) -> Optional[Callable]:
@@ -396,7 +397,7 @@ class AgentChannel:
         self._message_log.append(message)
         
         # Also log to Frappe logger for debugging
-        frappe.logger().debug(
+        app_logger().debug(
             f"[AgentChannel] {message.source_agent} -> {message.target_agent}: "
             f"{message.action} ({message.message_type.value})"
         )

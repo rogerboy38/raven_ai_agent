@@ -4,6 +4,7 @@ Integration with Slack API
 """
 
 import frappe
+from raven_ai_agent.api.app_log import app_logger  # TASKS-490 A1
 import requests
 from typing import Dict, Optional
 from .base import ChannelAdapter, IncomingMessage, OutgoingMessage
@@ -62,7 +63,7 @@ class SlackAdapter(ChannelAdapter):
             
             return None
         except Exception as e:
-            frappe.logger().error(f"[Slack] Failed to parse webhook: {e}")
+            app_logger().error(f"[Slack] Failed to parse webhook: {e}")
             return None
     
     def send_message(self, recipient_id: str, message: OutgoingMessage) -> Dict:
@@ -92,7 +93,7 @@ class SlackAdapter(ChannelAdapter):
             response = requests.post(url, headers=headers, json=payload)
             return response.json()
         except Exception as e:
-            frappe.logger().error(f"[Slack] Failed to send message: {e}")
+            app_logger().error(f"[Slack] Failed to send message: {e}")
             return {"error": str(e)}
     
     def _create_button_blocks(self, message: OutgoingMessage) -> list:
@@ -139,6 +140,6 @@ class SlackAdapter(ChannelAdapter):
                     "email": user.get("profile", {}).get("email")
                 }
         except Exception as e:
-            frappe.logger().error(f"[Slack] Failed to get user info: {e}")
+            app_logger().error(f"[Slack] Failed to get user info: {e}")
         
         return None

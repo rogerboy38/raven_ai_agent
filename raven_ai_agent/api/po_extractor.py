@@ -8,6 +8,7 @@ Best Practices:
 - Store results in custom fields
 """
 import frappe
+from raven_ai_agent.api.app_log import app_logger  # TASKS-490 A1
 import json
 from datetime import datetime
 
@@ -153,7 +154,7 @@ def run_po_extraction(file_docname, sales_order_name):
                 so.save(ignore_permissions=True)
                 frappe.db.commit()
             except Exception as e:
-                frappe.logger().error(f"Failed to save extraction: {e}")
+                app_logger().error(f"Failed to save extraction: {e}")
             
             # Notify via Raven
             notify_user(so, extraction_data, result)
@@ -169,7 +170,7 @@ def run_po_extraction(file_docname, sales_order_name):
             return {"status": "error", "message": result.get("error")}
             
     except Exception as e:
-        frappe.logger().error(f"PO Extraction failed: {e}")
+        app_logger().error(f"PO Extraction failed: {e}")
         return {"status": "error", "message": str(e)}
 
 

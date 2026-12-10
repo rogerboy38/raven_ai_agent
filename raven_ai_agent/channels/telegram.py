@@ -4,6 +4,7 @@ Integration with Telegram Bot API
 """
 
 import frappe
+from raven_ai_agent.api.app_log import app_logger  # TASKS-490 A1
 import requests
 from typing import Dict, Optional
 from .base import ChannelAdapter, IncomingMessage, OutgoingMessage
@@ -80,7 +81,7 @@ class TelegramAdapter(ChannelAdapter):
                 }
             )
         except Exception as e:
-            frappe.logger().error(f"[Telegram] Failed to parse webhook: {e}")
+            app_logger().error(f"[Telegram] Failed to parse webhook: {e}")
             return None
     
     def send_message(self, recipient_id: str, message: OutgoingMessage) -> Dict:
@@ -100,7 +101,7 @@ class TelegramAdapter(ChannelAdapter):
             response = requests.post(url, json=payload)
             return response.json()
         except Exception as e:
-            frappe.logger().error(f"[Telegram] Failed to send message: {e}")
+            app_logger().error(f"[Telegram] Failed to send message: {e}")
             return {"error": str(e)}
     
     def _send_with_buttons(self, recipient_id: str, message: OutgoingMessage) -> Dict:
@@ -120,7 +121,7 @@ class TelegramAdapter(ChannelAdapter):
             response = requests.post(url, json=payload)
             return response.json()
         except Exception as e:
-            frappe.logger().error(f"[Telegram] Failed to send message with buttons: {e}")
+            app_logger().error(f"[Telegram] Failed to send message with buttons: {e}")
             return {"error": str(e)}
     
     def send_typing_indicator(self, recipient_id: str):
@@ -149,7 +150,7 @@ class TelegramAdapter(ChannelAdapter):
                 file_response = requests.get(download_url)
                 return file_response.content
         except Exception as e:
-            frappe.logger().error(f"[Telegram] Failed to download file: {e}")
+            app_logger().error(f"[Telegram] Failed to download file: {e}")
         
         return None
     

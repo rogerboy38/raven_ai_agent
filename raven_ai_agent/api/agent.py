@@ -21,6 +21,7 @@ Backward compatibility:
   - Handler mixins (ManufacturingMixin, BOMMixin, etc.) still inherited
 """
 import frappe
+from raven_ai_agent.api.app_log import app_logger  # TASKS-490 A1
 from raven_ai_agent.api import agent_role
 from raven_ai_agent.api import error_rows
 import json
@@ -176,7 +177,7 @@ class RaymondLucyAgent(
                 # Not an Error Log row here: the call path writes one per
                 # provider error (E.5); this only keeps the agent up for the
                 # paths that need no provider.
-                frappe.logger().warning(
+                app_logger().warning(
                     f"[AI Agent] provider {name!r} could not be built: {type(exc).__name__}")
         # `self.client` is kept for the call sites that still reach for the
         # raw SDK client (OpenAI-compatible providers only).
@@ -245,7 +246,7 @@ class RaymondLucyAgent(
             if workflow_result.get("requires_confirmation") or workflow_result.get("preview"):
                 cache_key = f"pending_confirm:{self.user}:{channel_id}"
                 frappe.cache().set_value(cache_key, query, expires_in_sec=300)
-                frappe.logger().info(f"[Workflow] Stored pending command for confirm: {query}")
+                app_logger().info(f"[Workflow] Stored pending command for confirm ({len(query)} chars)")
                 return {
                     "success": True,
                     "response": f"[CONFIDENCE: HIGH] [AUTONOMY: LEVEL 2]\n\n{workflow_result.get('message') or workflow_result.get('preview', 'Ready to execute. Use ! to confirm.')}",
@@ -277,7 +278,10 @@ class RaymondLucyAgent(
             existing = frappe.cache().get_value(cache_key)
             if not existing:
                 frappe.cache().set_value(cache_key, query, expires_in_sec=300)
-                frappe.logger().info(f"[LLM Path] Stored pending command for confirm (autonomy={suggested_autonomy}): {query}")
+                app_logger().info(
+                    f"[LLM Path] Stored pending command for confirm (autonomy={suggested_autonomy}, "
+                    f"{len(query)} chars)"
+                )
 
         # Build context
         morning_briefing = self.get_morning_briefing()
@@ -360,7 +364,7 @@ class RaymondLucyAgent(
                 
                 # Log validation results
                 if not validation_result.get("validated", True):
-                    frappe.logger().warning(
+                    app_logger().warning(
                         f"[Anti-Hallucination] Validation failed for response. "
                         f"Confidence: {validation_result.get('confidence', 0):.2f}, "
                         f"Corrections: {len(validation_result.get('corrections', []))}"
@@ -371,7 +375,7 @@ class RaymondLucyAgent(
                 
             except Exception as e:
                 # Validation should never break the response
-                frappe.logger().warning(f"[Anti-Hallucination] Validation error (non-fatal): {e}")
+                app_logger().warning(f"[Anti-Hallucination] Validation error (non-fatal): {type(e).__name__}")
 
             return {
                 "success": True,
@@ -387,7 +391,7 @@ class RaymondLucyAgent(
             return {
                 "success": False,
                 "error": str(e),
-                "response": f"[CONFIDENCE: UNCERTAIN]\n\nI encountered an error processing your request: {str(e)}"
+                "response": f"[CONFIDENCE: UNCERTAIN]\n\nI encountered an error processing your request: {type(e).__name__}"
             }
 
 
@@ -536,7 +540,7 @@ def _reply_no_access(channel_id: str) -> None:
     try:
         _insert_bot_message(channel_id, agent_role.CHAT_REFUSAL)
     except Exception as exc:
-        frappe.logger().warning(
+        app_logger().warning(
             f"[AI Agent] no-access reply not posted ({type(exc).__name__})"
         )
 
@@ -615,8 +619,11 @@ def handle_raven_message_internal(doc=None, method=None):
             _reply_settings_unreadable(doc.channel_id, exc)
             return
 
-        frappe.logger().info(f"[AI Agent] Raw text: {doc.text[:100]}")
-        frappe.logger().info(f"[AI Agent] Plain text: {plain_text[:100]}")
+        # TASKS-490 A1: ids and sizes, never the text.
+        app_logger().info(
+            f"[AI Agent] message {doc.name} channel {doc.channel_id} user {doc.owner}: "
+            f"raw {len(doc.text or '')} chars, plain {len(plain_text)} chars"
+        )
 
         query = None
         bot_name = None
@@ -637,7 +644,7 @@ def handle_raven_message_internal(doc=None, method=None):
                     )
                     return
             except Exception:
-                frappe.logger().warning(
+                app_logger().warning(
                     "[AI Agent] Pipeline V2 dispatch failed; falling back to legacy",
                     exc_info=True,
                 )
@@ -756,10 +763,10 @@ def handle_raven_message_internal(doc=None, method=None):
             ]
             
             # DEBUG: Log the query and matching
-            frappe.logger().info(f"[AI Agent] Query: '{q_lower}' | Scanner keywords: {scanner_keywords}")
+            app_logger().info(f"[AI Agent] Query: {len(q_lower)} chars | Scanner keywords: {len(scanner_keywords)}")
             
             if any(kw in q_lower for kw in scanner_keywords):
-                frappe.logger().info(f"[AI Agent] MATCHED scanner keywords, bot_name=None")
+                app_logger().info(f"[AI Agent] MATCHED scanner keywords, bot_name=None")
                 bot_name = None  # Will route to SkillRouter in else case below
             
             # === PRIORITY: Payment-linked commands (ACC-SINV, ACC-PAY) - BEFORE validator ===
@@ -809,7 +816,7 @@ def handle_raven_message_internal(doc=None, method=None):
             ]) or re.search(r"\bL\d{2}\b", q_lower, re.IGNORECASE):
                 # IoT/sensor commands route to SkillRouter -> iot_sensor_manager
                 bot_name = None
-                frappe.logger().info(f"[AI Agent] IoT keywords matched, routing to SkillRouter")
+                app_logger().info(f"[AI Agent] IoT keywords matched, routing to SkillRouter")
             else:
                 # Default: route unknown @ai queries to SkillRouter (NOT sales_order_bot)
                 bot_name = None
@@ -892,7 +899,10 @@ def handle_raven_message_internal(doc=None, method=None):
             return
 
         user = doc.owner
-        frappe.logger().info(f"[AI Agent] Routing: {bot_name} | User: {user} | Query: {query[:50]}...")
+        app_logger().info(
+            f"[AI Agent] Routing: {bot_name} | User: {user} | message {doc.name} | "
+            f"channel {doc.channel_id} | Query: {len(query)} chars"
+        )
 
         # Use ignore_permissions flag instead of switching user
         original_ignore = frappe.flags.ignore_permissions
@@ -944,7 +954,10 @@ def handle_raven_message_internal(doc=None, method=None):
                 try:
                     validator = TaskValidator()
                     validator_result = validator.handle(query, {"channel_id": doc.channel_id} if doc else None)
-                    frappe.logger().info(f"[AI Agent] TaskValidator result: {validator_result}")
+                    app_logger().info(
+                        f"[AI Agent] TaskValidator result: {type(validator_result).__name__}, "
+                        f"keys {sorted(validator_result) if isinstance(validator_result, dict) else '-'}"
+                    )
                     if validator_result:
                         # Handle response, message, and error keys from task_validator
                         if validator_result.get("error"):
@@ -956,8 +969,8 @@ def handle_raven_message_internal(doc=None, method=None):
                     else:
                         result = {"success": False, "response": "Could not process validator command. Try: `@ai diagnose SAL-QTN-XXXX`"}
                 except Exception as e:
-                    frappe.logger().error(f"[AI Agent] TaskValidator error: {e}")
-                    result = {"success": False, "response": f"Error: {str(e)}"}
+                    app_logger().error(f"[AI Agent] TaskValidator error: {type(e).__name__}")
+                    result = {"success": False, "response": f"Error: {type(e).__name__}"}
             else:
                 # Try SkillRouter for other specialized skills
                 try:
@@ -978,18 +991,18 @@ def handle_raven_message_internal(doc=None, method=None):
                         ) or re.search(r"\bL\d{2}\b", query, re.IGNORECASE):
                             if frappe.db.exists("Raven Bot", "iot_sensor_bot"):
                                 bot_name = "iot_sensor_bot"
-                                frappe.logger().info("[AI Agent] Skill response attributed to iot_sensor_bot")
+                                app_logger().info("[AI Agent] Skill response attributed to iot_sensor_bot")
                     else:
                         agent = RaymondLucyAgent(user)
                         result = agent.process_query(query, channel_id=doc.channel_id)
                 except Exception as e:
-                    frappe.logger().error(f"[AI Agent] SkillRouter error: {e}")
+                    app_logger().error(f"[AI Agent] SkillRouter error: {type(e).__name__}")
                     agent = RaymondLucyAgent(user)
                     result = agent.process_query(query, channel_id=doc.channel_id)
         finally:
             frappe.flags.ignore_permissions = original_ignore
 
-        frappe.logger().info(f"[AI Agent] Result: success={result.get('success')}")
+        app_logger().info(f"[AI Agent] Result: success={result.get('success')}")
 
         # Get bot for proper message sending (TASKS-473 F.5 (3): by its Raven
         # Bot name, and a bot that is missing leaves no message for the poster)
@@ -997,18 +1010,18 @@ def handle_raven_message_internal(doc=None, method=None):
         if bot_name:
             bot = _raven_bot(_REPLY_BOT.get(bot_name, bot_name))
             if bot is None:
-                frappe.logger().warning(f"[AI Agent] Bot {bot_name} not found, trying iot_sensor_bot")
+                app_logger().warning(f"[AI Agent] Bot {bot_name} not found, trying iot_sensor_bot")
                 bot = _raven_bot("iot_sensor_bot")
                 if bot is None:
-                    frappe.logger().warning("[AI Agent] iot_sensor_bot not found either")
+                    app_logger().warning("[AI Agent] iot_sensor_bot not found either")
         else:
             # Default sender for skill-routed/unknown queries: iot_sensor_bot (NOT sales)
             bot = _raven_bot("iot_sensor_bot")
             if bot is None:
-                frappe.logger().warning("[AI Agent] iot_sensor_bot not found, falling back")
+                app_logger().warning("[AI Agent] iot_sensor_bot not found, falling back")
                 bot = _raven_bot("sales_order_bot")
                 if bot is None:
-                    frappe.logger().warning("[AI Agent] No default bot available")
+                    app_logger().warning("[AI Agent] No default bot available")
 
         response_text = result.get("response") or result.get("message") or result.get("error") or "No response generated"
         link_doctype = result.get("link_doctype")
@@ -1039,9 +1052,9 @@ def handle_raven_message_internal(doc=None, method=None):
 
             # Publish realtime event to notify frontend clients
             publish_message_created_event(reply_doc, doc.channel_id)
-            frappe.logger().info(f"[AI Agent] Published realtime event for channel {doc.channel_id}")
+            app_logger().info(f"[AI Agent] Published realtime event for channel {doc.channel_id}")
 
-        frappe.logger().info(f"[AI Agent] Reply sent to channel {doc.channel_id}")
+        app_logger().info(f"[AI Agent] Reply sent to channel {doc.channel_id}")
 
     except Exception as e:
         from raven_ai_agent.api import ai_settings
@@ -1053,7 +1066,10 @@ def handle_raven_message_internal(doc=None, method=None):
             except Exception:
                 pass
             return
-        frappe.logger().error(f"[AI Agent] Error: {str(e)}")
+        app_logger().error(
+            f"[AI Agent] Error: {type(e).__name__} (message {getattr(doc, 'name', '-')}, "
+            f"channel {getattr(doc, 'channel_id', '-')})"
+        )
         error_rows.log_error(title="Raven AI Agent", message=f"AI Agent Error\n{error_rows.safe_trace(e)}")
         try:
             error_doc = frappe.get_doc({

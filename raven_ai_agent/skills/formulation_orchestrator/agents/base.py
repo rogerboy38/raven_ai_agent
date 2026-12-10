@@ -7,6 +7,7 @@ Provides common functionality for message handling, logging, and error handling.
 """
 
 import frappe
+from raven_ai_agent.api.app_log import app_logger  # TASKS-490 A1
 from abc import ABC, abstractmethod
 from typing import Dict, Any, Optional, List
 from datetime import datetime
@@ -138,7 +139,7 @@ class BaseSubAgent(ABC):
     
     def _log(self, msg: str, level: str = "info"):
         """Log a message with agent context"""
-        log_method = getattr(frappe.logger(), level, frappe.logger().info)
+        log_method = getattr(app_logger(), level, app_logger().info)
         log_method(f"[{self.emoji} {self.name}] {msg}")
     
     def _query_frappe(

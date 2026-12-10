@@ -24,6 +24,7 @@ Known Environments:
 import os
 import socket
 import frappe
+from raven_ai_agent.api.app_log import app_logger  # TASKS-490 A1
 from typing import Dict, Optional, Any
 from enum import Enum
 from dataclasses import dataclass
@@ -577,12 +578,12 @@ def is_development() -> bool:
 def log_environment_info():
     """Log the detected environment information (for debugging)."""
     config = get_config()
-    frappe.logger().info(f"[Raven AI Agent] Environment Detection:")
-    frappe.logger().info(f"  Deployment Type: {config.deployment_type.value}")
-    frappe.logger().info(f"  Socket.IO Host: {config.socketio_host}:{config.socketio_port}")
-    frappe.logger().info(f"  SSL: {config.use_ssl}")
-    frappe.logger().info(f"  Real-time Strategy: {config.realtime_strategy}")
-    frappe.logger().info(f"  Debug Mode: {config.debug_mode}")
+    app_logger().info(f"[Raven AI Agent] Environment Detection:")
+    app_logger().info(f"  Deployment Type: {config.deployment_type.value}")
+    app_logger().info(f"  Socket.IO Host: {config.socketio_host}:{config.socketio_port}")
+    app_logger().info(f"  SSL: {config.use_ssl}")
+    app_logger().info(f"  Real-time Strategy: {config.realtime_strategy}")
+    app_logger().info(f"  Debug Mode: {config.debug_mode}")
 
 
 def get_environment_summary() -> Dict[str, Any]:

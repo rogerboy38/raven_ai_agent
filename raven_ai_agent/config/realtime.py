@@ -17,6 +17,7 @@ Usage:
 """
 
 import frappe
+from raven_ai_agent.api.app_log import app_logger  # TASKS-490 A1
 from typing import Dict, Any, Optional
 from .environment import (
     get_config,
@@ -54,9 +55,9 @@ def publish_message(
     config = get_config()
     
     if log_debug and config.debug_mode:
-        frappe.logger().debug(f"[Raven AI Agent] Publishing to channel {channel_id}")
-        frappe.logger().debug(f"[Raven AI Agent] Environment: {config.deployment_type.value}")
-        frappe.logger().debug(f"[Raven AI Agent] Socket.IO URL: {config.get_external_socketio_url()}")
+        app_logger().debug(f"[Raven AI Agent] Publishing to channel {channel_id}")
+        app_logger().debug(f"[Raven AI Agent] Environment: {config.deployment_type.value}")
+        app_logger().debug(f"[Raven AI Agent] Socket.IO URL: {config.get_external_socketio_url()}")
     
     try:
         # Use the standard frappe.publish_realtime
@@ -71,12 +72,12 @@ def publish_message(
         )
         
         if log_debug and config.debug_mode:
-            frappe.logger().debug(f"[Raven AI Agent] Successfully published {event_name} to {channel_id}")
+            app_logger().debug(f"[Raven AI Agent] Successfully published {event_name} to {channel_id}")
         
         return True
         
     except Exception as e:
-        frappe.logger().error(f"[Raven AI Agent] Failed to publish realtime event: {e}")
+        app_logger().error(f"[Raven AI Agent] Failed to publish realtime event: {e}")
         
         # Log environment info for debugging
         if config.debug_mode:
@@ -84,10 +85,10 @@ def publish_message(
             validation = validate_realtime_connectivity()
             if validation["warnings"]:
                 for warning in validation["warnings"]:
-                    frappe.logger().warning(f"[Raven AI Agent] {warning}")
+                    app_logger().warning(f"[Raven AI Agent] {warning}")
             if validation["recommendations"]:
                 for rec in validation["recommendations"]:
-                    frappe.logger().info(f"[Raven AI Agent] Recommendation: {rec}")
+                    app_logger().info(f"[Raven AI Agent] Recommendation: {rec}")
         
         return False
 
@@ -200,24 +201,24 @@ def log_realtime_diagnostics():
     """
     diagnosis = diagnose_realtime()
     
-    frappe.logger().info("=" * 60)
-    frappe.logger().info("[Raven AI Agent] REALTIME DIAGNOSTICS")
-    frappe.logger().info("=" * 60)
-    frappe.logger().info(f"Environment: {diagnosis['environment']}")
-    frappe.logger().info(f"Status: {diagnosis['status']}")
-    frappe.logger().info(f"Internal URL: {diagnosis['config']['internal_url']}")
-    frappe.logger().info(f"External URL: {diagnosis['config']['external_url']}")
+    app_logger().info("=" * 60)
+    app_logger().info("[Raven AI Agent] REALTIME DIAGNOSTICS")
+    app_logger().info("=" * 60)
+    app_logger().info(f"Environment: {diagnosis['environment']}")
+    app_logger().info(f"Status: {diagnosis['status']}")
+    app_logger().info(f"Internal URL: {diagnosis['config']['internal_url']}")
+    app_logger().info(f"External URL: {diagnosis['config']['external_url']}")
     
     for check in diagnosis["validation"]["checks"]:
-        frappe.logger().info(check)
+        app_logger().info(check)
     
     for warning in diagnosis["validation"]["warnings"]:
-        frappe.logger().warning(warning)
+        app_logger().warning(warning)
     
     for rec in diagnosis["validation"]["recommendations"]:
-        frappe.logger().info(f"Recommendation: {rec}")
+        app_logger().info(f"Recommendation: {rec}")
     
-    frappe.logger().info("=" * 60)
+    app_logger().info("=" * 60)
 
 
 __all__ = [

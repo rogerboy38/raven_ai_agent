@@ -4,6 +4,7 @@ Text-to-Speech and Voice Features
 """
 
 import frappe
+from raven_ai_agent.api.app_log import app_logger  # TASKS-490 A1
 import requests
 from typing import Dict, Optional, List
 from io import BytesIO
@@ -87,11 +88,15 @@ class ElevenLabsVoice:
             if response.status_code == 200:
                 return response.content
             else:
-                frappe.logger().error(f"[ElevenLabs] TTS failed: {response.text}")
+                # TASKS-490 A1: status and size, never the remote body.
+                app_logger().error(
+                    f"[ElevenLabs] TTS failed: HTTP {response.status_code} "
+                    f"({len(response.content or b'')} bytes)"
+                )
                 return None
                 
         except Exception as e:
-            frappe.logger().error(f"[ElevenLabs] TTS error: {e}")
+            app_logger().error(f"[ElevenLabs] TTS error: {type(e).__name__}")
             return None
     
     def text_to_speech_stream(
@@ -126,7 +131,7 @@ class ElevenLabsVoice:
                         if chunk:
                             yield chunk
         except Exception as e:
-            frappe.logger().error(f"[ElevenLabs] Stream error: {e}")
+            app_logger().error(f"[ElevenLabs] Stream error: {type(e).__name__}")
     
     def get_voices(self) -> List[Dict]:
         """Get list of available voices"""
@@ -146,7 +151,7 @@ class ElevenLabsVoice:
                     for v in data.get("voices", [])
                 ]
         except Exception as e:
-            frappe.logger().error(f"[ElevenLabs] Get voices error: {e}")
+            app_logger().error(f"[ElevenLabs] Get voices error: {type(e).__name__}")
         
         return []
     
@@ -159,7 +164,7 @@ class ElevenLabsVoice:
             if response.status_code == 200:
                 return response.json()
         except Exception as e:
-            frappe.logger().error(f"[ElevenLabs] Get user info error: {e}")
+            app_logger().error(f"[ElevenLabs] Get user info error: {type(e).__name__}")
         
         return None
 

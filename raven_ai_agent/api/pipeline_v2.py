@@ -17,6 +17,8 @@ import uuid
 
 import frappe
 
+from raven_ai_agent.api.app_log import app_logger  # TASKS-490 A1
+
 ACK_TEXT = "🤔 Working on it…"
 
 DEFAULT_BOTS = ("sales_order_bot", "iot_sensor_bot")
@@ -54,7 +56,7 @@ def _insert_bot_message(channel_id: str, text: str):
                 raise ValueError("bot.send_message returned no message name")
             return frappe.get_doc("Raven Message", message_name)
         except Exception:
-            frappe.logger().warning(
+            app_logger().warning(
                 "[Pipeline V2] bot.send_message failed; falling back to raw insert",
                 exc_info=True,
             )
@@ -98,7 +100,7 @@ def dispatch(message_name: str, channel_id: str, query: str, user: str) -> None:
             ack = _insert_bot_message(channel_id, ACK_TEXT)
             ack_name = ack.name
     except Exception:
-        frappe.logger().warning("[Pipeline V2] ack insert failed", exc_info=True)
+        app_logger().warning("[Pipeline V2] ack insert failed", exc_info=True)
 
     frappe.enqueue(
         "raven_ai_agent.api.pipeline_v2.process_command",
@@ -160,7 +162,7 @@ def process_command(
         response = ai_settings.settings_unreadable_reply(ai_settings.report_settings_failure(exc))
     except Exception as exc:
         error_text = f"{type(exc).__name__}: {exc}"
-        frappe.logger().error(f"[Pipeline V2] {request_id} failed", exc_info=True)
+        app_logger().error(f"[Pipeline V2] {request_id} failed", exc_info=True)
         response = (
             "⚠️ Something went wrong while processing your request. "
             f"It has been logged (ref `{request_id}`)."
@@ -179,7 +181,7 @@ def process_command(
     try:
         _insert_bot_message(channel_id, response)
     except Exception:
-        frappe.logger().error(f"[Pipeline V2] {request_id} reply insert failed", exc_info=True)
+        app_logger().error(f"[Pipeline V2] {request_id} reply insert failed", exc_info=True)
 
     if ack_name:
         try:
@@ -204,6 +206,6 @@ def process_command(
             }
         ).insert(ignore_permissions=True)
     except Exception:
-        frappe.logger().warning(f"[Pipeline V2] {request_id} audit insert failed", exc_info=True)
+        app_logger().warning(f"[Pipeline V2] {request_id} audit insert failed", exc_info=True)
 
     frappe.db.commit()

@@ -11,6 +11,7 @@ Data Source: Frappe Insights (raven_ai_agent_sales_kpi workbook)
 """
 
 import frappe
+from raven_ai_agent.api.app_log import app_logger  # TASKS-490 A1
 import json
 from datetime import datetime, timedelta
 from typing import Dict, List, Optional, Any
@@ -66,7 +67,7 @@ class ExecutiveInsightsAgent:
                     return result["result"]
             return []
         except Exception as e:
-            frappe.logger().warning(f"[Executive Agent] Insights query failed: {e}")
+            app_logger().warning(f"[Executive Agent] Insights query failed: {e}")
             return []
     
     def _query_direct(self, sql: str, values: tuple = None) -> List[Dict]:
@@ -74,7 +75,7 @@ class ExecutiveInsightsAgent:
         try:
             return frappe.db.sql(sql, values, as_dict=True)
         except Exception as e:
-            frappe.logger().error(f"[Executive Agent] SQL error: {e}")
+            app_logger().error(f"[Executive Agent] SQL error: {e}")
             return []
     
     def process_command(self, query: str) -> str:
@@ -193,7 +194,7 @@ class ExecutiveInsightsAgent:
             return msg
             
         except Exception as e:
-            frappe.logger().error(f"[Executive Agent] Helicopter view error: {str(e)}")
+            app_logger().error(f"[Executive Agent] Helicopter view error: {str(e)}")
             return f"❌ Error generating executive summary: {str(e)}"
     
     # ─────────────────────────────────────────────────────────────────
@@ -450,7 +451,7 @@ class ExecutiveInsightsAgent:
                 return "## ✅ All Clear!\n\n🎉 No urgent items requiring follow-up."
                 
         except Exception as e:
-            frappe.logger().error(f"[Executive Agent] Dog view error: {str(e)}")
+            app_logger().error(f"[Executive Agent] Dog view error: {str(e)}")
             return f"❌ Error: {str(e)}"
     
     # ─────────────────────────────────────────────────────────────────

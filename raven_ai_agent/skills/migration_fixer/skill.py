@@ -105,8 +105,12 @@ class MigrationFixerSkill(SkillBase):
             if "migration report" in ql:
                 return self._handle_report(ql)
         except Exception as exc:  # noqa: BLE001
-            import frappe
-            frappe.logger().error(f"[migration-fixer] {q[:60]}: {exc}", exc_info=True)
+            from raven_ai_agent.api.app_log import app_logger  # TASKS-490 A1
+
+            # TASKS-490 A1: the exception class and the query's length, not its text.
+            app_logger().error(
+                f"[migration-fixer] {type(exc).__name__} (query {len(q or '')} chars)"
+            )
             return self._reply(f"❌ migration-fixer error: {exc}")
         return None
 

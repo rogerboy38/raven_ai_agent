@@ -11,6 +11,8 @@ from typing import Any, Dict, Optional
 import frappe
 
 
+from raven_ai_agent.api.app_log import app_logger  # TASKS-490 A1
+
 def _doctype_exists(name: str) -> bool:
     try:
         return bool(frappe.db.exists("DocType", name))
@@ -104,7 +106,7 @@ def _publish_as_administrator(
             }).insert(ignore_permissions=True)
             return _site_url("HD Ticket", doc.name)
         except Exception as exc:  # noqa: BLE001
-            frappe.logger().warning(f"[bug_reporter] HD Ticket create failed: {exc}")
+            app_logger().warning(f"[bug_reporter] HD Ticket create failed: {exc}")
 
     # Tier 2: built-in Issue
     if _doctype_exists("Issue"):
@@ -118,7 +120,7 @@ def _publish_as_administrator(
             }).insert(ignore_permissions=True)
             return _site_url("Issue", doc.name)
         except Exception as exc:  # noqa: BLE001
-            frappe.logger().warning(f"[bug_reporter] Issue create failed: {exc}")
+            app_logger().warning(f"[bug_reporter] Issue create failed: {exc}")
 
     # Tier 3: nothing — Error Log already has everything.
     return None

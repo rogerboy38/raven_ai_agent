@@ -138,9 +138,9 @@ class RaymondLucyAgentV2:
                     retriever=self._memory_retriever,
                     secondary_providers=self._collect_secondary_providers(),
                 )
-                frappe.logger().info("[AI Agent V2] IntelligenceLayer activated")
+                app_logger().info("[AI Agent V2] IntelligenceLayer activated")
             except Exception as exc:
-                frappe.logger().warning(
+                app_logger().warning(
                     f"[AI Agent V2] IntelligenceLayer init failed: {exc}"
                 )
                 self.intelligence = None
@@ -167,7 +167,7 @@ class RaymondLucyAgentV2:
                 })
             return normalised
         except Exception as exc:
-            frappe.logger().debug(f"[AI Agent V2] memory retriever error: {exc}")
+            app_logger().debug(f"[AI Agent V2] memory retriever error: {exc}")
             return []
 
     def _collect_secondary_providers(self) -> Dict:
@@ -363,7 +363,7 @@ class RaymondLucyAgentV2:
                     if not plan.is_empty():
                         plan_preview = plan.as_markdown()
             except Exception as exc:
-                frappe.logger().debug(
+                app_logger().debug(
                     f"[AI Agent V2] IntelligenceLayer pre-step skipped: {exc}"
                 )
         if getattr(self, "provider_exhausted", None):
@@ -480,7 +480,7 @@ class RaymondLucyAgentV2:
                     answer = refined.final_answer
                     reflection_used = bool(refined.accepted)
             except Exception as exc:
-                frappe.logger().debug(
+                app_logger().debug(
                     f"[AI Agent V2] Reflection skipped: {exc}"
                 )
 

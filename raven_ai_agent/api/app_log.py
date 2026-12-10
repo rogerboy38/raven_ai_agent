@@ -16,14 +16,28 @@ asked (the app's other callers of this name ask the default, False).
 handlers, so the rule holds whoever created it first.
 """
 
+import logging
+
 import frappe
 
 LOGGER_NAME = "raven_ai_agent"
 
 
-def app_logger():
-    """``frappe.logger("raven_ai_agent", with_more_info=False)``, no form filter."""
-    log = frappe.logger(LOGGER_NAME, with_more_info=False)
+def app_logger(frappe_module=None):
+    """``frappe.logger("raven_ai_agent", with_more_info=False)``, no form filter.
+
+    TASKS-490 A1: every log line of the app goes through here (a static test,
+    ``tests/test_t490_a1_app_log.py``, fails on any other ``frappe.logger``
+    call in the package). ``frappe_module`` is for code that is handed its
+    ``frappe`` (the migration fixer's executor); default: the real one.
+    """
+    try:
+        log = (frappe_module or frappe).logger(LOGGER_NAME, with_more_info=False)
+    except Exception:
+        # Logging never stops the caller (a ``frappe`` without a logger, a
+        # logger that cannot open its file): the standard library's logger
+        # of the same name, which has no request-form filter either.
+        return logging.getLogger(LOGGER_NAME)
     try:
         for owner in [log, *list(getattr(log, "handlers", None) or [])]:
             for f in list(getattr(owner, "filters", None) or []):

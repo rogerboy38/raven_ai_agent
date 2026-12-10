@@ -6,6 +6,7 @@ Contains: ContextMixin with doctype detection, permission-aware queries,
 web search (DuckDuckGo), and full ERPNext context building.
 """
 import frappe
+from raven_ai_agent.api.app_log import app_logger  # TASKS-490 A1
 import json
 import re
 import requests
@@ -104,7 +105,7 @@ class ContextMixin:
 
             return results
         except Exception as e:
-            frappe.logger().error(f"Error querying {doctype}: {str(e)}")
+            app_logger().error(f"Error querying {doctype}: {type(e).__name__}")
             return []
 
     def get_available_doctypes(self) -> List[str]:
@@ -161,7 +162,7 @@ class ContextMixin:
                 return f"No search results found for: {query}"
 
         except Exception as e:
-            frappe.logger().error(f"[AI Agent] DuckDuckGo search error: {str(e)}")
+            app_logger().error(f"[AI Agent] DuckDuckGo search error: {type(e).__name__}")
             return f"Search error: {str(e)}"
 
     def search_web(self, query: str, url: str = None) -> str:
@@ -175,7 +176,7 @@ class ContextMixin:
                     "Accept-Language": "en-US,en;q=0.5"
                 }, allow_redirects=True)
 
-                frappe.logger().info(f"[AI Agent] Web request to {url}: status={response.status_code}")
+                app_logger().info(f"[AI Agent] Web request ({len(url)} chars): status={response.status_code}")
 
                 if response.status_code == 200:
                     soup = BeautifulSoup(response.text, 'html.parser')
@@ -227,9 +228,9 @@ class ContextMixin:
         except requests.exceptions.Timeout:
             return f"Web request timed out for {url}"
         except requests.exceptions.RequestException as e:
-            return f"Web request failed for {url}: {str(e)}"
+            return f"Web request failed for {url}: {type(e).__name__}"
         except Exception as e:
-            frappe.logger().error(f"[AI Agent] Web search error: {str(e)}")
+            app_logger().error(f"[AI Agent] Web search error: {type(e).__name__}")
             return f"Web search error: {str(e)}"
 
     def get_erpnext_context(self, query: str) -> str:
@@ -241,11 +242,11 @@ class ContextMixin:
         url_match = re.search(r'https?://[^\s<>"\']+', query)
         if url_match:
             url = url_match.group(0).rstrip('.,;:')  # Clean trailing punctuation
-            frappe.logger().info(f"[AI Agent] Fetching URL: {url}")
+            app_logger().info(f"[AI Agent] Fetching URL ({len(url)} chars)")
             web_content = self.search_web(query, url)
             if web_content and not web_content.startswith("Web search error"):
                 context.insert(0, f"⭐ EXTERNAL WEB DATA (from {url}):\n{web_content}")
-                frappe.logger().info(f"[AI Agent] Web content fetched: {len(web_content)} chars")
+                app_logger().info(f"[AI Agent] Web content fetched: {len(web_content)} chars")
 
         # Check for web search intent (no URL but wants external info)
         search_keywords = ["search", "buscar", "find on web", "google", "look up", "search for", "search web", "find"]
@@ -277,7 +278,7 @@ class ContextMixin:
             search_terms = " ".join(search_terms.split())  # Clean whitespace
 
             if len(search_terms) > 3:
-                frappe.logger().info(f"[AI Agent] Web search for: {search_terms}")
+                app_logger().info(f"[AI Agent] Web search for: {search_terms}")
                 search_results = self.duckduckgo_search(search_terms)
                 if search_results and "No search results" not in search_results:
                     context.insert(0, f"⭐ WEB SEARCH RESULTS:\n{search_results}")

@@ -12,6 +12,7 @@ from typing import Any, Dict, Optional
 
 import frappe
 
+from raven_ai_agent.api.app_log import app_logger  # TASKS-490 A1
 try:
     import requests
     HAVE_REQUESTS = True
@@ -36,7 +37,7 @@ def _resolve_token() -> Optional[str]:
         from raven_ai_agent.bug_reporter._token import resolve_github_token
         return resolve_github_token()
     except Exception as exc:  # noqa: BLE001
-        frappe.logger().debug(f"[bug_reporter] github token resolve failed: {exc}")
+        app_logger().debug(f"[bug_reporter] github token resolve failed: {type(exc).__name__}")
         return None
 
 
@@ -99,7 +100,7 @@ def publish(payload: Dict[str, Any]) -> Optional[str]:
     """Create a GitHub issue on the per-app fork.  Returns the issue URL,
     or None if disabled / not configured / failed."""
     if not HAVE_REQUESTS:
-        frappe.logger().warning("[bug_reporter] requests not available; skipping GitHub")
+        app_logger().warning("[bug_reporter] requests not available; skipping GitHub")
         return None
 
     token = _resolve_token()
@@ -121,7 +122,7 @@ def publish(payload: Dict[str, Any]) -> Optional[str]:
     try:
         resp = requests.post(url, json=data, headers=headers, timeout=10)
     except Exception as exc:  # noqa: BLE001
-        frappe.logger().warning(f"[bug_reporter] github post failed: {exc}")
+        app_logger().warning(f"[bug_reporter] github post failed: {type(exc).__name__}")
         return None
 
     if resp.status_code == 410:
@@ -132,13 +133,13 @@ def publish(payload: Dict[str, Any]) -> Optional[str]:
             try:
                 resp = requests.post(url2, json=data, headers=headers, timeout=10)
             except Exception as exc:  # noqa: BLE001
-                frappe.logger().warning(f"[bug_reporter] github fallback post failed: {exc}")
+                app_logger().warning(f"[bug_reporter] github fallback post failed: {type(exc).__name__}")
                 return None
 
     if not (200 <= resp.status_code < 300):
-        frappe.logger().warning(
-            f"[bug_reporter] github issue create returned {resp.status_code}: "
-            f"{resp.text[:300]}"
+        app_logger().warning(  # TASKS-490 A1: no remote body
+            f"[bug_reporter] github issue create returned {resp.status_code} "
+            f"({len(resp.content or b'')} bytes)"
         )
         return None
 

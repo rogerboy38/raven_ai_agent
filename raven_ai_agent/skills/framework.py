@@ -16,6 +16,7 @@ Architecture:
 """
 
 import frappe
+from raven_ai_agent.api.app_log import app_logger  # TASKS-490 A1
 import os
 import re
 import json
@@ -166,7 +167,7 @@ class SkillRegistry:
             )
         
         if not os.path.exists(skills_path):
-            frappe.logger().warning(f"[SkillRegistry] Skills path not found: {skills_path}")
+            app_logger().warning(f"[SkillRegistry] Skills path not found: {skills_path}")
             return
         
         # Scan for skill directories
@@ -183,7 +184,7 @@ class SkillRegistry:
             try:
                 self._load_skill_from_dir(item, skill_dir)
             except Exception as e:
-                frappe.logger().error(f"[SkillRegistry] Failed to load skill '{item}': {e}")
+                app_logger().error(f"[SkillRegistry] Failed to load skill '{item}': {e}")
     
     def _load_skill_from_dir(self, skill_name: str, skill_dir: str):
         """Load a skill from its directory"""
@@ -214,7 +215,7 @@ class SkillRegistry:
             
             if skill_class:
                 self.register(skill_class, metadata)
-                frappe.logger().info(f"[SkillRegistry] Loaded skill: {skill_name}")
+                app_logger().info(f"[SkillRegistry] Loaded skill: {skill_name}")
             else:
                 # Register as a function-based skill
                 handler = getattr(module, "handle_command", None) or \
@@ -225,7 +226,7 @@ class SkillRegistry:
                     self._register_function_skill(skill_name, handler, metadata)
                     
         except ImportError as e:
-            frappe.logger().debug(f"[SkillRegistry] Could not import {skill_name}: {e}")
+            app_logger().debug(f"[SkillRegistry] Could not import {skill_name}: {e}")
     
     def _parse_skill_md(self, filepath: str) -> Dict:
         """Parse SKILL.md frontmatter"""
@@ -376,7 +377,7 @@ class SkillRouter:
                         "data": result.get("data")
                     }
             except Exception as e:
-                frappe.logger().error(f"[SkillRouter] Error in skill {skill_name}: {e}")
+                app_logger().error(f"[SkillRouter] Error in skill {skill_name}: {e}")
                 skill.record_usage(success=False)
         
         return None
@@ -412,7 +413,7 @@ class SkillRouter:
             if created:
                 frappe.db.commit()
         except Exception:
-            frappe.logger().warning("[SkillRegistry] doctype sync failed", exc_info=True)
+            app_logger().warning("[SkillRegistry] doctype sync failed", exc_info=True)
         return created
 
     def _find_matches(self, query: str) -> List[Tuple[str, float, int]]:
@@ -434,7 +435,7 @@ class SkillRouter:
             try:
                 res = skill.can_handle(query)
             except Exception as exc:  # noqa: BLE001
-                frappe.logger().warning(f"[SkillRouter] can_handle failed for {name}: {exc}")
+                app_logger().warning(f"[SkillRouter] can_handle failed for {name}: {exc}")
                 continue
             # Contract is Tuple[bool, float]; tolerate skills returning bare bool
             if isinstance(res, tuple):

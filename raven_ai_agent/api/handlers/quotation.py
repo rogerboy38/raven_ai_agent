@@ -2,6 +2,7 @@
 Quotation Management - Fix + Update + TDS
 """
 import frappe
+from raven_ai_agent.api.app_log import app_logger  # TASKS-490 A1
 import json
 import re
 import requests
@@ -160,7 +161,7 @@ class QuotationMixin:
             item_match = re.search(r'item\s+(\S+)', query, re.IGNORECASE)
             customer_match = re.search(r'customer\s+(.+?)(?:\s*$)', query, re.IGNORECASE)
             
-            frappe.logger().info(f"[AI Agent] Update quotation: qtn_match={qtn_match}, item_match={item_match}")
+            app_logger().info(f"[AI Agent] Update quotation: qtn_match={qtn_match}, item_match={item_match}")
             
             if qtn_match and item_match:
                 qtn_name = qtn_match.group(1).upper()
@@ -299,7 +300,7 @@ class QuotationMixin:
                     search_with_address = "with address" in query_lower or "con direccion" in query_lower
                     
                     if search_with_address:
-                        frappe.logger().info(f"[AI Agent] Searching address for: {supplier_name}")
+                        app_logger().info(f"[AI Agent] Searching address for: {supplier_name}")
                         search_result = self.duckduckgo_search(f"{supplier_name} address contact location direccion")
                         
                         # Try to parse address components from search results

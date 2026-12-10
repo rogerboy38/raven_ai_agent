@@ -10,6 +10,7 @@ Features:
 """
 
 import frappe
+from raven_ai_agent.api.app_log import app_logger  # TASKS-490 A1
 from raven_ai_agent.api import agent_role
 from datetime import datetime, timedelta
 from typing import Dict, List, Optional, Tuple
@@ -141,7 +142,7 @@ class CostMonitor:
             frappe.db.commit()
         except Exception as e:
             # Log might not exist, just track in memory
-            frappe.logger().warning(f"[CostMonitor] Could not log usage: {e}")
+            app_logger().warning(f"[CostMonitor] Could not log usage: {e}")
         
         # Check budgets and generate alerts
         alert = self._check_budgets(cost)

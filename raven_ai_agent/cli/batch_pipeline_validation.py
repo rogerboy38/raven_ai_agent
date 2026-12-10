@@ -22,6 +22,7 @@ from typing import Iterable
 
 import frappe
 
+from raven_ai_agent.api.app_log import app_logger  # TASKS-490 A1
 from raven_ai_agent.api.truth_hierarchy import validate_pipeline
 
 
@@ -190,13 +191,13 @@ def run_month_end_batch():
         Dict with ids processed and output file paths, or None if skipped.
     """
     if not _is_last_day_of_month():
-        frappe.logger().info("raven_ai_agent: month-end batch skipped (not last day)")
+        app_logger().info("raven_ai_agent: month-end batch skipped (not last day)")
         return None
 
-    frappe.logger().info("raven_ai_agent: starting month-end batch validation")
+    app_logger().info("raven_ai_agent: starting month-end batch validation")
     res = run_batch_validation()
     
-    frappe.logger().info(
+    app_logger().info(
         "raven_ai_agent: month-end batch complete ids=%s md=%s",
         res.get("ids"),
         res.get("md_path"),
@@ -230,9 +231,9 @@ def _symlink_latest_report(md_path: str | None, json_path: str | None):
         Path(md_path).symlink_to(latest_md)
         Path(json_path).symlink_to(latest_json)
         
-        frappe.logger().info("raven_ai_agent: symlinked reports to %s", reports_dir)
+        app_logger().info("raven_ai_agent: symlinked reports to %s", reports_dir)
     except Exception as e:
-        frappe.logger().warning("raven_ai_agent: failed to create symlinks: %s", e)
+        app_logger().warning("raven_ai_agent: failed to create symlinks: %s", e)
 
 
 if __name__ == "__main__":

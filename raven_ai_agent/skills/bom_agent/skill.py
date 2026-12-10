@@ -22,6 +22,7 @@ from typing import Dict, Optional
 
 import frappe
 
+from raven_ai_agent.api.app_log import app_logger  # TASKS-490 A1
 from raven_ai_agent.skills.bom_agent import family as family_mod
 from raven_ai_agent.skills.bom_agent import golden
 from raven_ai_agent.skills.framework import SkillBase
@@ -90,7 +91,8 @@ class BOMAgentSkill(SkillBase):
             if "simulate blend" in ql or "simular mezcla" in ql or FMIX_RE.search(q):
                 return self._simulate_blend(q)
         except Exception as exc:  # noqa: BLE001
-            frappe.logger().error(f"[bom-agent] {q[:60]}: {exc}", exc_info=True)
+            # TASKS-490 A1: the exception class and the query's length, not its text.
+            app_logger().error(f"[bom-agent] {type(exc).__name__} (query {len(q or '')} chars)")
             return self._reply(f"❌ BOM agent error: {exc}")
         return None
 
@@ -442,7 +444,7 @@ class BOMAgentSkill(SkillBase):
                 if recent:
                     return True, recent[0]
         except Exception:  # noqa: BLE001
-            frappe.logger().warning("[bom-agent] verify_created failed", exc_info=True)
+            app_logger().warning("[bom-agent] verify_created failed", exc_info=True)
         return False, name
 
     def _repair_wo(self, q: str) -> Dict:
@@ -588,7 +590,7 @@ class BOMAgentSkill(SkillBase):
                 fields=["name", "custom_golden_number", "lote_amb_reference"],
                 limit=50)
         except Exception:  # noqa: BLE001
-            frappe.logger().warning("[bom-agent] _amb_lots_by_product failed", exc_info=True)
+            app_logger().warning("[bom-agent] _amb_lots_by_product failed", exc_info=True)
             return []
 
     @staticmethod

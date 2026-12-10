@@ -27,6 +27,8 @@ from typing import Iterable, Optional
 
 import frappe
 
+from raven_ai_agent.api.app_log import app_logger  # TASKS-490 A1
+
 ENV_VARS = ("RAVEN_BUG_REPORTER_GITHUB_TOKEN", "GITHUB_TOKEN")
 SITE_CONFIG_KEYS = ("bug_reporter_github_token",)
 DB_DOCTYPE = "AI Agent Settings"
@@ -69,7 +71,7 @@ def _from_db(doctype: str, fieldname: str) -> Optional[str]:
         if v and not _looks_masked(v):
             return v.strip()
     except Exception as exc:  # noqa: BLE001
-        frappe.logger().debug(
+        app_logger().debug(
             f"[bug_reporter] get_decrypted_password({doctype}.{fieldname}) failed: {exc}"
         )
     return None
@@ -84,7 +86,7 @@ def resolve_github_token() -> Optional[str]:
     ):
         v = getter()
         if v:
-            frappe.logger().debug(
+            app_logger().debug(
                 f"[bug_reporter] resolved Bug Reporter GitHub PAT from {source_name}"
             )
             return v

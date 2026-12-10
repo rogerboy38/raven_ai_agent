@@ -281,7 +281,9 @@ def _log_folio_failure(frappe, folio, error):
     """The exception behind a fixed reply, for whoever reads the server's log (not the channel, not the
     database: a log row would be rolled back with the folio). Never raises."""
     try:
-        frappe.logger("migration_fixer").warning(
+        from raven_ai_agent.api.app_log import app_logger  # TASKS-490 A1
+
+        app_logger(frappe).warning(
             f"folio {folio}, batch stage: {type(error).__name__}: {error}", exc_info=error
         )
     except Exception:  # noqa: BLE001 — logging is best-effort

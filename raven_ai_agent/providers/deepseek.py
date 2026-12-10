@@ -10,6 +10,7 @@ API is OpenAI-compatible, making integration straightforward.
 """
 
 import frappe
+from raven_ai_agent.api.app_log import app_logger  # TASKS-490 A1
 from typing import Dict, List, Optional, Generator
 from openai import OpenAI
 from .base import LLMProvider
@@ -92,7 +93,12 @@ class DeepSeekProvider(LLMProvider):
             return response.choices[0].message.content
             
         except Exception as e:
-            frappe.logger().error(f"[DeepSeek] API error: {str(e)}")
+            # TASKS-490 A1: the class and the status only; the SDK's text can
+            # carry the provider's body.
+            app_logger().error(
+                f"[DeepSeek] API error: {type(e).__name__} "
+                f"(status {getattr(e, 'status_code', None) or '-'})"
+            )
             raise
     
     def chat_stream(
@@ -124,7 +130,10 @@ class DeepSeekProvider(LLMProvider):
                     yield chunk.choices[0].delta.content
                     
         except Exception as e:
-            frappe.logger().error(f"[DeepSeek] Stream error: {str(e)}")
+            app_logger().error(
+                f"[DeepSeek] Stream error: {type(e).__name__} "
+                f"(status {getattr(e, 'status_code', None) or '-'})"
+            )
             raise
     
     def chat_with_reasoning(

@@ -7,6 +7,7 @@ before passing to the existing command router.
 """
 
 import frappe
+from raven_ai_agent.api.app_log import app_logger  # TASKS-490 A1
 from raven_ai_agent.api import agent_role
 import re
 import json
@@ -217,7 +218,7 @@ class IntentResolver:
         
         for pattern in DIRECT_COMMAND_PATTERNS:
             if re.search(pattern, raw_text, re.IGNORECASE):
-                frappe.logger().info(f"[IntentResolver] Direct command pattern matched: {pattern}")
+                app_logger().info(f"[IntentResolver] Direct command pattern matched: {pattern}")
                 return True
         
         # Check for @ai prefix (already processed)
@@ -236,14 +237,14 @@ class IntentResolver:
         """
         # Fast path: check for direct command patterns
         if self.is_direct_command(raw_text):
-            frappe.logger().info(f"[IntentResolver] Direct command detected, skipping: {raw_text}")
+            app_logger().info(f"[IntentResolver] Direct command detected, skipping ({len(raw_text)} chars)")
             return None
         
         # Check cache first
         cache_key = f"intent_resolve:{raw_text.strip().lower()}"
         cached = frappe.cache().get_value(cache_key)
         if cached:
-            frappe.logger().info(f"[IntentResolver] Cache hit: {raw_text}")
+            app_logger().info(f"[IntentResolver] Cache hit ({len(raw_text)} chars)")
             return json.loads(cached) if isinstance(cached, str) else cached
         
         # Try LLM-based resolution
@@ -257,7 +258,7 @@ class IntentResolver:
             return result
             
         except Exception as e:
-            frappe.logger().error(f"[IntentResolver] LLM resolution failed: {e}")
+            app_logger().error(f"[IntentResolver] LLM resolution failed: {type(e).__name__}")
             # Fall through to existing router on any error
             return None
     
@@ -312,15 +313,16 @@ Return ONLY valid JSON, no additional text:"""
             
             # Log the resolution
             if result and result.get("resolved_command"):
-                frappe.logger().info(
-                    f"[IntentResolver] \"{raw_text}\" -> \"{result['resolved_command']}\" "
+                app_logger().info(
+                    f"[IntentResolver] {len(raw_text)} chars -> a command of "
+                    f"{len(str(result['resolved_command']))} chars "
                     f"(conf={result.get('confidence', 0)}, intent={result.get('intent')})"
                 )
             
             return result
             
         except Exception as e:
-            frappe.logger().error(f"[IntentResolver] LLM call failed: {e}")
+            app_logger().error(f"[IntentResolver] LLM call failed: {type(e).__name__}")
             raise
     
     def _build_command_catalog_text(self) -> str:
@@ -353,7 +355,7 @@ Return ONLY valid JSON, no additional text:"""
                     return response.choices[0].message.content
                     
         except Exception as e:
-            frappe.logger().warning(f"[IntentResolver] OpenAI call failed: {e}")
+            app_logger().warning(f"[IntentResolver] OpenAI call failed: {type(e).__name__}")
         
         # Fallback: simple rule-based resolution if LLM unavailable
         return self._fallback_resolution(prompt)
@@ -460,7 +462,7 @@ Return ONLY valid JSON, no additional text:"""
                 return result
                 
         except (json.JSONDecodeError, AttributeError) as e:
-            frappe.logger().error(f"[IntentResolver] Failed to parse LLM response: {e}")
+            app_logger().error(f"[IntentResolver] Failed to parse LLM response: {type(e).__name__}")
         
         return None
     
@@ -518,7 +520,7 @@ Return ONLY valid JSON, no additional text:"""
                         return customers[0].name
                         
                 except Exception as e:
-                    frappe.logger().error(f"[IntentResolver] Customer lookup failed: {e}")
+                    app_logger().error(f"[IntentResolver] Customer lookup failed: {type(e).__name__}")
         
         return None
     
@@ -552,7 +554,7 @@ Return ONLY valid JSON, no additional text:"""
                         return items[0].name
                         
                 except Exception as e:
-                    frappe.logger().error(f"[IntentResolver] Item lookup failed: {e}")
+                    app_logger().error(f"[IntentResolver] Item lookup failed: {type(e).__name__}")
         
         return None
 
@@ -579,9 +581,9 @@ def resolve_intent_message(message: str) -> Optional[str]:
         confidence = result.get("confidence", 0)
         if confidence >= 0.7:
             # Log for debugging
-            frappe.logger().info(
-                f"[IntentResolver] Resolved: '{message}' -> '{result['resolved_command']}' "
-                f"(conf={confidence})"
+            app_logger().info(
+                f"[IntentResolver] Resolved: {len(message)} chars -> a command of "
+                f"{len(str(result['resolved_command']))} chars (conf={confidence})"
             )
             return result["resolved_command"]
     

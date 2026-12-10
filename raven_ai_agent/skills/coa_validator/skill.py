@@ -12,6 +12,7 @@ First cut: one named COA on demand.
 """
 import re
 import frappe
+from raven_ai_agent.api.app_log import app_logger  # TASKS-490 A1
 from typing import Dict, Optional
 
 from raven_ai_agent.skills.framework import SkillBase
@@ -68,7 +69,7 @@ class COAValidatorSkill(SkillBase):
             fn = frappe.get_attr(VALIDATORS[doctype])
             result = fn(name)  # evaluates + saves; returns {message, summary} or {error}
         except Exception as e:
-            frappe.logger().error(f"[coa_validator] {name}: {e}")
+            app_logger().error(f"[coa_validator] {name}: {e}")
             return self._reply(f"❌ Validation failed for **{name}**: {e}", 0.9)
 
         if isinstance(result, dict) and result.get("error"):

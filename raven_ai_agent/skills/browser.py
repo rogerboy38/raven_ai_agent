@@ -4,6 +4,7 @@ Web automation and data extraction
 """
 
 import frappe
+from raven_ai_agent.api.app_log import app_logger  # TASKS-490 A1
 from typing import Dict, Optional, List
 from dataclasses import dataclass
 
@@ -73,7 +74,7 @@ class BrowserSkill:
             result = await handler(params)
             return {"success": True, "result": result}
         except Exception as e:
-            frappe.logger().error(f"[Browser Skill] Action failed: {e}")
+            app_logger().error(f"[Browser Skill] Action failed: {e}")
             return {"success": False, "error": str(e)}
     
     async def _navigate(self, params: Dict) -> Dict:

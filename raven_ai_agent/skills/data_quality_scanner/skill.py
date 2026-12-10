@@ -12,6 +12,7 @@ Uses response_formatter for consistent output formatting.
 """
 
 import frappe
+from raven_ai_agent.api.app_log import app_logger  # TASKS-490 A1
 import re
 from typing import Dict, List, Optional, Any
 from datetime import datetime
@@ -86,13 +87,13 @@ class DataQualityScannerSkill(SkillBase):
             context = context or {}
             query_lower = query.lower()
             
-            frappe.logger().info(f"[DataQualityScanner] Handling query: {query}")
+            app_logger().info(f"[DataQualityScanner] Handling query ({len(query or '')} chars)")
             
             # Check if this is a scan/validate command
             is_scan = any(trigger in query_lower for trigger in self.triggers)
-            frappe.logger().info(f"[DataQualityScanner] is_scan: {is_scan}, triggers: {self.triggers}")
+            app_logger().info(f"[DataQualityScanner] is_scan: {is_scan}, triggers: {self.triggers}")
             if not is_scan:
-                frappe.logger().info("[DataQualityScanner] Not a scan command, returning None")
+                app_logger().info("[DataQualityScanner] Not a scan command, returning None")
                 return None  # Let other skills handle it
             
             # Check if this is a pipeline diagnosis request
@@ -100,11 +101,11 @@ class DataQualityScannerSkill(SkillBase):
                 kw in query_lower for kw in ["pipeline", "full scan", "diagnosis", "complete", "diagnose", "full"]
             )
             
-            frappe.logger().info(f"[DataQualityScanner] is_pipeline_diagnosis: {is_pipeline_diagnosis}, query: {query}")
+            app_logger().info(f"[DataQualityScanner] is_pipeline_diagnosis: {is_pipeline_diagnosis}")
             
             # Extract document name from query
             doc_name = self._extract_document_name(query)
-            frappe.logger().info(f"[DataQualityScanner] Extracted doc_name: {doc_name}")
+            app_logger().info(f"[DataQualityScanner] Extracted doc_name: {doc_name}")
             
             if not doc_name:
                 return {
@@ -115,7 +116,7 @@ class DataQualityScannerSkill(SkillBase):
             
             # Determine document type
             doc_type = self._infer_document_type(doc_name)
-            frappe.logger().info(f"[DataQualityScanner] doc_type: {doc_type}")
+            app_logger().info(f"[DataQualityScanner] doc_type: {doc_type}")
             
             # Check fix mode - look for !fix or #fix anywhere in query
             # @ai fix SO-123 → dry-run (preview only)
@@ -131,7 +132,7 @@ class DataQualityScannerSkill(SkillBase):
             elif "fix" in query_lower:
                 fix_mode = "preview"
             
-            frappe.logger().info(f"[DataQualityScanner] fix_mode detected: {fix_mode}, full query: {query}")
+            app_logger().info(f"[DataQualityScanner] fix_mode detected: {fix_mode}")
             
             # Run validation
             if doc_type == "Sales Order":
@@ -155,21 +156,24 @@ class DataQualityScannerSkill(SkillBase):
                     result["pipeline_diagnosis"] = pipeline_report
                 elif doc_type == "Quotation" or "SAL-QTN" in doc_name.upper():
                     # Force Quotation pipeline for SAL-QTN documents
-                    frappe.logger().info(f"[DataQualityScanner] Running Quotation pipeline diagnosis for {doc_name}")
+                    app_logger().info(f"[DataQualityScanner] Running Quotation pipeline diagnosis for {doc_name}")
                     pipeline_report = self.diagnose_quotation_pipeline(doc_name)
                     result["pipeline_diagnosis"] = pipeline_report
             
             # Handle fix mode
             fix_result = None
-            frappe.logger().info(f"[DataQualityScanner] fix_mode={fix_mode}, has_issues={bool(result.get('issues'))}, issues_count={len(result.get('issues', []))}")
+            app_logger().info(f"[DataQualityScanner] fix_mode={fix_mode}, has_issues={bool(result.get('issues'))}, issues_count={len(result.get('issues', []))}")
             
             # Preview mode or Apply mode
             if fix_mode in ["apply", "force"] and result.get("issues"):
-                frappe.logger().info(f"[DataQualityScanner] Applying fixes (mode={fix_mode})")
+                app_logger().info(f"[DataQualityScanner] Applying fixes (mode={fix_mode})")
                 fix_result = self._apply_fixes(doc_name, doc_type, result)
-                frappe.logger().info(f"[DataQualityScanner] _apply_fixes returned: {fix_result}")
+                app_logger().info(
+                    f"[DataQualityScanner] _apply_fixes returned: "
+                    f"keys {sorted(fix_result) if isinstance(fix_result, dict) else type(fix_result).__name__}"
+                )
                 if fix_result and fix_result.get("applied") and len(fix_result.get("applied", [])) > 0:
-                    frappe.logger().info(f"[DataQualityScanner] Fixes applied successfully: {fix_result['applied']}")
+                    app_logger().info(f"[DataQualityScanner] Fixes applied successfully: {len(fix_result['applied'])}")
                     # Re-scan after applying fixes
                     if doc_type == "Sales Order":
                         result = self.scan_sales_order(doc_name)
@@ -178,9 +182,12 @@ class DataQualityScannerSkill(SkillBase):
                     elif doc_type == "Quotation":
                         result = self.scan_quotation(doc_name)
                 else:
-                    frappe.logger().warning(f"[DataQualityScanner] No fixes applied. fix_result={fix_result}")
+                    app_logger().warning(
+                        f"[DataQualityScanner] No fixes applied. fix_result keys="
+                        f"{sorted(fix_result) if isinstance(fix_result, dict) else type(fix_result).__name__}"
+                    )
             
-            frappe.logger().info(f"[DataQualityScanner] Scan result keys: {result.keys() if result else 'None'}")
+            app_logger().info(f"[DataQualityScanner] Scan result keys: {result.keys() if result else 'None'}")
             
             # Store validation pattern in memory (Memento)
             self._store_validation_pattern(doc_name, doc_type, result)
@@ -195,7 +202,7 @@ class DataQualityScannerSkill(SkillBase):
             
             # Format response
             response = self._format_scan_result(result, doc_name, doc_type, fix_result, fix_mode)
-            frappe.logger().info(f"[DataQualityScanner] Response length: {len(response) if response else 0}")
+            app_logger().info(f"[DataQualityScanner] Response length: {len(response) if response else 0}")
             
             return_result = {
                 "handled": True,
@@ -203,7 +210,7 @@ class DataQualityScannerSkill(SkillBase):
                 "confidence": result.get("confidence", 0.8),
                 "data": result
             }
-            frappe.logger().info(f"[DataQualityScanner] Returning success result")
+            app_logger().info(f"[DataQualityScanner] Returning success result")
             return return_result
             
         except Exception as e:
@@ -716,7 +723,7 @@ Pre-flight validation for ERPNext documents before operations.
                     else:
                         errors.append(f"Field {field} not found on {doc_type}")
                 except Exception as e:
-                    errors.append(f"Error fixing {field}: {str(e)}")
+                    errors.append(f"Error fixing {field}: {type(e).__name__}")
             if applied:
                 try:
                     doc.flags.ignore_validate = True
@@ -727,7 +734,7 @@ Pre-flight validation for ERPNext documents before operations.
                     errors.append(f"Save error: {str(save_err)}")
             return {"applied": applied, "errors": errors, "message": f"Applied {len(applied)} fixes" if applied else "No fixes applied"}
         except Exception as e:
-            frappe.logger().error(f"[DataQualityScanner] _apply_fixes error: {str(e)}")
+            app_logger().error(f"[DataQualityScanner] _apply_fixes error: {type(e).__name__}")
             return {"applied": [], "error": str(e)}
 
     def _store_validation_pattern(self, *args, **kwargs):
@@ -806,7 +813,7 @@ Pre-flight validation for ERPNext documents before operations.
             }
             
         except Exception as e:
-            frappe.logger().error(f"[DataQualityScanner] _apply_fixes error: {str(e)}")
+            app_logger().error(f"[DataQualityScanner] _apply_fixes error: {type(e).__name__}")
             return {
                 "applied": [],
                 "error": str(e)

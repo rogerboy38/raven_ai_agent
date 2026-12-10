@@ -6,6 +6,7 @@ Routes incoming messages to appropriate skills based on triggers and patterns.
 
 import re
 import frappe
+from raven_ai_agent.api.app_log import app_logger  # TASKS-490 A1
 from typing import Dict, List, Optional, Any
 
 
@@ -36,11 +37,11 @@ class SkillRouter:
                     skill = skill_class()
                     self.skills[getattr(skill, "name", name)] = skill
                 except Exception as exc:  # noqa: BLE001
-                    frappe.logger().warning(
-                        f"[SkillRouter] could not instantiate {name}: {exc}"
+                    app_logger().warning(
+                        f"[SkillRouter] could not instantiate {name}: {type(exc).__name__}"
                     )
         except Exception as exc:  # noqa: BLE001
-            frappe.logger().error(f"[SkillRouter] registry load failed: {exc}")
+            app_logger().error(f"[SkillRouter] registry load failed: {type(exc).__name__}")
 
     def route(self, query: str, context: Dict = None) -> Optional[Dict]:
         """
@@ -84,15 +85,18 @@ class SkillRouter:
         
         # Execute best match
         best_skill = matches[0][0]
-        frappe.logger().info(f"[SkillRouter] Calling skill: {best_skill.name}")
+        app_logger().info(f"[SkillRouter] Calling skill: {best_skill.name}")
         try:
             result = best_skill.handle(query, context)
             if isinstance(result, dict):
                 result.setdefault("skill", getattr(best_skill, "name", "skill"))
-            frappe.logger().info(f"[SkillRouter] Skill result: {result}")
+            app_logger().info(
+                f"[SkillRouter] Skill result: {type(result).__name__}, "
+                f"handled={result.get('handled') if isinstance(result, dict) else '-'}"
+            )
             return result
         except Exception as e:
-            frappe.logger().error(f"[SkillRouter] Error in skill {best_skill.name}: {e}")
+            app_logger().error(f"[SkillRouter] Error in skill {best_skill.name}: {type(e).__name__}")
             return None
     
     def can_handle(self, query: str) -> bool:
