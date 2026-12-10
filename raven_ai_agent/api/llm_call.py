@@ -16,6 +16,7 @@ import frappe
 from raven_ai_agent.api import error_rows
 
 from raven_ai_agent.api import ai_settings
+from raven_ai_agent.api import retry  # TASKS-490 A6
 
 PROVIDER_ERROR_TITLE = "AI provider error"
 NOT_CONFIGURED = "not configured"
@@ -72,6 +73,7 @@ def log_provider_error(
                 f"ref: {ref}\n"
                 f"attempts: {attempts_of(exc)}\n"  # TASKS-490 A5
                 f"exception: {type(exc).__name__}"
+                f"\ncause: {retry.classify_cause(exc)}"  # TASKS-490 A6
             ),
         )
     except Exception:

@@ -51,6 +51,7 @@ retry without a progress line.
 import contextlib
 import contextvars
 import errno
+import socket
 import time
 
 DEFAULT_RETRIES = 3
@@ -157,6 +158,53 @@ def is_retryable(exc) -> bool:
     if any(_names(e) & _AFTER_OPEN for e in links):
         return False
     return any("APIConnectionError" in _names(e) for e in links)
+
+
+# TASKS-490 A6: the cause word of an Error Log row, a closed list. Chosen
+# from exception classes and errno numbers only, never from a message.
+CAUSES = ("dns", "refused", "tls", "unreachable", "timeout", "other")
+_DNS = {"gaierror", "herror", "NameResolutionError", "LocationParseError"}
+_TLS = {"SSLError", "CertificateError"}
+_REFUSED = {"ConnectionRefusedError"}
+_DNS_ERRNOS = {
+    getattr(socket, n)
+    for n in ("EAI_NONAME", "EAI_AGAIN", "EAI_FAIL", "EAI_NODATA", "EAI_ADDRFAMILY")
+    if hasattr(socket, n)
+}
+_REFUSED_ERRNOS = {errno.ECONNREFUSED}
+_UNREACHABLE_ERRNOS = {
+    getattr(errno, n)
+    for n in ("ENETUNREACH", "EHOSTUNREACH", "ENETDOWN", "EHOSTDOWN")
+    if hasattr(errno, n)
+}
+_TIMEOUT_NAMES = _TIMEOUTS | {"ConnectTimeout", "ConnectTimeoutError"}
+
+
+def classify_cause(exc) -> str:
+    """One word of ``CAUSES`` for ``exc`` and the exceptions behind it.
+
+    Checked in this order over the whole chain, so that the most specific
+    wins: dns (urllib3's ``NameResolutionError`` is also a
+    ``ConnectTimeoutError``), tls, refused, unreachable, timeout; else
+    other. Reads classes and ``errno`` only."""
+    links = chain(exc)
+    names = [_names(e) for e in links]
+    errnos = [
+        getattr(e, "errno", None) if isinstance(e, OSError) else None for e in links
+    ]
+    if any(n & _DNS for n in names) or any(
+        "gaierror" in n and x in _DNS_ERRNOS for n, x in zip(names, errnos)
+    ):
+        return "dns"
+    if any(n & _TLS for n in names):
+        return "tls"
+    if any(n & _REFUSED for n in names) or any(x in _REFUSED_ERRNOS for x in errnos):
+        return "refused"
+    if any(x in _UNREACHABLE_ERRNOS for x in errnos):
+        return "unreachable"
+    if any(n & _TIMEOUT_NAMES for n in names) or errno.ETIMEDOUT in errnos:
+        return "timeout"
+    return "other"
 
 
 def retries_from(value) -> int:
