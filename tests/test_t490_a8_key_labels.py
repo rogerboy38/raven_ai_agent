@@ -63,7 +63,25 @@ def test_no_provider_field_in_the_generic_section():
 def test_each_key_says_it_is_for_its_provider_only_in_both_languages(name):
     fields = {f["fieldname"]: f for f in _doc()["fields"]}
     d = fields[name]["description"]
-    assert "Only a" in d and "Aquí va solo" in d
+    assert "Aquí va solo" in d
+    # TASKS-490 review 8: the article agrees with the provider's name
+    assert (
+        d.startswith("Only an OpenAI key")
+        if name == "openai_api_key"
+        else "Only a " in d
+    )
+
+
+def test_no_article_before_a_vowel_in_any_description():
+    import re
+
+    bad = [
+        (f["fieldname"], m.group(0))
+        for f in _doc()["fields"]
+        for m in re.finditer(r"\b[Aa] [AEIOUaeiou]\w*", f.get("description") or "")
+        if not m.group(0).split()[1].lower().startswith(("one", "uni", "use", "usu"))
+    ]
+    assert bad == []
 
 
 BASE_SHA = "440737fb"

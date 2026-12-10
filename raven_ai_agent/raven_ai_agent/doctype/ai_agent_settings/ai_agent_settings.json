@@ -100,7 +100,7 @@
    "fieldname": "openai_api_key",
    "fieldtype": "Password",
    "label": "OpenAI API Key",
-   "description": "Only a OpenAI key goes here; each provider has its own field. / Aquí va solo una clave de OpenAI; cada proveedor tiene su propio campo."
+   "description": "Only an OpenAI key goes here; each provider has its own field. / Aquí va solo una clave de OpenAI; cada proveedor tiene su propio campo."
   },
   {
    "fieldname": "cb_openai",
@@ -395,7 +395,7 @@
  ],
  "issingle": 1,
  "links": [],
- "modified": "2026-12-10 10:08:00.000000",
+ "modified": "2026-12-10 10:09:00.000000",
  "modified_by": "Administrator",
  "module": "Raven AI Agent",
  "name": "AI Agent Settings",
