@@ -89,7 +89,7 @@ def create_po_extraction_fields():
             else:
                 print(f"[raven_ai_agent] Custom field already exists: {field['fieldname']}")
         except Exception as e:
-            print(f"[raven_ai_agent] Error creating field {field['fieldname']}: {e}")
+            print(f"[raven_ai_agent] Error creating field {field['fieldname']}: {type(e).__name__}")
     
     frappe.db.commit()
     print("[raven_ai_agent] PO extraction custom fields created successfully!")

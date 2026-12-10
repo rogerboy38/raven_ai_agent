@@ -145,7 +145,7 @@ def log_error(
 
     frappe = _frappe()
     if not getattr(frappe, "db", None):
-        print(f"Failed to log error in db: {title}")
+        print(f"Failed to log error in db: no database ({len(title)} chars title)")
         return None
 
     row = {

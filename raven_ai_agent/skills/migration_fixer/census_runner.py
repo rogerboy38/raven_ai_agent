@@ -61,7 +61,7 @@ def run_section(year, limit=None):
         json.dump(res, f, indent=1, default=str)
     with open(md_path, "w") as f:
         f.write(format_section_md(res))
-    print(f"census {year}: {res['folios_censused']} folios -> {json_path}")
+    print(f"census {year}: {int(res['folios_censused'])} folios -> {json_path}")
     return {"json": json_path, "md": md_path,
             "folios": res["folios_censused"],
             "stage_matrix": res["stage_matrix"]}

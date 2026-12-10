@@ -373,12 +373,13 @@ class WorkflowOrchestrator:
                 if hasattr(si, 'mode_of_payment'):
                     si.mode_of_payment = cfdi['mode_of_payment']
                 # Log audit trail
-                audit_msg = ' | '.join(
-                    f"{d['field']}={d['value']} ({d['tier_label']})"
-                    for d in cfdi.get('_audit', [])
-                )
+                # TASKS-493 A1: fieldnames and tiers only, no values
                 app_logger().info(
-                    f"SI for {so.name}: {audit_msg}"
+                    f"SI for {so.name}: "
+                    + ' | '.join(
+                        f"{d['field']} (tier {d['tier']})"
+                        for d in cfdi.get('_audit', [])
+                    )
                 )
             except ImportError:
                 # Fallback: old behavior if truth_hierarchy not available

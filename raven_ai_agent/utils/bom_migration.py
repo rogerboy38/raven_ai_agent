@@ -104,7 +104,7 @@ def export_bom_creator(bom_name: str, output_path: str = None) -> Dict:
         }
         
     except Exception as e:
-        print(f"\n❌ Export failed: {str(e)}")
+        print(f"\n❌ Export failed: {type(e).__name__}")
         return {"success": False, "error": str(e)}
 
 
@@ -130,9 +130,8 @@ def import_bom_creator(json_file: str, recreate_if_exists: bool = False) -> Dict
             data = json.load(f)
         
         metadata = data.get("metadata", {})
-        print(f"✅ Loaded: {json_file}")
+        print("✅ Loaded the export file")
         print(f"   Export Date: {metadata.get('export_date')}")
-        print(f"   Source: {metadata.get('source_site')}")
         print(f"   Total Items: {metadata.get('total_items')}")
         print(f"   Total BOM Rows: {metadata.get('total_bom_rows')}")
         
@@ -161,7 +160,7 @@ def import_bom_creator(json_file: str, recreate_if_exists: bool = False) -> Dict
                 print(f"   ✅ Created: {item_code}")
                 items_created += 1
             except Exception as e:
-                print(f"   ❌ Failed: {item_code} - {str(e)}")
+                print(f"   ❌ Failed: {item_code} - {type(e).__name__}")
         
         frappe.db.commit()
         print(f"\n   Summary: {items_created} created, {items_skipped} skipped")

@@ -102,7 +102,10 @@ class RaymondLucyAgentV2:
             fallback = self.settings.get("fallback_provider")
             if fallback and fallback != provider_name:
                 try:
-                    app_logger().warning(f"[AI Agent V2] Primary provider failed, using fallback: {fallback}")
+                    app_logger().warning(
+                        "[AI Agent V2] Primary provider failed, using fallback: "
+                        f"{self.settings.get('fallback_provider')}"
+                    )
                     # Already the fallback: a failing call is final.
                     self.provider = FallbackProvider(
                         get_provider(fallback.lower(), self.settings),
@@ -113,13 +116,17 @@ class RaymondLucyAgentV2:
                     )
                 except Exception as e2:
                     self._provider_build_failures.append((fallback.lower(), e2))
-                    self._provider_error = f"primary: {e} | fallback: {e2}"
+                    # TASKS-493 A1: classes only, no exception text
+                    self._provider_error = (
+                        f"primary: {type(e).__name__} | fallback: {type(e2).__name__}"
+                    )
             else:
-                self._provider_error = str(e)
+                self._provider_error = type(e).__name__
         if self._provider_error:
             # Lazy failure: skills, help and other non-LLM paths must still work.
             app_logger().warning(
-                f"[AI Agent V2] No LLM provider available (deferred): {self._provider_error}"
+                "[AI Agent V2] No LLM provider available (deferred): "
+                f"{len(self._provider_build_failures)} provider(s) not built"
             )
         
         self.autonomy_level = 1  # Default COPILOT

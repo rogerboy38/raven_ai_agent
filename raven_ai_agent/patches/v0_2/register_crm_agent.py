@@ -68,7 +68,7 @@ def execute():
             title="[crm_agent] custom field creation failed",
             message=frappe.get_traceback(),
         )
-        print(f"[crm_agent] custom field creation warning: {e}")
+        print(f"[crm_agent] custom field creation warning: {type(e).__name__}")
 
     # 2. Skill registry row (if the AI Skill Registry DocType exists) ------
     # M5 (PR #16 review): registry name is kebab-case ("crm-agent") to match

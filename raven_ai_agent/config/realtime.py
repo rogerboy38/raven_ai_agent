@@ -56,8 +56,7 @@ def publish_message(
     
     if log_debug and config.debug_mode:
         app_logger().debug(f"[Raven AI Agent] Publishing to channel {channel_id}")
-        app_logger().debug(f"[Raven AI Agent] Environment: {config.deployment_type.value}")
-        app_logger().debug(f"[Raven AI Agent] Socket.IO URL: {config.get_external_socketio_url()}")
+        app_logger().debug(f"[Raven AI Agent] Environment: {config.deployment_type.name}")
     
     try:
         # Use the standard frappe.publish_realtime
@@ -83,12 +82,12 @@ def publish_message(
         if config.debug_mode:
             log_environment_info()
             validation = validate_realtime_connectivity()
-            if validation["warnings"]:
-                for warning in validation["warnings"]:
-                    app_logger().warning(f"[Raven AI Agent] {warning}")
-            if validation["recommendations"]:
-                for rec in validation["recommendations"]:
-                    app_logger().info(f"[Raven AI Agent] Recommendation: {rec}")
+            # TASKS-493 A1: counts only (the texts can carry hosts and URLs;
+            # diagnose_realtime() returns them to its caller)
+            app_logger().warning(
+                f"[Raven AI Agent] realtime: {len(validation['warnings'])} warning(s), "
+                f"{len(validation['recommendations'])} recommendation(s)"
+            )
         
         return False
 
@@ -204,19 +203,14 @@ def log_realtime_diagnostics():
     app_logger().info("=" * 60)
     app_logger().info("[Raven AI Agent] REALTIME DIAGNOSTICS")
     app_logger().info("=" * 60)
-    app_logger().info(f"Environment: {diagnosis['environment']}")
+    # TASKS-493 A1: status and counts only (URLs, checks, warnings and
+    # recommendations are in the dict diagnose_realtime() returns)
     app_logger().info(f"Status: {diagnosis['status']}")
-    app_logger().info(f"Internal URL: {diagnosis['config']['internal_url']}")
-    app_logger().info(f"External URL: {diagnosis['config']['external_url']}")
-    
-    for check in diagnosis["validation"]["checks"]:
-        app_logger().info(check)
-    
-    for warning in diagnosis["validation"]["warnings"]:
-        app_logger().warning(warning)
-    
-    for rec in diagnosis["validation"]["recommendations"]:
-        app_logger().info(f"Recommendation: {rec}")
+    app_logger().info(
+        f"Checks: {len(diagnosis['validation']['checks'])}, "
+        f"warnings: {len(diagnosis['validation']['warnings'])}, "
+        f"recommendations: {len(diagnosis['validation']['recommendations'])}"
+    )
     
     app_logger().info("=" * 60)
 

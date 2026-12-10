@@ -217,9 +217,9 @@ class IntentResolver:
         """
         text_lower = raw_text.lower().strip()
         
-        for pattern in DIRECT_COMMAND_PATTERNS:
+        for idx, pattern in enumerate(DIRECT_COMMAND_PATTERNS):
             if re.search(pattern, raw_text, re.IGNORECASE):
-                app_logger().info(f"[IntentResolver] Direct command pattern matched: {pattern}")
+                app_logger().info(f"[IntentResolver] Direct command pattern matched: #{idx}")
                 return True
         
         # Check for @ai prefix (already processed)

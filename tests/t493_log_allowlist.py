@@ -22,25 +22,32 @@ expression is SAFE when it is built only from:
 
 1. literals (str, bytes, numbers, True/False/None);
 2. ``len(x)``, ``bool(x)``, ``isinstance(...)``, ``callable(x)``,
-   ``hasattr(...)``, ``id(x)``: their value is a number or a flag, whatever
-   ``x`` is;
+   ``hasattr(...)``, ``id(x)``, ``int(x)``, ``float(x)``, ``round(x)``,
+   ``abs(x)``: their value is a number or a flag whatever ``x`` is (or they
+   raise);
 3. the class name of anything: ``type(x).__name__``, ``x.__class__.__name__``,
    ``<anything>.__name__``, ``__name__``;
 4. comparisons, ``not``, ``in``/``is`` tests (a flag), and arithmetic other
    than ``+`` and ``*`` (``-``, ``/``, ``//``, unary minus) whatever the
    operands: those raise on text;
-5. a name, an attribute or a ``.get("key")``/``["key"]`` whose final
+5. a name, an attribute, a ``.get("key")``/``["key"]`` or a
+   ``getattr(x, "key", <SAFE default>)`` whose final
    identifier is in ``SAFE_IDS`` or ends with one of ``SAFE_SUFFIXES``:
    ids and document names, the user id, route and status words, counts,
-   durations, the ref, provider and model labels;
+   durations, the ref, provider and model labels, fieldnames, currency
+   codes, weights, dates, ports, server file paths (``_path``: made by code or
+   the site's config, never a request), code labels (``_prefix``,
+   ``_strategy``); plus names starting ``is_``/``has_``/``should_``/
+   ``needs_``/``use_`` (flags) or ``n_``/``num_``/``len_``/``total_`` (counts), and ALL_CAPS
+   module constants (set in code, never from a request);
 6. calls to ``time.time()``, ``time.monotonic()``, ``time.perf_counter()``,
    ``frappe.utils.now()``/``now_datetime()``;
 7. compositions of SAFE parts: f-strings (and their format specs), ``+``,
    ``%`` (left and right), ``"...".format(...)``, ``"sep".join(<SAFE
    iterable>)``, tuples/lists/sets/dicts, comprehensions with a SAFE
    element, ``x if c else y`` with SAFE branches, ``a or b``/``a and b``
-   with SAFE operands, ``str``/``repr``/``int``/``float``/``round``/
-   ``abs``/``sorted``/``list``/``tuple``/``set``/``min``/``max``/``sum``
+   with SAFE operands, ``str``/``repr``/``sorted``/``list``/``tuple``/
+   ``set``/``min``/``max``/``sum``
    of SAFE arguments, ``.lower()``/``.upper()``/``.strip()``/``.title()``/
    ``.keys()`` on a SAFE receiver, slicing of a SAFE value.
 
@@ -61,7 +68,9 @@ SAFE_IDS = {
     "message_name", "channel_id", "channel", "request_id", "job_id", "ref", "refs",
     "error_ref", "trace_id", "folio", "so_name", "si_name", "dn_name", "qtn_name",
     "bom_name", "wo_name", "po_name", "pe_name", "doc_name", "item_code",
-    "batch_no", "batch_id", "serial_no", "fieldname", "fieldnames",
+    "batch_no", "batch_id", "serial_no", "fieldname", "fieldnames", "field",
+    "quotation_name", "golden_number", "room", "year", "dt", "event_name",
+    "source_name", "already disabled",
     # the user id
     "user", "owner", "session_user", "modified_by", "sender",
     # route, status and label words
@@ -80,15 +89,19 @@ SAFE_IDS = {
     "similarity", "threshold", "tokens", "usage", "fixed", "created",
     "updated", "skipped", "failed", "deleted", "processed", "inserted",
     "consolidated", "stopped", "disabled", "already", "missing", "confirm",
+    "recent", "iterations", "max_iterations", "autonomy", "autonomy_level",
+    "suggested_autonomy", "currency", "expected", "actual", "waited",
 }
 SAFE_SUFFIXES = (
     "_id", "_ids", "_count", "_len", "_length", "_ms", "_s", "_sec", "_secs",
     "_seconds", "_status", "_code", "_doctype", "_idx", "_ref", "_total",
     "_size", "_num", "_n", "_attempts", "_retries", "_elapsed", "_latency",
-    "_flag", "_enabled", "_ok", "_mode",
+    "_flag", "_enabled", "_ok", "_mode", "_field", "_currency", "_weight",
+    "_created", "_skipped", "_time", "_wait", "_serial", "_path", "_prefix",
+    "_minutes", "_port", "_strategy", "_provider", "_model", "_date",
 )
-SAFE_FUNCS = {"len", "bool", "isinstance", "callable", "hasattr", "id"}
-WRAP_FUNCS = {"str", "repr", "int", "float", "round", "abs", "sorted", "list", "tuple",
+SAFE_FUNCS = {"len", "bool", "isinstance", "callable", "hasattr", "id", "int", "float", "round", "abs"}
+WRAP_FUNCS = {"str", "repr", "sorted", "list", "tuple",
               "set", "min", "max", "sum", "frozenset"}
 SAFE_METHODS = {"lower", "upper", "strip", "title", "keys", "rstrip", "lstrip", "isoformat"}
 TIME_CALLS = {"time.time", "time.monotonic", "time.perf_counter", "now", "now_datetime",
@@ -113,7 +126,7 @@ OPERATOR_TOOLS = {
 }
 
 
-SAFE_PREFIXES = ("n_", "num_", "len_", "is_", "has_", "should_", "needs_")
+SAFE_PREFIXES = ("n_", "num_", "len_", "total_", "use_", "is_", "has_", "should_", "needs_")
 
 
 def safe_id(ident):
@@ -177,6 +190,10 @@ def is_safe(e):
             return True
         if dotted in TIME_CALLS:
             return True
+        if isinstance(f, ast.Name) and f.id == "getattr" and len(e.args) >= 2:
+            key = e.args[1]
+            return (isinstance(key, ast.Constant) and isinstance(key.value, str)
+                    and safe_id(key.value) and all(is_safe(a) for a in e.args[2:]))
         if isinstance(f, ast.Name) and f.id in WRAP_FUNCS:
             return all(is_safe(a) for a in e.args) and all(is_safe(k.value) for k in e.keywords)
         if isinstance(f, ast.Attribute):

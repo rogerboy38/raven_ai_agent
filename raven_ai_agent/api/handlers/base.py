@@ -395,7 +395,7 @@ class BaseMixin:
             search_terms = " ".join(search_terms.split())  # Clean whitespace
             
             if len(search_terms) > 3:
-                app_logger().info(f"[AI Agent] Web search for: {search_terms}")
+                app_logger().info(f"[AI Agent] Web search: {len(search_terms)} chars")
                 search_results = self.duckduckgo_search(search_terms)
                 if search_results and "No search results" not in search_results:
                     context.insert(0, f"⭐ WEB SEARCH RESULTS:\n{search_results}")
@@ -651,12 +651,14 @@ class BaseMixin:
         
         # Submit quotation
         if qtn_match and "submit" in query_lower and "quotation" in query_lower:
-            app_logger().info(f"[Workflow] Submitting quotation {qtn_match.group(1)}, confirm={is_confirm}")
+            qtn_name = qtn_match.group(1).upper()
+            app_logger().info(f"[Workflow] Submitting quotation {qtn_name}, confirm={is_confirm}")
             return executor.submit_quotation(qtn_match.group(1).upper(), confirm=is_confirm)
         
         # Quotation to Sales Order
         if qtn_match and "sales order" in query_lower:
-            app_logger().info(f"[Workflow] Creating SO from {qtn_match.group(1)}, confirm={is_confirm}")
+            qtn_name = qtn_match.group(1).upper()
+            app_logger().info(f"[Workflow] Creating SO from {qtn_name}, confirm={is_confirm}")
             return executor.create_sales_order_from_quotation(qtn_match.group(1).upper(), confirm=is_confirm)
         
         # Sales Order patterns — BUG15 fix: match SO-NNNNN prefix, resolve full name via DB

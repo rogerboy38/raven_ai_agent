@@ -399,7 +399,7 @@ class AgentChannel:
         # Also log to Frappe logger for debugging
         app_logger().debug(
             f"[AgentChannel] {message.source_agent} -> {message.target_agent}: "
-            f"{message.action} ({message.message_type.value})"
+            f"{message.action} ({message.message_type.name})"
         )
     
     @classmethod

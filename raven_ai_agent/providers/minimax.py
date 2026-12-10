@@ -100,7 +100,7 @@ class MiniMaxProvider(LLMProvider):
             return configured
         if configured:
             app_logger().warning(
-                f"[MiniMax] model {configured!r} is retired or unknown; "
+                f"[MiniMax] the configured model ({len(configured)} chars) is retired or unknown; "
                 f"using {self.DEFAULT_MODEL}"
             )
         return self.DEFAULT_MODEL

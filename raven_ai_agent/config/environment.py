@@ -579,8 +579,8 @@ def log_environment_info():
     """Log the detected environment information (for debugging)."""
     config = get_config()
     app_logger().info(f"[Raven AI Agent] Environment Detection:")
-    app_logger().info(f"  Deployment Type: {config.deployment_type.value}")
-    app_logger().info(f"  Socket.IO Host: {config.socketio_host}:{config.socketio_port}")
+    app_logger().info(f"  Deployment Type: {config.deployment_type.name}")
+    app_logger().info(f"  Socket.IO port: {config.socketio_port}")
     app_logger().info(f"  SSL: {config.use_ssl}")
     app_logger().info(f"  Real-time Strategy: {config.realtime_strategy}")
     app_logger().info(f"  Debug Mode: {config.debug_mode}")

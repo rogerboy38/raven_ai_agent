@@ -134,12 +134,14 @@ class CommandRouterMixin:
 
         # Submit quotation
         if qtn_match and "submit" in query_lower and "quotation" in query_lower:
-            app_logger().info(f"[Workflow] Submitting quotation {qtn_match.group(1)}, confirm={is_confirm}")
+            qtn_name = qtn_match.group(1).upper()
+            app_logger().info(f"[Workflow] Submitting quotation {qtn_name}, confirm={is_confirm}")
             return executor.submit_quotation(qtn_match.group(1).upper(), confirm=is_confirm)
 
         # Quotation to Sales Order
         if qtn_match and "sales order" in query_lower:
-            app_logger().info(f"[Workflow] Creating SO from {qtn_match.group(1)}, confirm={is_confirm}")
+            qtn_name = qtn_match.group(1).upper()
+            app_logger().info(f"[Workflow] Creating SO from {qtn_name}, confirm={is_confirm}")
             return executor.create_sales_order_from_quotation(qtn_match.group(1).upper(), confirm=is_confirm)
 
         # Sales Order patterns

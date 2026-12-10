@@ -49,4 +49,8 @@ def execute():
         frappe.db.set_single_value(DOCTYPE, FIELD, DEFAULT, update_modified=False)
         print(f"{TAG}: set to {DEFAULT}")
     else:
-        print(f"{TAG}: kept {value}")
+        try:
+            kept_n = int(float(value))
+        except (TypeError, ValueError):
+            kept_n = "a value that is not a number"
+        print(f"{TAG}: kept {kept_n}")

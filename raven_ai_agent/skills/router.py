@@ -92,7 +92,7 @@ class SkillRouter:
                 result.setdefault("skill", getattr(best_skill, "name", "skill"))
             app_logger().info(
                 f"[SkillRouter] Skill result: {type(result).__name__}, "
-                f"handled={result.get('handled') if isinstance(result, dict) else '-'}"
+                f"handled={bool(result.get('handled')) if isinstance(result, dict) else '-'}"
             )
             return result
         except Exception as e:

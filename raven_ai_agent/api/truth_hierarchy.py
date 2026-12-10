@@ -61,9 +61,9 @@ def log_decision(field: str, value: str, tier: int, reason: str,
     # Also log to frappe logger for server-side audit
     try:
         app_logger().info(
-            f"CFDI Decision: {field}={value} | "
-            f"Tier {tier} ({tier_labels.get(tier,'?')}) | "
-            f"{reason} | doc={doc_name}"
+            # TASKS-493 A1: the field and its tier, no value or reason text
+            f"CFDI Decision: {field} | "
+            f"Tier {tier} | doc={doc_name}"
         )
     except Exception:
         pass  # Logging should never break execution

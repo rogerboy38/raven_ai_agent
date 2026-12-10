@@ -994,7 +994,7 @@ def handle_raven_message_internal(doc=None, method=None):
                     validator_result = validator.handle(query, {"channel_id": doc.channel_id} if doc else None)
                     app_logger().info(
                         f"[AI Agent] TaskValidator result: {type(validator_result).__name__}, "
-                        f"keys {sorted(validator_result) if isinstance(validator_result, dict) else '-'}"
+                        f"{len(validator_result) if isinstance(validator_result, dict) else 0} keys"
                     )
                     if validator_result:
                         # Handle response, message, and error keys from task_validator

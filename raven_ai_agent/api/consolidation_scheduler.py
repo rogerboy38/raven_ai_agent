@@ -57,7 +57,11 @@ def run_manual_consolidation(user=None):
     agent = ConsolidationAgent(user=user)
     result = agent.run_consolidation(user=user)
     
-    print(f"Consolidation result: {result}")
+    # TASKS-493 A1: the result is returned; the console shows its shape only
+    print(
+        f"Consolidation result: {type(result).__name__}, "
+        f"success={result.get('success') if isinstance(result, dict) else '-'}"
+    )
     return result
 
 

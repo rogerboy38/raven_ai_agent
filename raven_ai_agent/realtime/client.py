@@ -238,7 +238,7 @@ class RealtimeClient:
         config = self._get_config()
         
         try:
-            logger.info(f"Connecting to {config.url}...")
+            logger.info("Connecting to the Socket.IO server...")
             self._sio.connect(
                 config.url,
                 socketio_path=config.path,

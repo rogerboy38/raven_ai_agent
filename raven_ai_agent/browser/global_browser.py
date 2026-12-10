@@ -30,9 +30,11 @@ def _stream_subprocess_output(stream, log_prefix: str, log_level: str = "info"):
             line = line.rstrip("\n\r")
             if line:
                 if log_level == "error":
-                    logger.error(f"{log_prefix} {line}")
+                    # TASKS-493 A1: the browser's output can name the pages
+                    # it opened; the log keeps its size only
+                    logger.error(f"{log_prefix} {len(line)} chars")
                 else:
-                    logger.info(f"{log_prefix} {line}")
+                    logger.info(f"{log_prefix} {len(line)} chars")
     except Exception as e:
         logger.warning(f"{log_prefix} 读取流时出错: {type(e).__name__}")
     finally:
@@ -101,7 +103,7 @@ async def handle_new_page(page: Page):
     """
     Handle new page events and execute custom logic
     """
-    print(f"New page created: {page.url}")
+    print("New page created")
 
 
 async def launch_chrome_debug(use_chrome_channel: bool = False, headless: bool = False):

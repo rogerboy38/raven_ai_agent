@@ -184,7 +184,8 @@ class SkillRegistry:
             try:
                 self._load_skill_from_dir(item, skill_dir)
             except Exception as e:
-                app_logger().error(f"[SkillRegistry] Failed to load skill '{item}': {type(e).__name__}")
+                skill_id = item  # the skill's directory name, set in code
+                app_logger().error(f"[SkillRegistry] Failed to load skill '{skill_id}': {type(e).__name__}")
     
     def _load_skill_from_dir(self, skill_name: str, skill_dir: str):
         """Load a skill from its directory"""

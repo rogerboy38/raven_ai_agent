@@ -91,7 +91,7 @@ class DataQualityScannerSkill(SkillBase):
             
             # Check if this is a scan/validate command
             is_scan = any(trigger in query_lower for trigger in self.triggers)
-            app_logger().info(f"[DataQualityScanner] is_scan: {is_scan}, triggers: {self.triggers}")
+            app_logger().info(f"[DataQualityScanner] is_scan: {is_scan}, triggers: {len(self.triggers)}")
             if not is_scan:
                 app_logger().info("[DataQualityScanner] Not a scan command, returning None")
                 return None  # Let other skills handle it
@@ -116,7 +116,7 @@ class DataQualityScannerSkill(SkillBase):
             
             # Determine document type
             doc_type = self._infer_document_type(doc_name)
-            app_logger().info(f"[DataQualityScanner] doc_type: {doc_type}")
+            app_logger().info(f"[DataQualityScanner] doc_type found: {bool(doc_type)}")
             
             # Check fix mode - look for !fix or #fix anywhere in query
             # @ai fix SO-123 → dry-run (preview only)
@@ -170,7 +170,7 @@ class DataQualityScannerSkill(SkillBase):
                 fix_result = self._apply_fixes(doc_name, doc_type, result)
                 app_logger().info(
                     f"[DataQualityScanner] _apply_fixes returned: "
-                    f"keys {sorted(fix_result) if isinstance(fix_result, dict) else type(fix_result).__name__}"
+                    f"{len(fix_result) if isinstance(fix_result, dict) else type(fix_result).__name__} keys"
                 )
                 if fix_result and fix_result.get("applied") and len(fix_result.get("applied", [])) > 0:
                     app_logger().info(f"[DataQualityScanner] Fixes applied successfully: {len(fix_result['applied'])}")
@@ -184,10 +184,10 @@ class DataQualityScannerSkill(SkillBase):
                 else:
                     app_logger().warning(
                         f"[DataQualityScanner] No fixes applied. fix_result keys="
-                        f"{sorted(fix_result) if isinstance(fix_result, dict) else type(fix_result).__name__}"
+                        f"{len(fix_result) if isinstance(fix_result, dict) else type(fix_result).__name__}"
                     )
             
-            app_logger().info(f"[DataQualityScanner] Scan result keys: {result.keys() if result else 'None'}")
+            app_logger().info(f"[DataQualityScanner] Scan result keys: {len(result) if result else 0}")
             
             # Store validation pattern in memory (Memento)
             self._store_validation_pattern(doc_name, doc_type, result)
