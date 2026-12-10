@@ -500,15 +500,31 @@ class BOMCreatorAgent:
 
 @frappe.whitelist()
 def create_bom_from_template(product_code: str, template_bom_name: str) -> Dict:
-    """API: Create BOM from template"""
+    """API: Create BOM from template.
+
+    TASKS-493 A2: read on the template BOM Creator and on the Item the caller
+    names, create on BOM Creator (the body saves the copy with
+    ignore_permissions, after this create check). Missing and refused answer
+    alike."""
     agent_role.require_agent_role()
+    agent_role.require("BOM Creator", template_bom_name, "read")
+    agent_role.require("Item", product_code, "read")
+    agent_role.require_create("BOM Creator")
     agent = BOMCreatorAgent()
     return agent.create_bom_from_template(product_code, template_bom_name)
 
 @frappe.whitelist()
 def create_bom_from_tds(tds_name: str, template_bom_name: str = None) -> Dict:
-    """API: Create BOM from TDS"""
+    """API: Create BOM from TDS.
+
+    TASKS-493 A2: read on that TDS Product Specification and on a template
+    the caller names, create on BOM Creator. Missing and refused answer
+    alike."""
     agent_role.require_agent_role()
+    agent_role.require("TDS Product Specification", tds_name, "read")
+    if template_bom_name:
+        agent_role.require("BOM Creator", template_bom_name, "read")
+    agent_role.require_create("BOM Creator")
     agent = BOMCreatorAgent()
     return agent.create_bom_from_tds(tds_name, template_bom_name)
 
@@ -538,9 +554,30 @@ def submit_bom_creator_internal(bom_creator_name: str) -> Dict:
 
 @frappe.whitelist()
 def create_bom_for_batch(batch_name: str, options: str = None) -> Dict:
-    """Whitelisted entry (TASKS-475c ruling 3): the role first, then the body."""
+    """Whitelisted entry (TASKS-475c ruling 3): the role first, then the body.
+
+    TASKS-493 A2: read on that Batch AMB, read on a packaging Item the
+    caller names in ``options``, create on BOM Creator (the body inserts with
+    ignore_permissions, after this create check). Missing and refused answer
+    alike."""
     agent_role.require_agent_role()
+    agent_role.require_read("Batch AMB", batch_name)
+    agent_role.require_read("Item", _packaging(options)) if _packaging(options) else None
+    agent_role.require_create("BOM Creator")
     return create_bom_for_batch_internal(batch_name, options)
+
+
+def _packaging(options):
+    """The packaging Item the caller names in ``options`` (a JSON object), or
+    None when there is none or ``options`` is not a JSON object."""
+    if isinstance(options, dict):
+        value = options
+    else:
+        try:
+            value = json.loads(options) if options else {}
+        except (TypeError, ValueError):
+            return None
+    return value.get("primary_packaging") if isinstance(value, dict) else None
 
 
 def create_bom_for_batch_internal(batch_name: str, options: str = None) -> Dict:
@@ -551,7 +588,47 @@ def create_bom_for_batch_internal(batch_name: str, options: str = None) -> Dict:
 
 @frappe.whitelist()
 def handle_bom_request(message: str) -> Dict:
-    """API: Handle natural language BOM request"""
+    """API: Handle natural language BOM request.
+
+    TASKS-493 A2: each command it runs makes the same document checks as the
+    direct REST entry for that command (``_CheckedBOMCreatorAgent``), so this
+    entry is no way around them."""
     agent_role.require_agent_role()
-    agent = BOMCreatorAgent()
+    agent = _CheckedBOMCreatorAgent()
     return agent.handle_bom_request(message)
+
+
+class _CheckedBOMCreatorAgent(BOMCreatorAgent):
+    """TASKS-493 A2: the BOM Creator agent for a REST caller: every command
+    that names a document checks the caller's permission on it first (read
+    to read, submit to submit, create to insert). Missing and refused answer
+    alike (``agent_role``)."""
+
+    def create_bom_from_template(self, product_code, template_bom_name):
+        agent_role.require_read("BOM Creator", template_bom_name)
+        agent_role.require_read("Item", product_code)
+        agent_role.require_create("BOM Creator")
+        return super().create_bom_from_template(product_code, template_bom_name)
+
+    def create_bom_from_tds(self, tds_name, template_bom_name=None):
+        agent_role.require_read("TDS Product Specification", tds_name)
+        if template_bom_name:
+            agent_role.require_read("BOM Creator", template_bom_name)
+        agent_role.require_create("BOM Creator")
+        return super().create_bom_from_tds(tds_name, template_bom_name)
+
+    def validate_bom_creator(self, bom_creator_name):
+        agent_role.require_read("BOM Creator", bom_creator_name)
+        return super().validate_bom_creator(bom_creator_name)
+
+    def submit_bom_creator(self, bom_creator_name):
+        agent_role.require_submit("BOM Creator", bom_creator_name)
+        return super().submit_bom_creator(bom_creator_name)
+
+    def create_bom_for_batch(self, batch_name, options=None):
+        agent_role.require_read("Batch AMB", batch_name)
+        pkg = _packaging(options)
+        if pkg:
+            agent_role.require_read("Item", pkg)
+        agent_role.require_create("BOM Creator")
+        return super().create_bom_for_batch(batch_name, options)

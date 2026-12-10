@@ -120,9 +120,27 @@ def idempotency_check(doctype: str, filters: Dict) -> Optional[str]:
 
 @frappe.whitelist()
 def validate_and_fix_bom(bom_name: str, auto_fix: bool = True) -> Dict:
-    """Whitelisted entry (TASKS-475c ruling 3): the role first, then the body."""
+    """Whitelisted entry (TASKS-475c ruling 3): the role first, then the body.
+
+    TASKS-493 A2: then the caller's permission on that one BOM: write when it
+    may fix (the body saves with ignore_permissions, after this check on the
+    same BOM and action), read when it only checks. A missing BOM gets the
+    same refusal."""
     agent_role.require_agent_role()
-    return validate_and_fix_bom_internal(bom_name, auto_fix)
+    (
+        agent_role.require_write("BOM", bom_name)
+        if _flag(auto_fix)
+        else agent_role.require_read("BOM", bom_name)
+    )
+    return validate_and_fix_bom_internal(bom_name, _flag(auto_fix))
+
+
+def _flag(value) -> bool:
+    """TASKS-493 A2: a flag as sent over HTTP ("0", "false", "no" are False),
+    so the check above and the body agree on whether the BOM is changed."""
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes")
+    return bool(value)
 
 
 def validate_and_fix_bom_internal(bom_name: str, auto_fix: bool = True) -> Dict:
@@ -170,8 +188,16 @@ def validate_and_fix_bom_internal(bom_name: str, auto_fix: bool = True) -> Dict:
 @frappe.whitelist()
 def create_work_order_from_bom(bom_name: str, quantity: float = None,
                                 production_item: str = None) -> Dict:
-    """Create a Work Order from a BOM."""
+    """Create a Work Order from a BOM.
+
+    TASKS-493 A2: read on that BOM, read on a production item the caller
+    names, create on Work Order; the insert then runs under the caller's own
+    permissions (no ignore_permissions). Missing and refused answer alike."""
     agent_role.require_agent_role()
+    agent_role.require("BOM", bom_name, "read")
+    if production_item:
+        agent_role.require("Item", production_item, "read")
+    agent_role.require_create("Work Order")
     try:
         bom = frappe.get_doc("BOM", bom_name)
         
@@ -191,7 +217,7 @@ def create_work_order_from_bom(bom_name: str, quantity: float = None,
         wo.scrap_warehouse = get_default_scrap_warehouse()
         wo.use_multi_level_bom = 0
         
-        wo.insert(ignore_permissions=True)
+        wo.insert()
         frappe.db.commit()
         
         return {
@@ -205,8 +231,12 @@ def create_work_order_from_bom(bom_name: str, quantity: float = None,
 
 @frappe.whitelist()
 def diagnose_and_fix_work_order(work_order_name: str) -> Dict:
-    """Diagnose common issues with a Work Order and suggest/apply fixes."""
+    """Diagnose common issues with a Work Order and suggest/apply fixes.
+
+    TASKS-493 A2: read on that one Work Order; a missing one gets the same
+    refusal."""
     agent_role.require_agent_role()
+    agent_role.require("Work Order", work_order_name, "read")
     try:
         wo = frappe.get_doc("Work Order", work_order_name)
         issues = []

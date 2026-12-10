@@ -87,6 +87,11 @@ SUBMIT_REFUSAL = (
     "You do not have permission to submit this {doctype}. / "
     "No tiene permiso para validar este documento ({doctype})."
 )
+# TASKS-493 A2 (VM3 major 2): inserting a document of a DocType.
+CREATE_REFUSAL = (
+    "You do not have permission to create a {doctype}. / "
+    "No tiene permiso para crear un documento ({doctype})."
+)
 REFUSAL_TITLE = "Not permitted / No permitido"
 # TASKS-475e ruling 1: the one reply a chat author without the role gets.
 CHAT_REFUSAL = (
@@ -243,6 +248,24 @@ def require_submit(doctype: str, name, refusal: str = None) -> None:
     same answer."""
     if not may(doctype, name, "submit"):
         refuse(refusal or SUBMIT_REFUSAL.format(doctype=doctype))
+
+
+def may_create(doctype: str) -> bool:
+    """TASKS-493 A2: True only when Frappe answers exactly True to "create"
+    on that DocType for the caller; a failing check counts as no."""
+    shown = _messages_shown()
+    try:
+        return frappe.has_permission(doctype, "create") is True
+    except Exception:
+        return False
+    finally:
+        _forget_messages_since(shown)
+
+
+def require_create(doctype: str) -> None:
+    """TASKS-493 A2: refuse (403) a caller who may not create a ``doctype``."""
+    if not may_create(doctype):
+        refuse(CREATE_REFUSAL.format(doctype=doctype))
 
 
 # TASKS-490 review 6: the refusal sentence per permission type.

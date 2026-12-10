@@ -242,10 +242,14 @@ def api_create_work_order_from_tds(sales_item: str, quantity: float,
                                     customer: str = None) -> str:
     agent_role.require_agent_role()
     _require_tds_names(sales_item, customer)  # TASKS-490 review 6
+    # TASKS-493 A2: the body inserts the Work Order with ignore_permissions,
+    # after this create check on the same DocType
+    agent_role.require_create("Work Order")
     return json.dumps(create_work_order_from_tds(sales_item, float(quantity), customer))
 
 @frappe.whitelist()
 def api_create_work_orders_from_so_with_tds(so_name: str) -> str:
     agent_role.require_agent_role()
     agent_role.require("Sales Order", so_name, "read")  # TASKS-490 review 6
+    agent_role.require_create("Work Order")  # TASKS-493 A2 (as above)
     return json.dumps(create_work_orders_from_sales_order_with_tds(so_name))
