@@ -346,7 +346,7 @@ class WorkflowExecutor:
                     dn_status = "Submitted"
                 except Exception as submit_err:
                     submit_note = f"\n⚠️ DN created but auto-submit failed: {str(submit_err)[:200]}"
-                    app_logger().warning(f"[Delivery] Auto-submit failed for {dn.name}: {submit_err}")
+                    app_logger().warning(f"[Delivery] Auto-submit failed for {dn.name}: {type(submit_err).__name__}")  # TASKS-493 A1
             elif confirm and batch_result.get("issues"):
                 submit_note = "\n⚠️ DN left as Draft due to batch assignment issues — review before submitting."
             

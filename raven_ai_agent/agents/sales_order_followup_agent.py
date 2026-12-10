@@ -26,6 +26,16 @@ import re
 from raven_ai_agent.utils.doc_resolver import resolve_document_name, resolve_document_name_safe
 
 
+def si_failed_sentence(ref: str) -> str:
+    """TASKS-493 A1: the fixed bilingual sentence for a failed Sales Invoice."""
+    return (
+        "⚠️ The Sales Invoice could not be created. "
+        f"The error is in the Error Log (ref `{ref}`).\n"
+        "⚠️ No se pudo crear la factura de venta. "
+        f"El error está en el Error Log (ref `{ref}`)."
+    )
+
+
 class SalesOrderFollowupAgent:
     """AI Agent for Sales Order follow-up and fulfillment tracking"""
     
@@ -797,7 +807,7 @@ class SalesOrderFollowupAgent:
                     except Exception as save_err:
                         # If save fails (e.g., invalid address), try to save only items
                         frappe.db.rollback()
-                        app_logger().warning(f"Raven AI: Header save failed for {so_name}, trying items only: {save_err}")
+                        app_logger().warning(f"Raven AI: Header save failed for {so_name}, trying items only: {type(save_err).__name__}")  # TASKS-493 A1
                         # Reload and save only items
                         so = frappe.get_doc("Sales Order", so_name)
                         for so_item in so.items:
@@ -977,7 +987,7 @@ class SalesOrderFollowupAgent:
             # This is the core intelligence of Raven AI Agent
             fix_errors = self._smart_validate_and_fix_sales_invoice(si, so, so_name, from_dn)
             if fix_errors:
-                app_logger().warning(f"Smart validation warnings: {fix_errors}")
+                app_logger().warning(f"Smart validation warnings: {len(fix_errors)}")  # TASKS-493 A1
 
             si.insert(ignore_permissions=True)
             si.submit()
@@ -1005,9 +1015,32 @@ class SalesOrderFollowupAgent:
         except frappe.DoesNotExistError:
             return {"success": False, "error": f"Sales Order '{so_name}' not found."}
         except Exception as e:
-            import traceback
-            app_logger().error(f"Error creating SI for {so_name}: {traceback.format_exc()}")
-            return {"success": False, "error": f"Error creating Sales Invoice: {str(e)}\n\nDetails: {traceback.format_exc()[:500]}"}
+            # TASKS-493 A1: no exception text or traceback in the log line or
+            # the reply: one Error Log row (class and frames only) and the
+            # fixed bilingual sentence with its ref.
+            return self._si_failed(so_name, e)
+
+    def _si_failed(self, so_name, exc) -> Dict:
+        """TASKS-493 A1: the reply for a Sales Invoice that could not be made."""
+        from raven_ai_agent.api import ai_settings, error_rows
+
+        ref = ai_settings.new_ref()
+        app_logger().error(
+            f"Error creating SI for {so_name}: {type(exc).__name__} (ref {ref})"
+        )
+        try:
+            error_rows.log_error(
+                title=f"Sales Invoice creation failed (ref {ref})",
+                message=(
+                    f"ref: {ref}\nexception: {type(exc).__name__}\n"
+                    f"{error_rows.safe_trace(exc)}"
+                ),
+                reference_doctype="Sales Order",
+                reference_name=so_name,
+            )
+        except Exception:
+            pass
+        return {"success": False, "error": si_failed_sentence(ref)}
 
     # ========== ORIGINAL METHODS (preserved) ==========
 

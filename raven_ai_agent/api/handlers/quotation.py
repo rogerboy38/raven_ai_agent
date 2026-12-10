@@ -161,7 +161,7 @@ class QuotationMixin:
             item_match = re.search(r'item\s+(\S+)', query, re.IGNORECASE)
             customer_match = re.search(r'customer\s+(.+?)(?:\s*$)', query, re.IGNORECASE)
             
-            app_logger().info(f"[AI Agent] Update quotation: qtn_match={qtn_match}, item_match={item_match}")
+            app_logger().info(f"[AI Agent] Update quotation: qtn_match={bool(qtn_match)}, item_match={bool(item_match)}")  # TASKS-493 A1
             
             if qtn_match and item_match:
                 qtn_name = qtn_match.group(1).upper()
@@ -300,7 +300,7 @@ class QuotationMixin:
                     search_with_address = "with address" in query_lower or "con direccion" in query_lower
                     
                     if search_with_address:
-                        app_logger().info(f"[AI Agent] Searching address for: {supplier_name}")
+                        app_logger().info(f"[AI Agent] Searching address for a supplier ({len(supplier_name)} chars)")  # TASKS-493 A1
                         search_result = self.duckduckgo_search(f"{supplier_name} address contact location direccion")
                         
                         # Try to parse address components from search results

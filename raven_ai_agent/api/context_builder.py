@@ -278,7 +278,7 @@ class ContextMixin:
             search_terms = " ".join(search_terms.split())  # Clean whitespace
 
             if len(search_terms) > 3:
-                app_logger().info(f"[AI Agent] Web search for: {search_terms}")
+                app_logger().info(f"[AI Agent] Web search: {len(search_terms)} chars")  # TASKS-493 A1
                 search_results = self.duckduckgo_search(search_terms)
                 if search_results and "No search results" not in search_results:
                     context.insert(0, f"⭐ WEB SEARCH RESULTS:\n{search_results}")

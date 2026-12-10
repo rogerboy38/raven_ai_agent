@@ -1,0 +1,274 @@
+"""TASKS-493 A1: the allowlist detector for every route to a log (helper of
+``test_t493_a1_log_allowlist.py``).
+
+A "log call" is any of:
+
+- a level method (debug, info, warning, warn, error, critical, log,
+  exception) on the app logger (``app_logger()``), on ``logging`` itself, on
+  ``logging.getLogger(...)``, or on a name/attribute bound to a logger
+  (``logger``, ``log``, ``_log``, ``LOG`` ...);
+- ``print(...)``;
+- ``sys.stderr.write`` / ``sys.stdout.write``;
+- ``warnings.warn(...)``;
+- ``traceback.print_exc`` / ``print_exception`` / ``print_stack`` /
+  ``print_tb`` / ``print_last`` (always a finding: a traceback's last line is
+  the exception's text);
+- a level method called with ``exc_info=`` / ``stack_info=`` set to anything
+  but ``False``/``None``, and any ``.exception(`` call on a logger (both
+  attach a traceback): always a finding.
+
+Every positional argument of a log call, and ``extra=``, must be SAFE. An
+expression is SAFE when it is built only from:
+
+1. literals (str, bytes, numbers, True/False/None);
+2. ``len(x)``, ``bool(x)``, ``isinstance(...)``, ``callable(x)``,
+   ``hasattr(...)``, ``id(x)``: their value is a number or a flag, whatever
+   ``x`` is;
+3. the class name of anything: ``type(x).__name__``, ``x.__class__.__name__``,
+   ``<anything>.__name__``, ``__name__``;
+4. comparisons, ``not``, ``in``/``is`` tests (a flag), and arithmetic other
+   than ``+`` and ``*`` (``-``, ``/``, ``//``, unary minus) whatever the
+   operands: those raise on text;
+5. a name, an attribute or a ``.get("key")``/``["key"]`` whose final
+   identifier is in ``SAFE_IDS`` or ends with one of ``SAFE_SUFFIXES``:
+   ids and document names, the user id, route and status words, counts,
+   durations, the ref, provider and model labels;
+6. calls to ``time.time()``, ``time.monotonic()``, ``time.perf_counter()``,
+   ``frappe.utils.now()``/``now_datetime()``;
+7. compositions of SAFE parts: f-strings (and their format specs), ``+``,
+   ``%`` (left and right), ``"...".format(...)``, ``"sep".join(<SAFE
+   iterable>)``, tuples/lists/sets/dicts, comprehensions with a SAFE
+   element, ``x if c else y`` with SAFE branches, ``a or b``/``a and b``
+   with SAFE operands, ``str``/``repr``/``int``/``float``/``round``/
+   ``abs``/``sorted``/``list``/``tuple``/``set``/``min``/``max``/``sum``
+   of SAFE arguments, ``.lower()``/``.upper()``/``.strip()``/``.title()``/
+   ``.keys()`` on a SAFE receiver, slicing of a SAFE value.
+
+Anything else is a finding. ``WAIVED`` holds the explicit per-line waivers
+(``"path:line": reason``); it is empty.
+"""
+
+import ast
+import os
+
+LEVELS = {"debug", "info", "warning", "warn", "error", "critical", "log", "exception", "fatal"}
+LOGGER_NAMES = {"logger", "log", "LOG", "LOGGER", "_logger", "_log", "_LOG", "logging"}
+
+SAFE_IDS = {
+    # ids and document names
+    "name", "names", "docname", "doctype", "doctypes", "ref_doctype", "reference_doctype",
+    "reference_name", "parent", "parenttype", "idx", "id", "ids", "uuid",
+    "message_name", "channel_id", "channel", "request_id", "job_id", "ref", "refs",
+    "error_ref", "trace_id", "folio", "so_name", "si_name", "dn_name", "qtn_name",
+    "bom_name", "wo_name", "po_name", "pe_name", "doc_name", "item_code",
+    "batch_no", "batch_id", "serial_no", "fieldname", "fieldnames",
+    # the user id
+    "user", "owner", "session_user", "modified_by", "sender",
+    # route, status and label words
+    "status", "status_code", "http_status", "docstatus", "route", "intent",
+    "action", "stage", "state", "mode", "level", "kind", "method", "method_name",
+    "event", "event_type", "message_type", "source_agent", "target_agent",
+    "agent", "agent_name", "skill", "skill_name", "skill_id", "handler",
+    "bot", "bot_name", "provider", "provider_name", "model", "model_name",
+    "cause", "success", "ok", "enabled", "confidence", "tier", "phase",
+    "module", "job_name", "queue", "lang", "language", "fmt", "scheme",
+    # counts, sizes, durations
+    "count", "total", "attempt", "attempts", "retries", "max_retries", "size",
+    "length", "duration", "elapsed", "latency", "latency_ms", "timeout",
+    "budget", "deadline", "wait", "delay", "seconds", "ms", "i", "n", "k",
+    "page", "limit", "offset", "port", "pid", "remaining", "left", "score",
+    "similarity", "threshold", "tokens", "usage", "fixed", "created",
+    "updated", "skipped", "failed", "deleted", "processed", "inserted",
+    "consolidated", "stopped", "disabled", "already", "missing", "confirm",
+}
+SAFE_SUFFIXES = (
+    "_id", "_ids", "_count", "_len", "_length", "_ms", "_s", "_sec", "_secs",
+    "_seconds", "_status", "_code", "_doctype", "_idx", "_ref", "_total",
+    "_size", "_num", "_n", "_attempts", "_retries", "_elapsed", "_latency",
+    "_flag", "_enabled", "_ok", "_mode",
+)
+SAFE_FUNCS = {"len", "bool", "isinstance", "callable", "hasattr", "id"}
+WRAP_FUNCS = {"str", "repr", "int", "float", "round", "abs", "sorted", "list", "tuple",
+              "set", "min", "max", "sum", "frozenset"}
+SAFE_METHODS = {"lower", "upper", "strip", "title", "keys", "rstrip", "lstrip", "isoformat"}
+TIME_CALLS = {"time.time", "time.monotonic", "time.perf_counter", "now", "now_datetime",
+              "frappe.utils.now", "frappe.utils.now_datetime", "datetime.now",
+              "datetime.datetime.now"}
+TRACEBACK_PRINTS = {"print_exc", "print_exception", "print_stack", "print_tb", "print_last"}
+
+WAIVED = {}
+
+# Operator tools: run by hand in a terminal (``bench execute`` or ``python``),
+# printing to that terminal and to no log file. Not whitelisted, not in
+# hooks.py, not enqueued, not imported by any other module of the package
+# (``test_operator_tools_are_unreachable`` checks all four). Their output
+# (a scenario's replies, a check's error) is what they are for.
+OPERATOR_TOOLS = {
+    "bug90_test.py",
+    "cli/batch_pipeline_validation.py",
+    "cli/capture_golden_transcripts.py",
+    "cli/load_test_multi_agent.py",
+    "cli/so_lifecycle_scenario.py",
+    "scripts/verify_components.py",
+}
+
+
+SAFE_PREFIXES = ("n_", "num_", "len_", "is_", "has_", "should_", "needs_")
+
+
+def safe_id(ident):
+    """An id, a flag, a count or a module constant (ALL_CAPS: set in code)."""
+    return (
+        ident in SAFE_IDS
+        or ident.endswith(SAFE_SUFFIXES)
+        or ident.startswith(SAFE_PREFIXES)
+        or (ident.isupper() and not ident.startswith("_") and len(ident) > 1)
+    )
+
+
+def is_safe(e):
+    if e is None:
+        return True
+    if isinstance(e, ast.Constant):
+        return True
+    if isinstance(e, ast.JoinedStr):
+        return all(is_safe(v) for v in e.values)
+    if isinstance(e, ast.FormattedValue):
+        return is_safe(e.value) and is_safe(e.format_spec)
+    if isinstance(e, (ast.Tuple, ast.List, ast.Set)):
+        return all(is_safe(x) for x in e.elts)
+    if isinstance(e, ast.Dict):
+        return all(is_safe(k) for k in e.keys) and all(is_safe(v) for v in e.values)
+    if isinstance(e, (ast.ListComp, ast.SetComp, ast.GeneratorExp)):
+        return is_safe(e.elt)
+    if isinstance(e, ast.DictComp):
+        return is_safe(e.key) and is_safe(e.value)
+    if isinstance(e, ast.Starred):
+        return is_safe(e.value)
+    if isinstance(e, (ast.Compare,)):
+        return True
+    if isinstance(e, ast.UnaryOp):
+        return isinstance(e.op, (ast.Not, ast.USub, ast.UAdd)) or is_safe(e.operand)
+    if isinstance(e, ast.BinOp):
+        if isinstance(e.op, (ast.Add, ast.Mod, ast.Mult)):
+            return is_safe(e.left) and is_safe(e.right)
+        return True  # -, /, //, **, bit ops raise on text
+    if isinstance(e, ast.BoolOp):
+        return all(is_safe(v) for v in e.values)
+    if isinstance(e, ast.IfExp):
+        return is_safe(e.body) and is_safe(e.orelse)
+    if isinstance(e, ast.Name):
+        return e.id == "__name__" or safe_id(e.id)
+    if isinstance(e, ast.Attribute):
+        return e.attr == "__name__" or safe_id(e.attr)
+    if isinstance(e, ast.Subscript):
+        key = e.slice
+        if isinstance(key, ast.Slice):
+            return is_safe(e.value)
+        if isinstance(key, ast.Constant) and isinstance(key.value, str):
+            return safe_id(key.value)
+        if isinstance(key, ast.Constant) and isinstance(key.value, int):
+            return is_safe(e.value)
+        return False
+    if isinstance(e, ast.Call):
+        f = e.func
+        dotted = ast.unparse(f)
+        if isinstance(f, ast.Name) and f.id in SAFE_FUNCS:
+            return True
+        if dotted in TIME_CALLS:
+            return True
+        if isinstance(f, ast.Name) and f.id in WRAP_FUNCS:
+            return all(is_safe(a) for a in e.args) and all(is_safe(k.value) for k in e.keywords)
+        if isinstance(f, ast.Attribute):
+            if f.attr == "get" and e.args:
+                key = e.args[0]
+                return (isinstance(key, ast.Constant) and isinstance(key.value, str)
+                        and safe_id(key.value) and all(is_safe(a) for a in e.args[1:]))
+            if f.attr in SAFE_METHODS and not e.args:
+                return is_safe(f.value)
+            if f.attr == "join" and isinstance(f.value, ast.Constant):
+                return all(is_safe(a) for a in e.args)
+            if f.attr == "format" and isinstance(f.value, ast.Constant):
+                return all(is_safe(a) for a in e.args) and all(is_safe(k.value) for k in e.keywords)
+        return False
+    return False
+
+
+def _is_logger(value):
+    if isinstance(value, ast.Call) and isinstance(value.func, ast.Name) and value.func.id == "app_logger":
+        return True
+    if isinstance(value, ast.Name) and value.id in LOGGER_NAMES:
+        return True
+    if isinstance(value, ast.Call) and ast.unparse(value.func) in ("logging.getLogger", "frappe.logger"):
+        return True
+    return isinstance(value, ast.Attribute) and value.attr in LOGGER_NAMES
+
+
+def classify(node):
+    """None, or the kind of log call this node is."""
+    if not isinstance(node, ast.Call):
+        return None
+    f = node.func
+    if isinstance(f, ast.Name) and f.id == "print":
+        return "print"
+    if not isinstance(f, ast.Attribute):
+        return None
+    dotted = ast.unparse(f)
+    if dotted in ("sys.stderr.write", "sys.stdout.write"):
+        return "stream"
+    if dotted == "warnings.warn":
+        return "warn"
+    if isinstance(f.value, ast.Name) and f.value.id == "traceback" and f.attr in TRACEBACK_PRINTS:
+        return "traceback"
+    if f.attr in LEVELS and _is_logger(f.value):
+        return "logger"
+    return None
+
+
+def findings(rel, tree):
+    out = []
+    for node in ast.walk(tree):
+        kind = classify(node)
+        if not kind:
+            continue
+        where = f"{rel}:{node.lineno}"
+        if where in WAIVED:
+            continue
+        if kind == "traceback":
+            out.append(f"{where} traceback print")
+            continue
+        if kind == "logger":
+            if node.func.attr == "exception":
+                out.append(f"{where} .exception() attaches a traceback")
+            for kw in node.keywords:
+                if kw.arg in ("exc_info", "stack_info") and not (
+                    isinstance(kw.value, ast.Constant) and kw.value.value in (False, None)
+                ):
+                    out.append(f"{where} {kw.arg}= attaches a traceback")
+        args = list(node.args)
+        if kind == "print":
+            args += [kw.value for kw in node.keywords if kw.arg == "sep"]
+        if kind == "logger":
+            args += [kw.value for kw in node.keywords if kw.arg in ("extra", "msg")]
+        for a in args:
+            if not is_safe(a):
+                out.append(f"{where} {{{ast.unparse(a)[:80]}}}")
+    return out
+
+
+def sources(pkg):
+    for dp, dn, fn in os.walk(pkg):
+        dn[:] = sorted(d for d in dn if d not in ("tests", "__pycache__"))
+        for f in sorted(fn):
+            if f.endswith(".py") and not f.startswith("test"):
+                p = os.path.join(dp, f)
+                with open(p, encoding="utf-8") as fh:
+                    yield os.path.relpath(p, pkg), ast.parse(fh.read(), p)
+
+
+def scan_package(pkg):
+    out = []
+    for rel, tree in sources(pkg):
+        if rel not in OPERATOR_TOOLS:
+            out += findings(rel, tree)
+    return out
