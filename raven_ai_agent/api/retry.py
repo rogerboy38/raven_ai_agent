@@ -75,6 +75,10 @@ _OPEN_FAILURES = {
     "gaierror",
     "SSLError",
 }
+# The classes that say the connection could not be opened (TASKS-490
+# review 2: SSLError is not one of them on its own; see is_retryable).
+_CONNECT = _OPEN_FAILURES - {"SSLError"}
+_CERTIFICATE = {"SSLCertVerificationError", "CertificateError"}
 _TIMEOUTS = {
     "TimeoutException",
     "ReadTimeout",
@@ -146,24 +150,43 @@ def _status_code(e):
 
 
 def is_retryable(exc) -> bool:
-    """True for a connection that could not be opened and for a timeout."""
+    """True for a connection that could not be opened and for a timeout.
+
+    TASKS-490 review 2: the first decisive link of the chain (the exception
+    itself, then what it was raised from) wins, so a failure after the
+    connection opened (``ReadError``, ``RemoteProtocolError``, a reset, or an
+    SDK ``APIConnectionError`` caused by one) is never retried, whatever
+    ``ssl.SSLError`` or ``OSError`` it carries further down. An
+    ``SSLError`` or an ``OSError`` with an open-failure errno counts only
+    on its own (the exception itself) or under a connect class (which
+    decides first). A certificate that fails verification is never retried
+    (it fails the same way again); its cause word stays ``tls``.
+    """
     links = chain(exc)
     if any(_status_code(e) is not None for e in links):
         return False  # an HTTP answer
-    for e in links:
-        if _names(e) & (_OPEN_FAILURES | _TIMEOUTS):
-            return True
-        if isinstance(e, OSError) and getattr(e, "errno", None) in _OPEN_ERRNOS:
-            return True
-    if any(_names(e) & _AFTER_OPEN for e in links):
+    if any(_names(e) & _CERTIFICATE for e in links):
         return False
+    for i, e in enumerate(links):
+        names = _names(e)
+        if names & _AFTER_OPEN:
+            return False
+        if names & (_CONNECT | _TIMEOUTS):
+            return True
+        if i == 0 and (
+            "SSLError" in names
+            or (isinstance(e, OSError) and getattr(e, "errno", None) in _OPEN_ERRNOS)
+        ):
+            return True
+    # an SDK connection error with nothing decisive behind it
     return any("APIConnectionError" in _names(e) for e in links)
 
 
 # TASKS-490 A6: the cause word of an Error Log row, a closed list. Chosen
 # from exception classes and errno numbers only, never from a message.
 CAUSES = ("dns", "refused", "tls", "unreachable", "timeout", "other")
-_DNS = {"gaierror", "herror", "NameResolutionError", "LocationParseError"}
+# TASKS-490 review 7: urllib3's LocationParseError (a bad URL) is "other".
+_DNS = {"gaierror", "herror", "NameResolutionError"}
 _TLS = {"SSLError", "CertificateError"}
 _REFUSED = {"ConnectionRefusedError"}
 _DNS_ERRNOS = {
