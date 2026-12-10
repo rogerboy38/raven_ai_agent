@@ -70,7 +70,7 @@ SAFE_IDS = {
     "bom_name", "wo_name", "po_name", "pe_name", "doc_name", "item_code",
     "batch_no", "batch_id", "serial_no", "fieldname", "fieldnames", "field",
     "quotation_name", "golden_number", "room", "year", "dt", "event_name",
-    "source_name", "already disabled",
+    "source_name", "already disabled", "job_name", "script_name",
     # the user id
     "user", "owner", "session_user", "modified_by", "sender",
     # route, status and label words
