@@ -175,7 +175,20 @@ class MigrationFixerSkill(SkillBase):
             "ES: migrar folio 752 · censo migración 2024 · ayuda migración")
 
     # ---- legacy v1 handlers (verbatim from 1.x) ------------------------- #
+    # TASKS-493 R4: every one of them calls the fixer (or the compare its REST
+    # twin guards), and every REST function in api.py is System Manager only;
+    # so are these. Anyone else gets the System Manager sentence, nothing run.
+    def _system_manager_refusal(self) -> Optional[Dict]:
+        from raven_ai_agent.api import agent_role
+
+        if agent_role.is_system_manager():
+            return None
+        return self._reply(agent_role.SYSTEM_MANAGER_REFUSAL, confidence=0.95)
+
     def _handle_scan(self, query: str) -> Dict:
+        refused = self._system_manager_refusal()  # TASKS-493 R4
+        if refused:
+            return refused
         parts = query.split()
         for p in parts:
             if p in ["2024", "2025"]:
@@ -197,6 +210,9 @@ class MigrationFixerSkill(SkillBase):
             confidence=0.7)
 
     def _handle_fix(self, query: str) -> Dict:
+        refused = self._system_manager_refusal()  # TASKS-493 R4
+        if refused:
+            return refused
         parts = query.split()
         try:
             folio = parts[parts.index("folio") + 1]
@@ -218,6 +234,9 @@ class MigrationFixerSkill(SkillBase):
                 "📋 **Usage:** `fix folio 00752` or `fix folio 00752 confirm`", confidence=0.7)
 
     def _handle_compare(self, query: str) -> Dict:
+        refused = self._system_manager_refusal()  # TASKS-493 R4
+        if refused:
+            return refused
         parts = query.split()
         try:
             folio = parts[parts.index("folio") + 1]
@@ -230,6 +249,9 @@ class MigrationFixerSkill(SkillBase):
             return self._reply("📋 **Usage:** `compare folio 00752`", confidence=0.7)
 
     def _handle_report(self, query: str) -> Dict:
+        refused = self._system_manager_refusal()  # TASKS-493 R4
+        if refused:
+            return refused
         year = 2024 if "2024" in query else 2025 if "2025" in query else None
         return self._reply(self.fixer.generate_report(year=year))
 
