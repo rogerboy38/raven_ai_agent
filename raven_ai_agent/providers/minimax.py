@@ -23,7 +23,8 @@ from typing import Dict, List, Optional, Generator
 from .base import LLMProvider, ProviderHTTPError
 from ._secrets import resolve_secret
 from raven_ai_agent.api.app_log import app_logger  # TASKS-475e ruling 6: no request form
-from raven_ai_agent.api import retry  # TASKS-490 A5
+from raven_ai_agent.api import retry
+from raven_ai_agent.providers import transport  # TASKS-490 A9 (485 m3)  # TASKS-490 A5
 
 # TASKS-490 A5: each attempt reads at most min(this, the budget left).
 CLIENT_READ_TIMEOUT = 60.0
@@ -165,7 +166,7 @@ class MiniMaxProvider(LLMProvider):
         return retry.call(lambda attempt: self._post_chat(url, payload, model, attempt), self.settings)
 
     def _post_chat(self, url, payload, model, attempt):
-        with httpx.Client(timeout=attempt.httpx_timeout(CLIENT_READ_TIMEOUT)) as client:
+        with transport.httpx_client(timeout=attempt.httpx_timeout(CLIENT_READ_TIMEOUT)) as client:
             response = client.post(
                 url,
                 headers={
@@ -222,7 +223,7 @@ class MiniMaxProvider(LLMProvider):
 
         def _open(attempt):
             # TASKS-490 A5: only opening the stream is retried.
-            client = httpx.Client(timeout=attempt.httpx_timeout(CLIENT_READ_TIMEOUT))
+            client = transport.httpx_client(timeout=attempt.httpx_timeout(CLIENT_READ_TIMEOUT))
             try:
                 cm = client.stream(
                     "POST",
@@ -285,7 +286,7 @@ class MiniMaxProvider(LLMProvider):
         - male-qn-jingying: Professional male
         """
         def _post(attempt):  # TASKS-490 A5
-            with httpx.Client(timeout=attempt.httpx_timeout(30.0)) as client:
+            with transport.httpx_client(timeout=attempt.httpx_timeout(30.0)) as client:
                 return client.post(
                     f"{self.BASE_URL}/t2a_v2",
                 headers={

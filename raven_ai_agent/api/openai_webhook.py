@@ -248,6 +248,7 @@ def handler():
         _log_relay_failure(exc, ref, status=llm_call.NOT_CONFIGURED)
         return _relay_failed(ref)
     from raven_ai_agent.api import retry
+    from raven_ai_agent.providers import transport
 
     try:
         # TASKS-490 A5: connection failures and timeouts retried by the one
@@ -264,6 +265,9 @@ def handler():
                     "messages": [{"role": "user", "content": data.get("prompt")}]
                 },
                 timeout=attempt.requests_timeout(RELAY_READ_TIMEOUT),
+                # TASKS-490 A9 (485 m3): the certifi bundle, so
+                # REQUESTS_CA_BUNDLE / CURL_CA_BUNDLE have no effect
+                verify=transport.ca_bundle(),
             )
         )
     except Exception as exc:

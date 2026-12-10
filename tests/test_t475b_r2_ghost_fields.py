@@ -19,7 +19,7 @@ request is made). No test opens a socket.
 
 import os
 import re
-from unittest.mock import MagicMock
+from unittest.mock import ANY, MagicMock
 
 import pytest
 
@@ -193,6 +193,7 @@ class TestOllamaSendsNoKey:
                 "base_url": "http://ollama.invalid/v1",
                 "api_key": ollama.NO_KEY,
                 "max_retries": 0,
+                "http_client": ANY,  # TASKS-490 A9: the certifi CA context
             }
         ]
         assert ollama.NO_KEY == "ollama"

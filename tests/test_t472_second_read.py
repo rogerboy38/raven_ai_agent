@@ -7,7 +7,7 @@ Stubs only. Nothing here opens a socket: the GitHub token is a fake string,
 import inspect
 import sys
 import types
-from unittest.mock import MagicMock
+from unittest.mock import ANY, MagicMock
 
 import pytest
 
@@ -413,6 +413,7 @@ class TestVectorApisHonourTheSwitch:
             "api_key": OPENAI_KEY,
             "base_url": OPENAI_URL,
             "max_retries": 0,  # TASKS-490 A5: api/retry.py retries
+            "http_client": ANY,  # TASKS-490 A9: the certifi CA context
         }
 
 
@@ -447,7 +448,12 @@ class TestVectorStoreKeyOnlyForOpenAIAsSet:
         VectorStore()
         assert [b["kwargs"] for b in openai_stub] == [
             # TASKS-475e ruling 5; TASKS-490 A5 max_retries=0
-            {"api_key": OPENAI_KEY, "base_url": OPENAI_URL, "max_retries": 0}
+            {
+                "api_key": OPENAI_KEY,
+                "base_url": OPENAI_URL,
+                "max_retries": 0,
+                "http_client": ANY,  # TASKS-490 A9
+            }
         ]
 
 

@@ -26,6 +26,23 @@ except ImportError:
 CLIENT_READ_TIMEOUT = 600.0
 
 
+def _http_client():
+    """The SDK's own default client (when it has one) with the certifi CA
+    context (TASKS-490 A9, 485 m3)."""
+    from raven_ai_agent.providers import transport
+
+    transport.quiet_sdk_logs()
+    try:
+        import anthropic
+
+        cls = anthropic.DefaultHttpxClient
+    except (ImportError, AttributeError):
+        import httpx
+
+        cls = httpx.Client
+    return cls(verify=transport.ca_context())
+
+
 class ClaudeProvider(LLMProvider):
     """
     Anthropic Claude Provider
@@ -55,6 +72,10 @@ class ClaudeProvider(LLMProvider):
     }
     
     DEFAULT_MODEL = "claude-3-5-sonnet-20241022"
+
+    # TASKS-490 A9 (485 m1): the provider's public API, like the other
+    # clients' BASE_URL (AI Agent Settings has no URL field for it).
+    BASE_URL = "https://api.anthropic.com"
     
     def __init__(self, settings: Dict):
         super().__init__(settings)
@@ -70,7 +91,14 @@ class ClaudeProvider(LLMProvider):
         )
         self.api_key = api_key
         # TASKS-490 A5: the SDK's own retries off; api/retry.py retries.
-        self.client = Anthropic(api_key=api_key, max_retries=0)
+        # TASKS-490 A9 (485 m1): an explicit base URL, so ANTHROPIC_BASE_URL
+        # has no effect; (m3) the certifi CA context, not SSL_CERT_FILE.
+        self.client = Anthropic(
+            api_key=api_key,
+            base_url=self.BASE_URL,
+            max_retries=0,
+            http_client=_http_client(),
+        )
         # TASKS-473 F.6: an empty claude_model (AI Agent Settings always hands
         # the key, possibly None) means the default, so a request names one.
         self.default_model = settings.get("claude_model") or self.DEFAULT_MODEL

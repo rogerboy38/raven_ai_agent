@@ -39,6 +39,12 @@ def build_client(sdk_class, api_key, base_url, **kwargs):
     if not isinstance(base_url, str) or not base_url.strip():
         raise ValueError("OpenAI client: no base URL given")
     kwargs.setdefault("max_retries", 0)  # TASKS-490 A5
+    # TASKS-490 A9 (485 m2, m3): the certifi CA context, not SSL_CERT_FILE /
+    # SSL_CERT_DIR; SDK loggers not left at OPENAI_LOG's level.
+    from raven_ai_agent.providers import transport
+
+    transport.quiet_sdk_logs()
+    kwargs.setdefault("http_client", transport.openai_http_client())
     client = sdk_class(api_key=api_key, base_url=base_url, **kwargs)
     for name in ("organization", "project", "admin_api_key", "webhook_secret"):
         setattr(client, name, None)
