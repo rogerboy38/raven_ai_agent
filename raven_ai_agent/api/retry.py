@@ -46,11 +46,20 @@ text changes; ``on_update`` publishes ``message_edited``). The line stays as
 it is after the episode: the answer, or the failure sentence with its ref and
 the number of attempts, follows it. Non-chat callers (hooks, jobs, the relay)
 retry without a progress line.
+
+TASKS-490 review 4: a whitelisted function that reaches a provider is
+wrapped in ``one_episode``, so all its provider calls in one web request
+share one deadline (``REQUEST_BUDGET``), instead of each ``call`` opening
+its own. The per-attempt timeouts bound each phase (connect, then each
+read of the socket); they are not a wall-clock cap on an attempt: a
+server that keeps sending bytes slowly can hold one attempt past the read
+timeout. The episode's deadline bounds when the next attempt may start.
 """
 
 import contextlib
 import contextvars
 import errno
+import functools
 import socket
 import time
 
@@ -302,10 +311,24 @@ class Episode:
     def __init__(self, budget, progress=None, clock=None, sleep=None):
         self.clock = clock or time.monotonic
         self.sleep = sleep or time.sleep
-        self.budget = float(budget)
-        self.deadline = self.clock() + self.budget
+        self.start = self.clock()
+        # None: REQUEST_BUDGET or JOB_BUDGET, chosen at the first attempt
+        # (TASKS-490 review 4: opening an episode reads nothing from frappe,
+        # so a whitelisted function's role check still comes first); the
+        # deadline still counts from the episode's start.
+        self._budget = None if budget is None else float(budget)
         self.progress = progress
         self.attempts = 0
+
+    @property
+    def budget(self):
+        if self._budget is None:
+            self._budget = float(default_budget())
+        return self._budget
+
+    @property
+    def deadline(self):
+        return self.start + self.budget
 
     def remaining(self):
         return self.deadline - self.clock()
@@ -329,12 +352,25 @@ def episode(budget=None, progress=None, clock=None, sleep=None):
     if current is not None:
         yield current
         return
-    ep = Episode(default_budget() if budget is None else budget, progress, clock, sleep)
+    ep = Episode(budget, progress, clock, sleep)
     token = _EPISODE.set(ep)
     try:
         yield ep
     finally:
         _EPISODE.reset(token)
+
+
+def one_episode(fn):
+    """Run ``fn`` inside one episode (joining one already open): every
+    provider call it makes shares one deadline. For whitelisted functions,
+    under ``@frappe.whitelist()`` (TASKS-490 review 4)."""
+
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        with episode():
+            return fn(*args, **kwargs)
+
+    return wrapper
 
 
 def current_episode():

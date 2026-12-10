@@ -13,6 +13,7 @@ import json
 from datetime import datetime
 
 from raven_ai_agent.api import agent_role
+from raven_ai_agent.api import retry  # TASKS-490 review 4
 
 
 def setup_hooks():
@@ -71,6 +72,7 @@ def on_file_added(doc, method):
 
 
 @frappe.whitelist()
+@retry.one_episode  # TASKS-490 review 4
 def extract_po_from_attachment(file_docname, sales_order_name):
     """
     Extract PO data from attachment (direct API call)

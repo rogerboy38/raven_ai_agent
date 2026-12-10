@@ -16,6 +16,7 @@ from raven_ai_agent.utils.cost_monitor import CostMonitor
 
 # Import the skill system
 from raven_ai_agent.skills import get_router, list_available_skills
+from raven_ai_agent.api import retry  # TASKS-490 review 4
 
 # Import the Agentic Design Patterns intelligence layer (opt-in)
 try:
@@ -529,6 +530,7 @@ class RaymondLucyAgentV2:
 # API Endpoints
 
 @frappe.whitelist()
+@retry.one_episode  # TASKS-490 review 4
 def process_message_v2(message: str, conversation_history: str = None, provider: str = None) -> Dict:
     """
     API endpoint for V2 agent
@@ -621,6 +623,7 @@ def get_available_skills() -> Dict:
 
 
 @frappe.whitelist()
+@retry.one_episode  # TASKS-490 review 4
 def route_to_skill(query: str) -> Dict:
     """
     Directly route a query to skills (bypasses LLM).

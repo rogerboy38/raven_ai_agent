@@ -557,7 +557,11 @@ class TestHookAndJobCheckNoRole:
             if isinstance(n, ast.FunctionDef)
         }
         assert decorated["run_po_extraction"] == []
-        assert decorated["extract_po_from_attachment"] == ["frappe.whitelist()"]
+        # TASKS-490 review 4: one retry episode per request, under the whitelist
+        assert decorated["extract_po_from_attachment"] == [
+            "frappe.whitelist()",
+            "retry.one_episode",
+        ]
         assert decorated["manual_extract"] == ["frappe.whitelist()"]
 
 

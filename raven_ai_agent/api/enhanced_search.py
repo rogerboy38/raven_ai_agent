@@ -9,6 +9,7 @@ from raven_ai_agent.api import agent_role
 import json
 from typing import Dict, List, Optional
 from datetime import datetime, timedelta
+from raven_ai_agent.api import retry  # TASKS-490 review 4
 
 
 class EnhancedSearch:
@@ -330,6 +331,7 @@ def enhanced_search(user: str, query: str, limit: int = 10,
 
 
 @frappe.whitelist()
+@retry.one_episode  # TASKS-490 review 4
 def semantic_search_api(user: str, query: str, limit: int = 5) -> List[Dict]:
     """
     API endpoint for semantic search

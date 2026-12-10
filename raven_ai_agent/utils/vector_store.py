@@ -8,6 +8,7 @@ import json
 import numpy as np
 from typing import List, Dict, Optional
 from openai import OpenAI
+from raven_ai_agent.api import retry  # TASKS-490 review 4
 
 
 # TASKS-473 F.5 (8): what the whitelisted APIs below answer, in English and
@@ -313,6 +314,7 @@ def _store_or_answer():
 
 
 @frappe.whitelist()
+@retry.one_episode  # TASKS-490 review 4
 def vector_search(user: str, query: str, limit: int = 5) -> List[Dict]:
     """API endpoint for vector search"""
     agent_role.require_agent_role()
@@ -329,6 +331,7 @@ def vector_search(user: str, query: str, limit: int = 5) -> List[Dict]:
 
 
 @frappe.whitelist()
+@retry.one_episode  # TASKS-490 review 4
 def store_with_embedding(
     user: str,
     content: str,
@@ -351,6 +354,7 @@ def store_with_embedding(
 
 
 @frappe.whitelist()
+@retry.one_episode  # TASKS-490 review 4
 def backfill_embeddings(user: str = None) -> Dict:
     """API endpoint to backfill missing embeddings"""
     agent_role.require_agent_role()

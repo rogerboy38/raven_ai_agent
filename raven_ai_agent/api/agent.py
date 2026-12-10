@@ -52,6 +52,7 @@ from raven_ai_agent.api.handlers import (
     QualityManagementMixin,
     AnalyticsMixin,
 )
+from raven_ai_agent.api import retry  # TASKS-490 review 4
 
 SYSTEM_PROMPT = """
 You are an AI assistant for ERPNext operating under the "Raymond-Lucy Protocol v2.0".
@@ -569,6 +570,7 @@ def _reply_no_access(channel_id: str) -> None:
 
 
 @frappe.whitelist()
+@retry.one_episode  # TASKS-490 review 4
 def process_message(message: str, conversation_history: str = None) -> Dict:
     """API endpoint for processing messages"""
     agent_role.require_agent_role()

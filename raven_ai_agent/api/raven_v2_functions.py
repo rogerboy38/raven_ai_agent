@@ -12,12 +12,14 @@ from raven_ai_agent.api import agent_role
 from raven_ai_agent.api import error_rows
 import json
 from typing import Optional, Dict, List
+from raven_ai_agent.api import retry  # TASKS-490 review 4
 
 # ============================================================================
 # MEMORY OPERATIONS - Raven v2 Functions
 # ============================================================================
 
 @frappe.whitelist()
+@retry.one_episode  # TASKS-490 review 4
 def search_memories(query: str, limit: int = 5) -> str:
     """
     Search AI Memory for relevant facts and context.

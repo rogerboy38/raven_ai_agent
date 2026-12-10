@@ -10,6 +10,7 @@ from raven_ai_agent.api import agent_role
 import json
 from typing import Dict, List
 from datetime import datetime, timedelta
+from raven_ai_agent.api import retry  # TASKS-490 review 4
 
 
 class ConsolidationAgent:
@@ -304,6 +305,7 @@ def run_consolidation_job():
 
 # For manual trigger via API
 @frappe.whitelist()
+@retry.one_episode  # TASKS-490 review 4
 def consolidate_all_users(user=None):
     """API endpoint to trigger consolidation.
 

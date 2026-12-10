@@ -14,6 +14,7 @@ import json
 import time
 from typing import Optional, Dict, List, Tuple
 from functools import lru_cache
+from raven_ai_agent.api import retry  # TASKS-490 review 4
 
 
 # Command Catalog - maps intents to command templates
@@ -560,6 +561,7 @@ Return ONLY valid JSON, no additional text:"""
 
 
 @frappe.whitelist()
+@retry.one_episode  # TASKS-490 review 4
 def resolve_intent_message(message: str) -> Optional[str]:
     """
     Whitelist wrapper for resolving intent from a message.

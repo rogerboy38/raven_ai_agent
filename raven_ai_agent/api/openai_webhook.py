@@ -12,6 +12,7 @@ import time
 
 import frappe
 import requests
+from raven_ai_agent.api import retry  # TASKS-490 review 4
 
 # TASKS-473 F.3: the relay obeys AI Agent Settings.enabled. Off (or a switch
 # that cannot be read) is refused with a plain status before anything is
@@ -215,6 +216,7 @@ def _relay_switched_off():
 
 
 @frappe.whitelist(allow_guest=True)  # Allow OpenAI to call this
+@retry.one_episode  # TASKS-490 review 4
 def handler():
     off = _relay_switched_off()
     if off is not None:
