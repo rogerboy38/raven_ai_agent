@@ -41,6 +41,11 @@ def fm(monkeypatch):
     monkeypatch.setattr(frappe, "get_list", MagicMock(return_value=[]), raising=False)
     monkeypatch.setattr(frappe.db, "set_value", MagicMock(), raising=False)
     monkeypatch.setattr(frappe.db, "commit", MagicMock(), raising=False)
+    # TASKS-490 review 3: provider_retries is read from the raw Singles row;
+    # unset is None there (the default 3 applies)
+    monkeypatch.setattr(
+        frappe.db, "get_value", MagicMock(return_value=None), raising=False
+    )
     return frappe
 
 
