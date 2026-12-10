@@ -259,40 +259,50 @@ def handler():
     from raven_ai_agent.api import retry
     from raven_ai_agent.providers import transport
 
+    tries = []  # TASKS-490 review 7: the attempt that got the answer
+
+    def _post(attempt):
+        tries.append(attempt.number)
+        return requests.post(
+            "https://api.openai.com/v1/chat/completions",
+            headers={
+                "Authorization": f"Bearer {key}",
+                "Content-Type": "application/json"
+            },
+            json={
+                "model": RELAY_MODEL,
+                "messages": [{"role": "user", "content": data.get("prompt")}]
+            },
+            timeout=attempt.requests_timeout(RELAY_READ_TIMEOUT),
+            # TASKS-490 A9 (485 m3): the certifi bundle, so
+            # REQUESTS_CA_BUNDLE / CURL_CA_BUNDLE have no effect
+            verify=transport.ca_bundle(),
+        )
+
     try:
         # TASKS-490 A5: connection failures and timeouts retried by the one
         # helper (no progress line: not a chat path); an HTTP answer is not.
-        response = retry.call(
-            lambda attempt: requests.post(
-                "https://api.openai.com/v1/chat/completions",
-                headers={
-                    "Authorization": f"Bearer {key}",
-                    "Content-Type": "application/json"
-                },
-                json={
-                    "model": RELAY_MODEL,
-                    "messages": [{"role": "user", "content": data.get("prompt")}]
-                },
-                timeout=attempt.requests_timeout(RELAY_READ_TIMEOUT),
-                # TASKS-490 A9 (485 m3): the certifi bundle, so
-                # REQUESTS_CA_BUNDLE / CURL_CA_BUNDLE have no effect
-                verify=transport.ca_bundle(),
-            )
-        )
+        response = retry.call(_post)
     except Exception as exc:
         _log_relay_failure(exc, ref)
         return _relay_failed(ref)
 
+    def _answered(exc):
+        # TASKS-490 review 7: a row about the answer carries the attempts
+        # made to get it (earlier attempts may have failed to connect).
+        exc._raven_attempts = tries[-1] if tries else 1
+        return exc
+
     logged = False
     code = getattr(response, "status_code", None)
     if isinstance(code, int) and code >= 400:
-        _log_relay_failure(RelayHTTPError(), ref, status=f"HTTP {code}")
+        _log_relay_failure(_answered(RelayHTTPError()), ref, status=f"HTTP {code}")
         logged = True
     try:
         return response.json()
     except Exception as exc:
         if not logged:
-            _log_relay_failure(exc, ref)
+            _log_relay_failure(_answered(exc), ref)
         return _relay_failed(ref)
 
 def get_openai_key():

@@ -25,9 +25,10 @@ NOT_CONFIGURED = "not configured"
 class ProviderCallFailed(Exception):
     """No provider in use gave an answer; each failure already has its row.
 
-    ``attempts`` (TASKS-490 A5): the requests made in all, retries included
-    (0 when the caller did not count them: the reply then takes the open
-    episode's count).
+    ``attempts`` (TASKS-490 A5; review 7): the requests the DEFAULT provider
+    made in this failed call, retries included (0 when not counted: the
+    reply then shows no count). The fallback's attempts and the attempts of
+    earlier, successful calls in the same episode are not counted.
     """
 
     def __init__(self, ref: str, statuses, attempts: int = 0):
@@ -182,6 +183,8 @@ class FallbackProvider(LoggedProvider):
         self._factory = factory
         self._fallback = None
         self._fallback_built = False
+        # TASKS-490 review 7: the default's attempts in the last failed call
+        self.default_attempts = 0
 
     def fallback(self):
         """The fallback as a LoggedProvider (built once), or None."""
@@ -213,6 +216,7 @@ class FallbackProvider(LoggedProvider):
     def chat(
         self, messages, model=None, temperature=0.3, max_tokens=2000, stream=False
     ):
+        self.default_attempts = 0
         try:
             return super().chat(
                 messages,
@@ -222,6 +226,7 @@ class FallbackProvider(LoggedProvider):
                 stream=stream,
             )
         except Exception as first:
+            self.default_attempts = attempts_of(first)
             fallback = self.fallback()
             if fallback is None:
                 self._count_exhausted(first)
@@ -237,11 +242,13 @@ class FallbackProvider(LoggedProvider):
 
     def chat_with_reasoning(self, messages, temperature=0.3, max_tokens=4000):
         # DeepSeek's reasoning call has no fallback: a failure is final.
+        self.default_attempts = 0
         try:
             return super().chat_with_reasoning(
                 messages, temperature=temperature, max_tokens=max_tokens
             )
         except Exception as exc:
+            self.default_attempts = attempts_of(exc)
             self._count_exhausted(exc)
             raise
 
@@ -307,11 +314,11 @@ def call_llm(
     invoke = invoke or _plain_chat
     max_tokens = max_tokens or settings.get("max_tokens") or 2000
     statuses = []
-    attempts = 0
+    attempts = 0  # the default provider's (review 7)
     if factory is None:
         from raven_ai_agent.providers import get_provider as factory
 
-    for name in ai_settings.providers_in_use(settings):
+    for index, name in enumerate(ai_settings.providers_in_use(settings)):
         model = _model_for(settings, name)
         try:
             provider = LoggedProvider(factory(name, settings), name, ref)
@@ -332,17 +339,19 @@ def call_llm(
             if not getattr(exc, "_raven_error_ref", None):
                 log_provider_error(name, provider._model(model), exc, ref)
             statuses.append(classify(exc))
-            attempts += attempts_of(exc)
+            if index == 0:
+                attempts = attempts_of(exc)
             continue
         return answer, name
     raise ProviderCallFailed(ref, statuses, attempts)
 
 
 def _attempts_shown(exc) -> int:
-    from raven_ai_agent.api import retry
-
-    n = getattr(exc, "attempts", 0) or retry.episode_attempts()
-    return n if isinstance(n, int) else 0
+    # TASKS-490 review 7: only the count the failure carries (the default
+    # provider's), never the episode's, which includes earlier successful
+    # calls of the same message.
+    n = getattr(exc, "attempts", 0)
+    return n if isinstance(n, int) and not isinstance(n, bool) else 0
 
 
 def provider_failed_reply(exc: ProviderCallFailed) -> str:

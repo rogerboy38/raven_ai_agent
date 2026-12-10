@@ -241,7 +241,14 @@ class RaymondLucyAgentV2:
         """
         from raven_ai_agent.api import llm_call
 
-        exc = llm_call.ProviderCallFailed(self.error_ref, self.provider_failures)
+        # TASKS-490 review 7: the default provider's attempts in the call
+        # that failed, not the episode's (earlier stages that answered)
+        n = getattr(getattr(self, "provider", None), "default_attempts", 0)
+        exc = llm_call.ProviderCallFailed(
+            self.error_ref,
+            self.provider_failures,
+            n if isinstance(n, int) and not isinstance(n, bool) else 0,
+        )
         return {
             "success": False,
             "error": type(exc).__name__,
