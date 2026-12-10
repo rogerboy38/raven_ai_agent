@@ -594,9 +594,11 @@ def _reply_settings_unreadable(channel_id: str, exc, bot_name: str = None) -> No
 
 def _reply_no_access(channel_id: str, bot_name: str = None) -> None:
     """TASKS-475e ruling 1: the one bilingual "no access" reply, posted the
-    way the settings reply is (pipeline_v2._insert_bot_message: the first
-    Raven Bot of sales_order_bot, iot_sensor_bot). No Error Log row: a reply
-    that cannot be posted leaves one bench log line (its class only)."""
+    way the settings reply is (pipeline_v2._insert_bot_message). TASKS-493
+    A7: from the Raven Bot the message addressed (``bot_name``); when that
+    bot is missing or not given, the first of today's order (DEFAULT_BOTS)
+    answers. No Error Log row: a reply that cannot be posted leaves one
+    bench log line (its class only)."""
     from raven_ai_agent.api.pipeline_v2 import _insert_bot_message
 
     try:
