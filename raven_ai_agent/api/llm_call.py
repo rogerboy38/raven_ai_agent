@@ -22,12 +22,25 @@ NOT_CONFIGURED = "not configured"
 
 
 class ProviderCallFailed(Exception):
-    """No provider in use gave an answer; each failure already has its row."""
+    """No provider in use gave an answer; each failure already has its row.
 
-    def __init__(self, ref: str, statuses):
+    ``attempts`` (TASKS-490 A5): the requests made in all, retries included
+    (0 when the caller did not count them: the reply then takes the open
+    episode's count).
+    """
+
+    def __init__(self, ref: str, statuses, attempts: int = 0):
         self.ref = ref
         self.statuses = list(statuses)
+        self.attempts = attempts
         super().__init__(f"no AI provider answered (ref {ref})")
+
+
+def attempts_of(exc) -> int:
+    """The attempts ``api/retry.py`` made before ``exc`` ended a call (1 when
+    it did not go through the helper)."""
+    n = getattr(exc, "_raven_attempts", None)
+    return n if isinstance(n, int) and n > 0 else 1
 
 
 def classify(exc: BaseException) -> str:
@@ -57,6 +70,7 @@ def log_provider_error(
                 f"model: {model or '-'}\n"
                 f"status: {status}\n"
                 f"ref: {ref}\n"
+                f"attempts: {attempts_of(exc)}\n"  # TASKS-490 A5
                 f"exception: {type(exc).__name__}"
             ),
         )
@@ -291,6 +305,7 @@ def call_llm(
     invoke = invoke or _plain_chat
     max_tokens = max_tokens or settings.get("max_tokens") or 2000
     statuses = []
+    attempts = 0
     if factory is None:
         from raven_ai_agent.providers import get_provider as factory
 
@@ -315,18 +330,37 @@ def call_llm(
             if not getattr(exc, "_raven_error_ref", None):
                 log_provider_error(name, provider._model(model), exc, ref)
             statuses.append(classify(exc))
+            attempts += attempts_of(exc)
             continue
         return answer, name
-    raise ProviderCallFailed(ref, statuses)
+    raise ProviderCallFailed(ref, statuses, attempts)
+
+
+def _attempts_shown(exc) -> int:
+    from raven_ai_agent.api import retry
+
+    n = getattr(exc, "attempts", 0) or retry.episode_attempts()
+    return n if isinstance(n, int) else 0
 
 
 def provider_failed_reply(exc: ProviderCallFailed) -> str:
-    """The bilingual reply for a call no provider answered."""
+    """The bilingual reply for a call no provider answered.
+
+    TASKS-490 A5: after retries (more than one attempt) the sentence also
+    says how many attempts were made."""
     if exc.statuses and all(s == NOT_CONFIGURED for s in exc.statuses):
         return (
             "⚠️ The AI provider is not configured in AI Agent Settings. "
             f"The error is in the Error Log (ref `{exc.ref}`).\n"
             "⚠️ El proveedor de IA no está configurado en AI Agent Settings. "
+            f"El error está en el Error Log (ref `{exc.ref}`)."
+        )
+    n = _attempts_shown(exc)
+    if n > 1:
+        return (
+            f"⚠️ The AI provider could not process this request ({n} attempts). "
+            f"The error is in the Error Log (ref `{exc.ref}`).\n"
+            f"⚠️ El proveedor de IA no pudo procesar la solicitud ({n} intentos). "
             f"El error está en el Error Log (ref `{exc.ref}`)."
         )
     return (

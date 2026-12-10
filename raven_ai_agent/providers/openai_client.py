@@ -24,6 +24,12 @@ name), so the tests that stub a module's ``OpenAI`` keep stubbing it.
 # (AI Agent Settings has no URL field for it).
 OPENAI_BASE_URL = "https://api.openai.com/v1"
 
+# TASKS-490 A5: the SDK's own read timeout (openai 2.44.0 ``DEFAULT_TIMEOUT``
+# is 600 s, connect 5 s); each attempt asks min(this, the budget left). The
+# SDK's own retries are off (``max_retries=0``): ``api/retry.py`` is the only
+# place a request is retried, and an HTTP answer (429, 5xx) is never retried.
+CLIENT_READ_TIMEOUT = 600.0
+
 
 def build_client(sdk_class, api_key, base_url, **kwargs):
     """``sdk_class(api_key=..., base_url=..., **kwargs)`` with nothing from
@@ -32,6 +38,7 @@ def build_client(sdk_class, api_key, base_url, **kwargs):
         raise ValueError("OpenAI client: no API key given")
     if not isinstance(base_url, str) or not base_url.strip():
         raise ValueError("OpenAI client: no base URL given")
+    kwargs.setdefault("max_retries", 0)  # TASKS-490 A5
     client = sdk_class(api_key=api_key, base_url=base_url, **kwargs)
     for name in ("organization", "project", "admin_api_key", "webhook_secret"):
         setattr(client, name, None)

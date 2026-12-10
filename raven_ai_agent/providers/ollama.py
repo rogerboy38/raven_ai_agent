@@ -4,7 +4,8 @@ Ollama LLM Provider (local, via OpenAI-compatible /v1 endpoint)
 from typing import Dict, List, Optional, Generator
 from openai import OpenAI
 from .base import LLMProvider
-from .openai_client import build_client
+from .openai_client import CLIENT_READ_TIMEOUT, build_client
+from raven_ai_agent.api import retry  # TASKS-490 A5
 
 # TASKS-475b ruling 2: Ollama takes no key and none is read. The OpenAI SDK
 # refuses an empty key and reads OPENAI_API_KEY from the environment when
@@ -38,12 +39,16 @@ class OllamaProvider(LLMProvider):
         stream: bool = False
     ) -> str:
         model = model or self.default_model
-        response = self.client.chat.completions.create(
-            model=model,
-            messages=messages,
-            temperature=temperature,
-            max_tokens=max_tokens,
-            stream=False
+        response = retry.call(
+            lambda attempt: self.client.chat.completions.create(
+                model=model,
+                messages=messages,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                stream=False,
+                timeout=attempt.httpx_timeout(CLIENT_READ_TIMEOUT),
+            ),
+            self.settings,
         )
         return response.choices[0].message.content
 
@@ -55,12 +60,16 @@ class OllamaProvider(LLMProvider):
         max_tokens: int = 2000
     ) -> Generator[str, None, None]:
         model = model or self.default_model
-        stream = self.client.chat.completions.create(
-            model=model,
-            messages=messages,
-            temperature=temperature,
-            max_tokens=max_tokens,
-            stream=True
+        stream = retry.call(
+            lambda attempt: self.client.chat.completions.create(
+                model=model,
+                messages=messages,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                stream=True,
+                timeout=attempt.httpx_timeout(CLIENT_READ_TIMEOUT),
+            ),
+            self.settings,
         )
         for chunk in stream:
             if chunk.choices[0].delta.content:

@@ -188,7 +188,12 @@ class TestOllamaSendsNoKey:
         )
         ollama.OllamaProvider(s)
         assert built == [
-            {"base_url": "http://ollama.invalid/v1", "api_key": ollama.NO_KEY}
+            # TASKS-490 A5: max_retries=0 (api/retry.py retries)
+            {
+                "base_url": "http://ollama.invalid/v1",
+                "api_key": ollama.NO_KEY,
+                "max_retries": 0,
+            }
         ]
         assert ollama.NO_KEY == "ollama"
         assert "ollama_api_key" not in s.asked

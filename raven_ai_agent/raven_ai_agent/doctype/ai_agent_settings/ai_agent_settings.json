@@ -27,6 +27,7 @@
   "sb_settings",
   "max_tokens",
   "confidence_threshold",
+  "provider_retries",
   "cb_1",
   "cost_budget_daily",
   "cost_warning_threshold",
@@ -191,6 +192,14 @@
    "fieldname": "confidence_threshold",
    "fieldtype": "Float",
    "label": "Confidence Threshold"
+  },
+  {
+   "default": "3",
+   "description": "How many times a provider request is retried after a connection failure or a timeout (0 = none, at most 5). An HTTP answer (429, 5xx...) is never retried, and a retry never switches provider. / Cuántas veces se reintenta una solicitud al proveedor tras un fallo de conexión o un tiempo agotado (0 = ninguna, máximo 5). Una respuesta HTTP (429, 5xx...) nunca se reintenta, y un reintento nunca cambia de proveedor.",
+   "fieldname": "provider_retries",
+   "fieldtype": "Int",
+   "label": "Provider Retries (connection failures and timeouts)",
+   "non_negative": 1
   },
   {
    "fieldname": "cb_1",
@@ -371,7 +380,7 @@
  ],
  "issingle": 1,
  "links": [],
- "modified": "2026-12-10 10:03:00.000000",
+ "modified": "2026-12-10 10:05:00.000000",
  "modified_by": "Administrator",
  "module": "Raven AI Agent",
  "name": "AI Agent Settings",

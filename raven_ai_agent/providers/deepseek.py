@@ -15,7 +15,8 @@ from typing import Dict, List, Optional, Generator
 from openai import OpenAI
 from .base import LLMProvider
 from ._secrets import resolve_secret
-from .openai_client import build_client
+from .openai_client import CLIENT_READ_TIMEOUT, build_client
+from raven_ai_agent.api import retry  # TASKS-490 A5
 
 
 class DeepSeekProvider(LLMProvider):
@@ -82,12 +83,16 @@ class DeepSeekProvider(LLMProvider):
         model = model or self.default_model
         
         try:
-            response = self.client.chat.completions.create(
-                model=model,
-                messages=messages,
-                temperature=temperature,
-                max_tokens=max_tokens,
-                stream=False
+            response = retry.call(
+                lambda attempt: self.client.chat.completions.create(
+                    model=model,
+                    messages=messages,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                    stream=False,
+                    timeout=attempt.httpx_timeout(CLIENT_READ_TIMEOUT),
+                ),
+                self.settings,
             )
             
             return response.choices[0].message.content
@@ -117,12 +122,16 @@ class DeepSeekProvider(LLMProvider):
         model = model or self.default_model
         
         try:
-            stream = self.client.chat.completions.create(
-                model=model,
-                messages=messages,
-                temperature=temperature,
-                max_tokens=max_tokens,
-                stream=True
+            stream = retry.call(
+                lambda attempt: self.client.chat.completions.create(
+                    model=model,
+                    messages=messages,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                    stream=True,
+                    timeout=attempt.httpx_timeout(CLIENT_READ_TIMEOUT),
+                ),
+                self.settings,
             )
             
             for chunk in stream:
@@ -152,12 +161,16 @@ class DeepSeekProvider(LLMProvider):
                 "answer": "Final answer..."
             }
         """
-        response = self.client.chat.completions.create(
-            model="deepseek-reasoner",
-            messages=messages,
-            temperature=temperature,
-            max_tokens=max_tokens,
-            stream=False
+        response = retry.call(
+            lambda attempt: self.client.chat.completions.create(
+                model="deepseek-reasoner",
+                messages=messages,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                stream=False,
+                timeout=attempt.httpx_timeout(CLIENT_READ_TIMEOUT),
+            ),
+            self.settings,
         )
         
         content = response.choices[0].message.content

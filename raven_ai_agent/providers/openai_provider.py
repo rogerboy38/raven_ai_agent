@@ -7,7 +7,8 @@ from typing import Dict, List, Optional, Generator
 from openai import OpenAI
 from .base import LLMProvider
 from ._secrets import resolve_secret
-from .openai_client import OPENAI_BASE_URL, build_client
+from .openai_client import OPENAI_BASE_URL, CLIENT_READ_TIMEOUT, build_client
+from raven_ai_agent.api import retry  # TASKS-490 A5
 
 
 class OpenAIProvider(LLMProvider):
@@ -50,12 +51,17 @@ class OpenAIProvider(LLMProvider):
     ) -> str:
         model = model or self.default_model
         
-        response = self.client.chat.completions.create(
-            model=model,
-            messages=messages,
-            temperature=temperature,
-            max_tokens=max_tokens,
-            stream=False
+        # TASKS-490 A5: connection failures and timeouts retried by the one helper
+        response = retry.call(
+            lambda attempt: self.client.chat.completions.create(
+                model=model,
+                messages=messages,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                stream=False,
+                timeout=attempt.httpx_timeout(CLIENT_READ_TIMEOUT),
+            ),
+            self.settings,
         )
         
         return response.choices[0].message.content
@@ -69,12 +75,16 @@ class OpenAIProvider(LLMProvider):
     ) -> Generator[str, None, None]:
         model = model or self.default_model
         
-        stream = self.client.chat.completions.create(
-            model=model,
-            messages=messages,
-            temperature=temperature,
-            max_tokens=max_tokens,
-            stream=True
+        stream = retry.call(
+            lambda attempt: self.client.chat.completions.create(
+                model=model,
+                messages=messages,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                stream=True,
+                timeout=attempt.httpx_timeout(CLIENT_READ_TIMEOUT),
+            ),
+            self.settings,
         )
         
         for chunk in stream:
@@ -83,9 +93,13 @@ class OpenAIProvider(LLMProvider):
     
     def embed(self, text: str) -> List[float]:
         """Generate embedding using text-embedding-3-small"""
-        response = self.client.embeddings.create(
-            model="text-embedding-3-small",
-            input=text
+        response = retry.call(
+            lambda attempt: self.client.embeddings.create(
+                model="text-embedding-3-small",
+                input=text,
+                timeout=attempt.httpx_timeout(CLIENT_READ_TIMEOUT),
+            ),
+            self.settings,
         )
         return response.data[0].embedding
     

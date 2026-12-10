@@ -51,6 +51,14 @@ def _stub_client(behaviour, sent):
     return Client
 
 
+@pytest.fixture(autouse=True)
+def _no_retry_wait(monkeypatch):
+    """TASKS-490 A5: timeouts are retried; the backoff is not slept here."""
+    from raven_ai_agent.api import retry
+
+    monkeypatch.setattr(retry.time, "sleep", lambda s: None)
+
+
 @pytest.fixture()
 def fm():
     import frappe
@@ -113,7 +121,10 @@ class TestCallLlm:
         assert f"status: {status}\n" in row["message"]
         assert f"ref: {ei.value.ref}\n" in row["message"]
         _assert_clean(row)
-        assert len(sent) == 1 and sent[0]["model"] == "MiniMax-M3"
+        # TASKS-490 A5: a timeout is retried (1 + provider_retries, default
+        # 3), still one row; an HTTP answer or a parse error is asked once.
+        assert len(sent) == (4 if behaviour == "timeout" else 1)
+        assert sent[0]["model"] == "MiniMax-M3"
 
     def test_success_writes_no_row(self, fm, monkeypatch):
         from raven_ai_agent.api import llm_call

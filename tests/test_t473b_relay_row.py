@@ -22,8 +22,6 @@ real request.
 DB-free; ``requests.post`` is a stub. No test opens a socket.
 """
 
-import hashlib
-import hmac
 
 import t490_std_webhook as std
 import json
@@ -65,9 +63,7 @@ def fm(monkeypatch):
         MagicMock(return_value=MagicMock(webhook_secret=std.WHSEC)),
         raising=False,
     )
-    monkeypatch.setattr(
-        frappe, "get_request_header", headers, raising=False
-    )
+    monkeypatch.setattr(frappe, "get_request_header", headers, raising=False)
     monkeypatch.setattr(frappe, "cache", std.FakeCache(), raising=False)
     # A parse_json that reads BYTES. Frappe 16.17.5's parses only str, so on a
     # real request the relay refuses the body with 400 before any of the
@@ -140,13 +136,19 @@ class TestRaisingFailuresAreOneRowAndAPlainStatus:
         ],
         ids=["connection", "timeout"],
     )
-    def test_the_post_raises(self, fm, relay, exc, status):
+    def test_the_post_raises(self, fm, relay, exc, status, monkeypatch):
+        from raven_ai_agent.api import retry
+
+        monkeypatch.setattr(retry.time, "sleep", lambda s: None)  # TASKS-490 A5
+        monkeypatch.setattr(retry, "site_retries", lambda: 3)
         mod, post = relay
         post.side_effect = exc
         out = mod.handler()
         ref = _assert_one_row(fm, status)
         _assert_failed_answer(fm, out, ref)
-        assert post.call_count == 1
+        # TASKS-490 A5: a timeout is retried (1 + 3); a connection error with
+        # no sign that the connection was never opened is not.
+        assert post.call_count == (4 if status == "timeout" else 1)
 
     def test_an_ok_answer_that_is_not_json(self, fm, relay):
         mod, post = relay

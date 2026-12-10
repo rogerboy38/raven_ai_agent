@@ -23,6 +23,10 @@ from typing import Dict, List, Optional, Generator
 from .base import LLMProvider, ProviderHTTPError
 from ._secrets import resolve_secret
 from raven_ai_agent.api.app_log import app_logger  # TASKS-475e ruling 6: no request form
+from raven_ai_agent.api import retry  # TASKS-490 A5
+
+# TASKS-490 A5: each attempt reads at most min(this, the budget left).
+CLIENT_READ_TIMEOUT = 60.0
 
 
 class MiniMaxProvider(LLMProvider):
@@ -156,7 +160,12 @@ class MiniMaxProvider(LLMProvider):
             f"{sum(len(m['content']) for m in formatted_messages)} characters"
         )
         
-        with httpx.Client(timeout=60.0) as client:
+        # TASKS-490 A5: connection failures and timeouts retried by the one
+        # helper; an HTTP answer is not.
+        return retry.call(lambda attempt: self._post_chat(url, payload, model, attempt), self.settings)
+
+    def _post_chat(self, url, payload, model, attempt):
+        with httpx.Client(timeout=attempt.httpx_timeout(CLIENT_READ_TIMEOUT)) as client:
             response = client.post(
                 url,
                 headers={
@@ -202,48 +211,63 @@ class MiniMaxProvider(LLMProvider):
         """Stream response from MiniMax using OpenAI-compatible endpoint"""
         model = model or self.default_model
         
-        with httpx.Client(timeout=60.0) as client:
-            url = f"{self.BASE_URL}/chat/completions"
-            with client.stream(
-                "POST",
-                url,
-                headers={
-                    "Authorization": f"Bearer {self.api_key}",
-                    "Content-Type": "application/json"
-                },
-                json={
-                    "model": model,
-                    "messages": [{"role": m["role"], "content": m["content"]} for m in messages],
-                    "temperature": temperature,
-                    "max_completion_tokens": max_tokens,
-                    "stream": True
-                }
-            ) as response:
-                # A retired model answers 404 with no SSE body, so without this
-                # check the stream yields nothing and the caller sees an empty
-                # answer instead of an error.
-                if response.status_code != 200:
-                    # TASKS-475e ruling 6: status and body size only.
-                    size = len(response.read())
-                    app_logger().error(
-                        f"[MiniMax] Stream error {response.status_code} ({size} bytes)"
-                    )
-                    raise ProviderHTTPError(
-                        f"MiniMax model {model!r} is not available "
-                        f"(HTTP {response.status_code})",
-                        response.status_code,
-                    )
-                for line in response.iter_lines():
-                    if line.startswith("data: "):
-                        import json
-                        chunk = line[6:]
-                        if chunk.strip() == "[DONE]":
-                            break
-                        data = json.loads(chunk)
-                        if data.get("choices"):
-                            delta = data["choices"][0].get("delta", {})
-                            if delta.get("content"):
-                                yield delta["content"]
+        url = f"{self.BASE_URL}/chat/completions"
+        body = {
+            "model": model,
+            "messages": [{"role": m["role"], "content": m["content"]} for m in messages],
+            "temperature": temperature,
+            "max_completion_tokens": max_tokens,
+            "stream": True
+        }
+
+        def _open(attempt):
+            # TASKS-490 A5: only opening the stream is retried.
+            client = httpx.Client(timeout=attempt.httpx_timeout(CLIENT_READ_TIMEOUT))
+            try:
+                cm = client.stream(
+                    "POST",
+                    url,
+                    headers={
+                        "Authorization": f"Bearer {self.api_key}",
+                        "Content-Type": "application/json"
+                    },
+                    json=body,
+                )
+                return client, cm, cm.__enter__()
+            except Exception:
+                client.close()
+                raise
+
+        client, cm, response = retry.call(_open, self.settings)
+        try:
+            # A retired model answers 404 with no SSE body, so without this
+            # check the stream yields nothing and the caller sees an empty
+            # answer instead of an error.
+            if response.status_code != 200:
+                # TASKS-475e ruling 6: status and body size only.
+                size = len(response.read())
+                app_logger().error(
+                    f"[MiniMax] Stream error {response.status_code} ({size} bytes)"
+                )
+                raise ProviderHTTPError(
+                    f"MiniMax model {model!r} is not available "
+                    f"(HTTP {response.status_code})",
+                    response.status_code,
+                )
+            for line in response.iter_lines():
+                if line.startswith("data: "):
+                    import json
+                    chunk = line[6:]
+                    if chunk.strip() == "[DONE]":
+                        break
+                    data = json.loads(chunk)
+                    if data.get("choices"):
+                        delta = data["choices"][0].get("delta", {})
+                        if delta.get("content"):
+                            yield delta["content"]
+        finally:
+            cm.__exit__(None, None, None)
+            client.close()
     
     def text_to_speech(
         self,
@@ -260,9 +284,10 @@ class MiniMaxProvider(LLMProvider):
         - female-yujie: Mature female
         - male-qn-jingying: Professional male
         """
-        with httpx.Client(timeout=30.0) as client:
-            response = client.post(
-                f"{self.BASE_URL}/t2a_v2",
+        def _post(attempt):  # TASKS-490 A5
+            with httpx.Client(timeout=attempt.httpx_timeout(30.0)) as client:
+                return client.post(
+                    f"{self.BASE_URL}/t2a_v2",
                 headers={
                     "Authorization": f"Bearer {self.api_key}",
                     "Content-Type": "application/json"
@@ -280,13 +305,14 @@ class MiniMaxProvider(LLMProvider):
                     }
                 }
             )
-            
-            response.raise_for_status()
-            data = response.json()
-            
-            # Decode base64 audio
-            import base64
-            return base64.b64decode(data["data"]["audio"])
+
+        response = retry.call(_post, self.settings)
+        response.raise_for_status()
+        data = response.json()
+
+        # Decode base64 audio
+        import base64
+        return base64.b64decode(data["data"]["audio"])
     
     def get_pricing(self, model: str = None) -> Dict[str, float]:
         """Get pricing for model"""

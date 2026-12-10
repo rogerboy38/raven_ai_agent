@@ -20,6 +20,8 @@ Backward compatibility:
   - RaymondLucyAgent class still importable from this module
   - Handler mixins (ManufacturingMixin, BOMMixin, etc.) still inherited
 """
+import contextlib
+
 import frappe
 from raven_ai_agent.api.app_log import app_logger  # TASKS-490 A1
 from raven_ai_agent.api import agent_role
@@ -504,6 +506,27 @@ def _agent_addressed(plain_text: str) -> bool:
 _REPLY_BOT = {"iot": "iot_sensor_bot"}
 
 
+def _answering_bot(bot_name):
+    """The Raven Bot that answers a message routed to ``bot_name`` (the
+    reply and, TASKS-490 A5, the retry progress line), or None."""
+    if bot_name:
+        bot = _raven_bot(_REPLY_BOT.get(bot_name, bot_name))
+        if bot is None:
+            app_logger().warning(f"[AI Agent] Bot {bot_name} not found, trying iot_sensor_bot")
+            bot = _raven_bot("iot_sensor_bot")
+            if bot is None:
+                app_logger().warning("[AI Agent] iot_sensor_bot not found either")
+        return bot
+    # Default sender for skill-routed/unknown queries: iot_sensor_bot (NOT sales)
+    bot = _raven_bot("iot_sensor_bot")
+    if bot is None:
+        app_logger().warning("[AI Agent] iot_sensor_bot not found, falling back")
+        bot = _raven_bot("sales_order_bot")
+        if bot is None:
+            app_logger().warning("[AI Agent] No default bot available")
+    return bot
+
+
 def _raven_bot(name: str):
     """The Raven Bot ``name``, or None when it cannot be read.
 
@@ -904,6 +927,18 @@ def handle_raven_message_internal(doc=None, method=None):
             f"channel {doc.channel_id} | Query: {len(query)} chars"
         )
 
+        # TASKS-490 A5: one retry episode for this message (one deadline
+        # for every provider attempt, the web request's budget here); its
+        # progress line comes from the bot that will answer.
+        from raven_ai_agent.api import retry
+
+        episode = contextlib.ExitStack()
+        episode.enter_context(
+            retry.episode(
+                progress=retry.ChatProgress(doc.channel_id, lambda: _answering_bot(bot_name))
+            )
+        )
+
         # Use ignore_permissions flag instead of switching user
         original_ignore = frappe.flags.ignore_permissions
         try:
@@ -1001,27 +1036,13 @@ def handle_raven_message_internal(doc=None, method=None):
                     result = agent.process_query(query, channel_id=doc.channel_id)
         finally:
             frappe.flags.ignore_permissions = original_ignore
+            episode.close()
 
         app_logger().info(f"[AI Agent] Result: success={result.get('success')}")
 
         # Get bot for proper message sending (TASKS-473 F.5 (3): by its Raven
         # Bot name, and a bot that is missing leaves no message for the poster)
-        bot = None
-        if bot_name:
-            bot = _raven_bot(_REPLY_BOT.get(bot_name, bot_name))
-            if bot is None:
-                app_logger().warning(f"[AI Agent] Bot {bot_name} not found, trying iot_sensor_bot")
-                bot = _raven_bot("iot_sensor_bot")
-                if bot is None:
-                    app_logger().warning("[AI Agent] iot_sensor_bot not found either")
-        else:
-            # Default sender for skill-routed/unknown queries: iot_sensor_bot (NOT sales)
-            bot = _raven_bot("iot_sensor_bot")
-            if bot is None:
-                app_logger().warning("[AI Agent] iot_sensor_bot not found, falling back")
-                bot = _raven_bot("sales_order_bot")
-                if bot is None:
-                    app_logger().warning("[AI Agent] No default bot available")
+        bot = _answering_bot(bot_name)
 
         response_text = result.get("response") or result.get("message") or result.get("error") or "No response generated"
         link_doctype = result.get("link_doctype")

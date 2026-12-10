@@ -12,12 +12,18 @@ import frappe
 from typing import Dict, List, Optional, Generator
 from .base import LLMProvider
 from ._secrets import resolve_secret
+from raven_ai_agent.api import retry  # TASKS-490 A5
 
 try:
     from anthropic import Anthropic
     ANTHROPIC_AVAILABLE = True
 except ImportError:
     ANTHROPIC_AVAILABLE = False
+
+
+# TASKS-490 A5: the anthropic SDK's default read timeout (600 s); each
+# attempt asks min(this, the budget left).
+CLIENT_READ_TIMEOUT = 600.0
 
 
 class ClaudeProvider(LLMProvider):
@@ -63,7 +69,8 @@ class ClaudeProvider(LLMProvider):
             label="Claude API key",
         )
         self.api_key = api_key
-        self.client = Anthropic(api_key=api_key)
+        # TASKS-490 A5: the SDK's own retries off; api/retry.py retries.
+        self.client = Anthropic(api_key=api_key, max_retries=0)
         # TASKS-473 F.6: an empty claude_model (AI Agent Settings always hands
         # the key, possibly None) means the default, so a request names one.
         self.default_model = settings.get("claude_model") or self.DEFAULT_MODEL
@@ -92,12 +99,16 @@ class ClaudeProvider(LLMProvider):
                     "content": msg["content"]
                 })
         
-        response = self.client.messages.create(
-            model=model,
-            max_tokens=max_tokens,
-            system=system_prompt.strip(),
-            messages=claude_messages,
-            temperature=temperature
+        response = retry.call(
+            lambda attempt: self.client.messages.create(
+                model=model,
+                max_tokens=max_tokens,
+                system=system_prompt.strip(),
+                messages=claude_messages,
+                temperature=temperature,
+                timeout=attempt.httpx_timeout(CLIENT_READ_TIMEOUT),
+            ),
+            self.settings,
         )
         
         return response.content[0].text
@@ -124,15 +135,24 @@ class ClaudeProvider(LLMProvider):
                     "content": msg["content"]
                 })
         
-        with self.client.messages.stream(
-            model=model,
-            max_tokens=max_tokens,
-            system=system_prompt.strip(),
-            messages=claude_messages,
-            temperature=temperature
-        ) as stream:
+        def _open(attempt):
+            # TASKS-490 A5: only opening the stream is retried.
+            manager = self.client.messages.stream(
+                model=model,
+                max_tokens=max_tokens,
+                system=system_prompt.strip(),
+                messages=claude_messages,
+                temperature=temperature,
+                timeout=attempt.httpx_timeout(CLIENT_READ_TIMEOUT),
+            )
+            return manager, manager.__enter__()
+
+        manager, stream = retry.call(_open, self.settings)
+        try:
             for text in stream.text_stream:
                 yield text
+        finally:
+            manager.__exit__(None, None, None)
     
     def get_pricing(self, model: str = None) -> Dict[str, float]:
         """Get pricing for model"""

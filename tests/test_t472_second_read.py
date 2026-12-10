@@ -412,6 +412,7 @@ class TestVectorApisHonourTheSwitch:
         assert openai_stub[0]["kwargs"] == {
             "api_key": OPENAI_KEY,
             "base_url": OPENAI_URL,
+            "max_retries": 0,  # TASKS-490 A5: api/retry.py retries
         }
 
 
@@ -445,7 +446,8 @@ class TestVectorStoreKeyOnlyForOpenAIAsSet:
         fm.get_single = MagicMock(return_value=doc)
         VectorStore()
         assert [b["kwargs"] for b in openai_stub] == [
-            {"api_key": OPENAI_KEY, "base_url": OPENAI_URL}  # TASKS-475e ruling 5
+            # TASKS-475e ruling 5; TASKS-490 A5 max_retries=0
+            {"api_key": OPENAI_KEY, "base_url": OPENAI_URL, "max_retries": 0}
         ]
 
 

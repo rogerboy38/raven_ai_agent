@@ -74,9 +74,18 @@ class VectorStore:
         be read is a failure too ("parse error").
         """
         try:
-            response = self.client.embeddings.create(
-                model=self.EMBEDDING_MODEL,
-                input=input
+            from raven_ai_agent.api import retry
+            from raven_ai_agent.providers.openai_client import CLIENT_READ_TIMEOUT
+
+            # TASKS-490 A5: connection failures and timeouts retried by the
+            # one helper; still one row per failed request.
+            response = retry.call(
+                lambda attempt: self.client.embeddings.create(
+                    model=self.EMBEDDING_MODEL,
+                    input=input,
+                    timeout=attempt.httpx_timeout(CLIENT_READ_TIMEOUT),
+                ),
+                self.settings if isinstance(getattr(self, "settings", None), dict) else None,
             )
             return pick(response)
         except Exception as exc:

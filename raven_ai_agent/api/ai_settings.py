@@ -218,6 +218,7 @@ PLAIN_FIELDS = (
     "ollama_base_url",
     "ollama_model",
     "intelligence_layer_enabled",
+    "provider_retries",  # TASKS-490 A5 (api/retry.py reads it from here)
 )
 
 SETTINGS_ERROR_TITLE = "AI Agent Settings could not be read"

@@ -21,6 +21,10 @@ from raven_ai_agent.api.app_log import app_logger  # TASKS-490 A1
 
 ACK_TEXT = "🤔 Working on it…"
 
+# TASKS-490 A5: the job's own limit; its retry budget is
+# api/retry.py JOB_BUDGET (this minus a 60 s margin).
+JOB_TIMEOUT = 300
+
 DEFAULT_BOTS = ("sales_order_bot", "iot_sensor_bot")
 
 
@@ -105,7 +109,7 @@ def dispatch(message_name: str, channel_id: str, query: str, user: str) -> None:
     frappe.enqueue(
         "raven_ai_agent.api.pipeline_v2.process_command",
         queue="short",
-        timeout=300,
+        timeout=JOB_TIMEOUT,
         request_id=request_id,
         message_name=message_name,
         channel_id=channel_id,
@@ -149,7 +153,15 @@ def process_command(
     try:
         if settings_failure is not None:
             raise settings_failure
-        result = dispatcher.route(query, user)
+        from raven_ai_agent.api import retry
+
+        # TASKS-490 A5: one retry episode for this message, with the job's
+        # budget; the progress line comes from the bot that will answer.
+        with retry.episode(
+            budget=retry.JOB_BUDGET,
+            progress=retry.ChatProgress(channel_id, _get_reply_bot_doc),
+        ):
+            result = dispatcher.route(query, user)
         response = result.get("response") or "I could not produce an answer."
         status = "Routed" if result.get("success") else "Failed"
         skill = result.get("skill_used")

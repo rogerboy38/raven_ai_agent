@@ -93,6 +93,8 @@ def real_sdk(monkeypatch):
             api_key=api_key,
             base_url="http://provider.invalid/v1",
             http_client=httpx.Client(transport=httpx.MockTransport(handler)),
+            # TASKS-490 A5: what build_client asks (max_retries=0)
+            max_retries=kw.get("max_retries", 2),
         )
 
     monkeypatch.setattr(vector_store, "OpenAI", factory)
@@ -114,7 +116,9 @@ class TestOneRowPerFailureNotPerRetry:
         state["answer"] = status
         with pytest.raises(EmbeddingFailed) as ei:
             _store().get_embedding(TEXT)
-        assert len(hits) == 3, "the SDK's own retries did not run"
+        # TASKS-490 A5: an HTTP answer is never retried (the SDK's own
+        # retries are off, api/retry.py does not retry a status)
+        assert len(hits) == 1
         rows = _rows(fm)
         assert len(rows) == 1
         assert rows[0]["title"] == TITLE
@@ -140,14 +144,20 @@ class TestOneRowPerFailureNotPerRetry:
         "exc, status",
         [(httpx.ConnectError, "error"), (httpx.ReadTimeout, "timeout")],
     )
-    def test_a_transport_failure_retried_is_one_row(self, fm, real_sdk, exc, status):
+    def test_a_transport_failure_retried_is_one_row(
+        self, fm, real_sdk, exc, status, monkeypatch
+    ):
+        from raven_ai_agent.api import retry
         from raven_ai_agent.utils.vector_store import EmbeddingFailed
+
+        monkeypatch.setattr(retry.time, "sleep", lambda s: None)  # TASKS-490 A5
 
         state, hits = real_sdk
         state["answer"] = exc
         with pytest.raises(EmbeddingFailed):
             _store().get_embedding(TEXT)
-        assert len(hits) == 3
+        # TASKS-490 A5: 1 + provider_retries (default 3) through api/retry.py
+        assert len(hits) == 4
         rows = _rows(fm)
         assert len(rows) == 1 and f"status: {status}\n" in rows[0]["message"]
         _assert_clean(rows[0])

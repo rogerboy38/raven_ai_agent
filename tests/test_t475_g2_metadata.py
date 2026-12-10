@@ -466,7 +466,7 @@ def test_one_provider_failure_still_gives_one_row(ctx):
     row = ctx.rows.rows[0]
     assert row["method"] == "AI provider error (minimax)"
     assert row["error"] == (
-        "provider: minimax\nmodel: MiniMax-M1\nstatus: HTTP 500\nref: ref-one\nexception: RuntimeError"
+        "provider: minimax\nmodel: MiniMax-M1\nstatus: HTTP 500\nref: ref-one\nattempts: 1\nexception: RuntimeError"
     )
     assert ctx.rows.saved == [("insert", True)]
     _assert_clean(ctx)

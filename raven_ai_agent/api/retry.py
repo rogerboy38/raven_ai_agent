@@ -1,0 +1,344 @@
+"""Retry of connection failures and timeouts, with progress shown (TASKS-490 A5).
+
+One helper, ``call(fn, ...)``, is the only place a provider client's request
+is retried. Every provider client sends its request through it: the OpenAI
+SDK clients (OpenAI, DeepSeek, Ollama: chat, stream open, reasoning,
+embeddings), MiniMax (httpx), Claude (anthropic SDK) and the OpenAI
+call-back relay (requests). The SDKs' own retries are off
+(``max_retries=0``), so nothing else retries.
+
+Retried (``is_retryable``): a connection that could not be opened (DNS,
+refused, unreachable, TLS handshake; httpx ``ConnectError`` /
+``ConnectTimeout``, urllib3 ``NewConnectionError`` / ``NameResolutionError``
+/ ``ConnectTimeoutError``, ``ConnectionRefusedError``, ``socket.gaierror``,
+``ssl.SSLError``, ``OSError`` with ENETUNREACH / EHOSTUNREACH / ECONNREFUSED
+/ ETIMEDOUT), and any timeout (httpx ``TimeoutException``, requests
+``Timeout``, urllib3 ``ReadTimeoutError``, ``TimeoutError``, the SDKs'
+``APITimeoutError``); an SDK ``APIConnectionError`` whose cause is not a
+known after-open failure. Not retried: any HTTP answer (an exception that
+carries a status code: 402, 404, 429, 5xx...), a refusal, a parse error, a
+connection that broke after it was open (``ReadError``,
+``RemoteProtocolError``, reset): those fail at once, as before.
+
+The owner's ruling (9 Dec): a retry re-asks the same provider and never
+switches; ``fallback_provider`` keeps its behaviour (asked once after the
+default's retries are used up, with its own retries).
+
+Bounds (Node B's choice: the loop stays where the call is, with a deadline).
+An *episode* is one user message (or one non-chat call): every attempt of
+every provider in it shares one deadline.
+- Each attempt: connect timeout ``CONNECT_TIMEOUT`` (5 s); read timeout =
+  min(the client's own, the budget left).
+- Backoff 1 s, 2 s, 4 s, 8 s, 16 s; no retry starts with less than
+  ``MIN_ATTEMPT_BUDGET`` (15 s) of budget left after its backoff.
+- Budget: ``REQUEST_BUDGET`` (90 s) when the call runs inside a web request
+  (Frappe's web limit is 120 s), ``JOB_BUDGET`` (240 s) in a background job
+  (Pipeline V2's job is enqueued with ``timeout=300``: 60 s margin).
+- ``provider_retries`` in AI Agent Settings: default 3, 0 = none, at most 5
+  (validated by the DocType; a stored value outside 0..5 is clamped here).
+
+Progress (chat paths only): when the first retry starts, ONE short bilingual
+line is posted in the channel by the bot that will answer, and that same
+Raven Message is edited for each later retry ("Retrying 2 of 3... /
+Reintentando 2 de 3..."); never one message per attempt. Raven publishes the
+edit itself (``RavenMessage.before_validate`` sets ``is_edited`` when the
+text changes; ``on_update`` publishes ``message_edited``). The line stays as
+it is after the episode: the answer, or the failure sentence with its ref and
+the number of attempts, follows it. Non-chat callers (hooks, jobs, the relay)
+retry without a progress line.
+"""
+
+import contextlib
+import contextvars
+import errno
+import time
+
+DEFAULT_RETRIES = 3
+MAX_RETRIES = 5
+CONNECT_TIMEOUT = 5.0
+BACKOFF = (1.0, 2.0, 4.0, 8.0, 16.0)
+MIN_ATTEMPT_BUDGET = 15.0
+REQUEST_BUDGET = 90.0
+JOB_BUDGET = 240.0
+SETTINGS_FIELD = "provider_retries"
+
+PROGRESS_TEXT = "Retrying {k} of {n}… / Reintentando {k} de {n}…"
+
+_OPEN_FAILURES = {
+    "ConnectError",
+    "ConnectTimeout",
+    "NewConnectionError",
+    "NameResolutionError",
+    "ConnectTimeoutError",
+    "ConnectionRefusedError",
+    "gaierror",
+    "SSLError",
+}
+_TIMEOUTS = {
+    "TimeoutException",
+    "ReadTimeout",
+    "WriteTimeout",
+    "PoolTimeout",
+    "Timeout",
+    "ReadTimeoutError",
+    "TimeoutError",
+    "timeout",
+    "APITimeoutError",
+}
+_AFTER_OPEN = {
+    "ReadError",
+    "WriteError",
+    "RemoteProtocolError",
+    "ProtocolError",
+    "ChunkedEncodingError",
+    "ConnectionResetError",
+    "ConnectionAbortedError",
+    "BrokenPipeError",
+    "IncompleteRead",
+}
+_OPEN_ERRNOS = {
+    getattr(errno, n)
+    for n in (
+        "ECONNREFUSED",
+        "ENETUNREACH",
+        "EHOSTUNREACH",
+        "ETIMEDOUT",
+        "EHOSTDOWN",
+        "ENETDOWN",
+    )
+    if hasattr(errno, n)
+}
+
+
+def chain(exc, limit=24):
+    """``exc`` and the exceptions behind it: ``__cause__``, ``__context__``,
+    urllib3's ``reason`` and exceptions passed as arguments (requests wraps
+    urllib3's ``MaxRetryError`` that way). Never reads a message."""
+    out, todo, seen = [], [exc], set()
+    while todo and len(out) < limit:
+        e = todo.pop(0)
+        if not isinstance(e, BaseException) or id(e) in seen:
+            continue
+        seen.add(id(e))
+        out.append(e)
+        todo += [
+            getattr(e, "__cause__", None),
+            getattr(e, "__context__", None),
+            getattr(e, "reason", None),
+        ]
+        todo += [a for a in getattr(e, "args", ()) if isinstance(a, BaseException)]
+    return out
+
+
+def _names(e):
+    return {c.__name__ for c in type(e).__mro__}
+
+
+def _status_code(e):
+    for value in (
+        getattr(e, "status_code", None),
+        getattr(getattr(e, "response", None), "status_code", None),
+    ):
+        if isinstance(value, int) and not isinstance(value, bool):
+            return value
+    return None
+
+
+def is_retryable(exc) -> bool:
+    """True for a connection that could not be opened and for a timeout."""
+    links = chain(exc)
+    if any(_status_code(e) is not None for e in links):
+        return False  # an HTTP answer
+    for e in links:
+        if _names(e) & (_OPEN_FAILURES | _TIMEOUTS):
+            return True
+        if isinstance(e, OSError) and getattr(e, "errno", None) in _OPEN_ERRNOS:
+            return True
+    if any(_names(e) & _AFTER_OPEN for e in links):
+        return False
+    return any("APIConnectionError" in _names(e) for e in links)
+
+
+def retries_from(value) -> int:
+    """``provider_retries`` as an int in 0..MAX_RETRIES; unset or unreadable
+    is DEFAULT_RETRIES."""
+    if value is None or value == "" or isinstance(value, bool):
+        return DEFAULT_RETRIES
+    try:
+        n = int(value)
+    except (TypeError, ValueError):
+        return DEFAULT_RETRIES
+    return max(0, min(MAX_RETRIES, n))
+
+
+def site_retries() -> int:
+    """``provider_retries`` read from AI Agent Settings, for callers without
+    a settings dict (the relay, the vector store). A read that fails is the
+    default, with no row (TASKS-490 A9: the relay's guest path writes none)."""
+    try:
+        import frappe
+
+        return retries_from(
+            frappe.db.get_single_value("AI Agent Settings", SETTINGS_FIELD)
+        )
+    except Exception:
+        return DEFAULT_RETRIES
+
+
+def in_web_request() -> bool:
+    try:
+        import frappe
+
+        return getattr(frappe.local, "request", None) is not None and not getattr(
+            frappe, "job", None
+        )
+    except Exception:
+        return False
+
+
+def default_budget() -> float:
+    return REQUEST_BUDGET if in_web_request() else JOB_BUDGET
+
+
+class Attempt:
+    """The limits of one attempt: ``connect`` and ``read`` seconds."""
+
+    def __init__(self, connect, read, number):
+        self.connect, self.read, self.number = connect, read, number
+
+    def httpx_timeout(self, client_read):
+        """For the SDKs and httpx: read = min(the client's own, the budget left)."""
+        import httpx
+
+        return httpx.Timeout(min(float(client_read), self.read), connect=self.connect)
+
+    def requests_timeout(self, client_read):
+        """For requests: (connect, read)."""
+        return (self.connect, min(float(client_read), self.read))
+
+
+class Episode:
+    """One deadline for every attempt of one message (or one call)."""
+
+    def __init__(self, budget, progress=None, clock=None, sleep=None):
+        self.clock = clock or time.monotonic
+        self.sleep = sleep or time.sleep
+        self.budget = float(budget)
+        self.deadline = self.clock() + self.budget
+        self.progress = progress
+        self.attempts = 0
+
+    def remaining(self):
+        return self.deadline - self.clock()
+
+    def report_retry(self, k, n):
+        if self.progress is None:
+            return
+        try:
+            self.progress(k, n)
+        except Exception:
+            pass  # a progress line never stops the call
+
+
+_EPISODE = contextvars.ContextVar("raven_ai_agent_retry_episode", default=None)
+
+
+@contextlib.contextmanager
+def episode(budget=None, progress=None, clock=None, sleep=None):
+    """Open an episode (or join the one already open)."""
+    current = _EPISODE.get()
+    if current is not None:
+        yield current
+        return
+    ep = Episode(default_budget() if budget is None else budget, progress, clock, sleep)
+    token = _EPISODE.set(ep)
+    try:
+        yield ep
+    finally:
+        _EPISODE.reset(token)
+
+
+def current_episode():
+    return _EPISODE.get()
+
+
+def episode_attempts() -> int:
+    ep = _EPISODE.get()
+    return ep.attempts if ep is not None else 0
+
+
+def _tag(exc, attempts, retryable):
+    try:
+        exc._raven_attempts = attempts
+        exc._raven_retryable = retryable
+    except Exception:
+        pass
+
+
+def call(fn, settings=None, retries=None):
+    """``fn(attempt)`` until it answers, retrying only ``is_retryable``
+    failures, within the episode's budget. The exception that ends it is
+    re-raised carrying ``_raven_attempts`` (this call's attempt count)."""
+    if retries is None:
+        retries = (
+            retries_from((settings or {}).get(SETTINGS_FIELD))
+            if settings is not None
+            else site_retries()
+        )
+    with episode() as ep:
+        number = 0
+        while True:
+            number += 1
+            ep.attempts += 1
+            left = max(ep.remaining(), 0.1)
+            attempt = Attempt(min(CONNECT_TIMEOUT, left), left, number)
+            try:
+                return fn(attempt)
+            except Exception as exc:
+                retryable = is_retryable(exc)
+                if not retryable or number > retries:
+                    _tag(exc, number, retryable)
+                    raise
+                wait = BACKOFF[min(number - 1, len(BACKOFF) - 1)]
+                if ep.remaining() - wait < MIN_ATTEMPT_BUDGET:
+                    _tag(exc, number, retryable)
+                    raise
+                ep.report_retry(number, retries)
+                ep.sleep(wait)
+
+
+class ChatProgress:
+    """The progress line of a chat episode: posted once, then edited.
+
+    ``get_bot()`` returns the Raven Bot that will answer (or None: then no
+    line is posted). Every failure here is swallowed and logged by class:
+    the provider call goes on.
+    """
+
+    def __init__(self, channel_id, get_bot):
+        self.channel_id = channel_id
+        self.get_bot = get_bot
+        self.message = None
+        self.texts = []
+
+    def __call__(self, k, n):
+        import frappe
+
+        text = PROGRESS_TEXT.format(k=k, n=n)
+        try:
+            if self.message is None:
+                bot = self.get_bot()
+                if bot is None:
+                    return
+                self.message = bot.send_message(channel_id=self.channel_id, text=text)
+            else:
+                doc = frappe.get_doc("Raven Message", self.message)
+                doc.text = text
+                doc.save(ignore_permissions=True)
+            self.texts.append(text)
+        except Exception as exc:
+            from raven_ai_agent.api.app_log import app_logger
+
+            app_logger().warning(
+                f"[AI Agent] retry progress line failed: {type(exc).__name__}"
+            )

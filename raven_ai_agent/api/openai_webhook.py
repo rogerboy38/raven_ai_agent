@@ -25,6 +25,7 @@ RELAY_OFF = {"status": "refused", "reason": "AI agent switched off"}
 # status with the row's ref instead, so Frappe does not log it a second time
 # with the request in the traceback.
 RELAY_MODEL = "gpt-4"
+RELAY_READ_TIMEOUT = 60.0  # TASKS-490 A5: it had none
 RELAY_PROVIDER = "openai relay"
 RELAY_FAILED = {"status": "failed", "reason": "AI provider error"}
 
@@ -246,17 +247,24 @@ def handler():
         ai_settings.forget_messages_since(shown)
         _log_relay_failure(exc, ref, status=llm_call.NOT_CONFIGURED)
         return _relay_failed(ref)
+    from raven_ai_agent.api import retry
+
     try:
-        response = requests.post(
-            "https://api.openai.com/v1/chat/completions",
-            headers={
-                "Authorization": f"Bearer {key}",
-                "Content-Type": "application/json"
-            },
-            json={
-                "model": RELAY_MODEL,
-                "messages": [{"role": "user", "content": data.get("prompt")}]
-            }
+        # TASKS-490 A5: connection failures and timeouts retried by the one
+        # helper (no progress line: not a chat path); an HTTP answer is not.
+        response = retry.call(
+            lambda attempt: requests.post(
+                "https://api.openai.com/v1/chat/completions",
+                headers={
+                    "Authorization": f"Bearer {key}",
+                    "Content-Type": "application/json"
+                },
+                json={
+                    "model": RELAY_MODEL,
+                    "messages": [{"role": "user", "content": data.get("prompt")}]
+                },
+                timeout=attempt.requests_timeout(RELAY_READ_TIMEOUT),
+            )
         )
     except Exception as exc:
         _log_relay_failure(exc, ref)
