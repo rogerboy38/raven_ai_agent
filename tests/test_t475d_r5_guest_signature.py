@@ -7,7 +7,8 @@ Its first statement asks ``_unsigned_refusal()``, which reuses the OpenAI relay'
 code (``api/openai_webhook.py``: ``_webhook_secret``, ``_signature_ok``,
 ``_refuse``), in this order:
 
-1. no ``webhook_secret`` in the site config (absent, None, blank, not a
+1. no ``raven_handle_webhook_secret`` (TASKS-493 A4; ``webhook_secret``
+   before) in the site config (absent, None, blank, not a
    string): 503 ``{"status": "refused", "reason": "webhook not
    configured"}``; nothing else read (no body, no header);
 2. an ``X-Signature`` header that is not the HMAC-SHA256 hex of the raw body
@@ -70,7 +71,7 @@ def fw(monkeypatch):
         return headers.get(name, default)
 
     request.get_data.side_effect = lambda *a, **k: order.append("body") or BODY
-    conf = Conf(webhook_secret=SECRET)
+    conf = Conf(raven_handle_webhook_secret=SECRET)  # TASKS-493 A4
 
     def get_conf():
         order.append("conf")
@@ -117,7 +118,7 @@ class TestRefusals:
     def test_no_secret_is_503_and_nothing_else_is_read(self, fw, name, secret):
         fw._r5["conf"].clear()
         if secret is not None:
-            fw._r5["conf"]["webhook_secret"] = secret
+            fw._r5["conf"]["raven_handle_webhook_secret"] = secret
         out = _handler(name)()
         assert out == NOT_CONFIGURED
         assert fw.local.response["http_status_code"] == 503
@@ -207,7 +208,7 @@ class TestShape:
         ]
         text = ast.unparse(gate)
         for used in (
-            "_relay._webhook_secret()",
+            "_handle_webhook_secret()",  # TASKS-493 A4: its own key
             "x_signature_ok(",  # TASKS-490 A4: moved out of the relay, unchanged
             "_relay._refuse(",
         ):

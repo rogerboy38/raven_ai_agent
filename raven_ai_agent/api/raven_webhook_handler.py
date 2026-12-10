@@ -22,6 +22,7 @@ import frappe
 # ``X-Signature`` header equal to the HMAC-SHA256 hex of the raw body
 # (constant-time compare), missing or wrong -> 401. Only then the handler's
 # own body runs. A refusal writes no row and shows no message.
+# TASKS-493 A4: the key is now its own, ``raven_handle_webhook_secret``.
 import hmac
 
 from raven_ai_agent.api import openai_webhook as _relay
@@ -30,10 +31,29 @@ from raven_ai_agent.api.x_signature import x_signature_ok  # TASKS-490 A4: moved
 WEBHOOK_NOT_CONFIGURED = {"status": "refused", "reason": "webhook not configured"}
 WEBHOOK_UNSIGNED = {"status": "refused", "reason": "invalid signature"}
 
+# TASKS-493 A4: handle_webhook's own key. The relay alone keeps
+# ``webhook_secret`` (in the ``whsec_`` form of Standard Webhooks).
+HANDLE_WEBHOOK_SECRET_KEY = "raven_handle_webhook_secret"
+
+
+def _handle_webhook_secret():
+    """The site config's ``raven_handle_webhook_secret`` as bytes; None when
+    it is not set (missing, None, empty or blank, or not a string)."""
+    try:
+        secret = getattr(frappe.get_conf(), HANDLE_WEBHOOK_SECRET_KEY, None)
+    except Exception:
+        return None
+    if not isinstance(secret, str) or not secret.strip():
+        return None
+    return secret.encode()
+
 
 def _unsigned_refusal():
-    """None for a signed request; else the refusal body (503 or 401)."""
-    secret = _relay._webhook_secret()
+    """None for a signed request; else the refusal body (503 or 401).
+
+    TASKS-493 A4: the key is ``raven_handle_webhook_secret``; unset -> 503
+    (nothing else read). The X-Signature scheme is unchanged."""
+    secret = _handle_webhook_secret()
     if secret is None:
         return _relay._refuse(503, WEBHOOK_NOT_CONFIGURED)
     payload = frappe.request.get_data()
