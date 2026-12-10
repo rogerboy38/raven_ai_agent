@@ -338,3 +338,82 @@ def test_a_run_asks_submit_and_a_dry_run_asks_read(fz, monkeypatch, module, name
         for c in fz.has_permission.call_args_list
     ]
     assert asked and asked[0] == "read"
+
+
+# --- second read of d8923775..fc674d53: three surviving mutants ----------
+def test_customer_account_also_asks_the_named_company(fz, monkeypatch):
+    # The Customer may be read; the Company is hidden or missing: refused
+    # alike, by the Company check.
+    monkeypatch.setattr(
+        base,
+        "EXISTING",
+        base.EXISTING | {("Customer", "CUST-OK"), ("Company", "CO-HIDDEN")},
+    )
+    monkeypatch.setattr(base, "ALLOWED", base.ALLOWED | {("Customer", "CUST-OK")})
+    f = _f("api.account_utils", "discover_customer_account")
+    answer = _alike(fz, lambda n: f("CUST-OK", n), "CO-HIDDEN")
+    blob = json.dumps(answer, default=str)
+    assert "permission" in blob and "Company" in blob, blob
+
+
+@pytest.fixture()
+def read_only_item(fz, monkeypatch):
+    """ITEM-RO may be read, not written."""
+    monkeypatch.setattr(base, "EXISTING", base.EXISTING | {("Item", "ITEM-RO")})
+    inner = fz.has_permission.side_effect
+
+    def has_permission(doctype=None, ptype="read", doc=None, **kw):
+        if (doctype, doc) == ("Item", "ITEM-RO"):
+            return ptype == "read"
+        return inner(doctype, ptype, doc, **kw)
+
+    fz.has_permission.side_effect = has_permission
+    return fz
+
+
+def _ptypes_asked(fz, doc):
+    return [
+        c.kwargs.get("ptype", c.args[1] if len(c.args) > 1 else None)
+        for c in fz.has_permission.call_args_list
+        if c.kwargs.get("doc") == doc
+    ]
+
+
+@pytest.mark.parametrize("auto_fix", [1, "1", True, "true"])
+@pytest.mark.parametrize(
+    "name,call",
+    [
+        ("api_check_and_fix_item", lambda f, a: f("ITEM-RO", a)),
+        ("api_fix_multiple_items", lambda f, a: f(json.dumps(["ITEM-RO"]), a)),
+    ],
+)
+def test_a_fix_needs_write_on_the_item(read_only_item, name, call, auto_fix):
+    f = _f("api.bom_fixer", name)
+    read_only_item.local.message_log = []
+    try:
+        out = json.dumps(call(f, auto_fix), default=str)
+    except Exception as exc:
+        out = str(exc)
+    assert "change this Item" in out, out
+    assert _ptypes_asked(read_only_item, "ITEM-RO") == ["write"]
+
+
+@pytest.mark.parametrize("auto_fix", [0, "0", False])
+def test_a_check_needs_read_only(read_only_item, auto_fix):
+    f = _f("api.bom_fixer", "api_check_and_fix_item")
+    try:
+        out = json.dumps(f("ITEM-RO", auto_fix), default=str)
+    except Exception as exc:
+        out = str(exc)
+    assert "permission" not in out
+    assert _ptypes_asked(read_only_item, "ITEM-RO") == ["read"]
+
+
+def test_batch_sync_checks_every_name_not_only_the_first(fz):
+    # SO-1 may be written; the second name is hidden or missing: refused
+    # alike before any sync.
+    f = _f("api.batch_sync", "batch_sync_so")
+    answer = _alike(fz, lambda n: f(json.dumps(["SO-1", n])), "SO-HIDDEN")
+    blob = json.dumps(answer, default=str)
+    assert "permission" in blob and "Sales Order" in blob, blob
+    assert "ImportError" not in blob and "loaded" not in blob, blob
