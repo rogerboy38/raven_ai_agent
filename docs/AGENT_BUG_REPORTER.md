@@ -2,8 +2,10 @@
 
 Auto-detect and triage agent failures across every environment, file them
 in three places (Frappe Error Log, Help Desk ticket, GitHub issue on a
-private fork) with deduplication, secret redaction, severity-aware
-escalation, and auto-pause of bot autonomy on repeat failures.
+private fork) with deduplication, severity-aware escalation, and
+auto-pause of bot autonomy on repeat failures. A bug carries labels, a
+reference and an exception class only: no user, no query, no message and
+no traceback (see "What a bug carries").
 
 ## Why
 
@@ -16,9 +18,9 @@ actionable, reproducible record before anyone has to look for it.
 ```
 raven_ai_agent/bug_reporter/
 ├── __init__.py            # public API: capture()
-├── collector.py           # capture(), env tag, payload build, redaction
+├── collector.py           # capture(), env tag, payload build
 ├── fingerprint.py         # stable 8-hex dedup hash
-├── redactor.py            # secret + PII patterns
+├── redactor.py            # secret + PII patterns (exported; not on the capture path)
 ├── tasks.py               # async worker: upsert + dedup + alarms
 ├── setup.py               # bootstrap_forks() one-time helper
 └── destinations/
@@ -38,9 +40,54 @@ raven_ai_agent/bug_reporter/
    ↓ ───────────────► Reflection rejected after max_iters  → capture(severity=Medium)
 ```
 
-`capture()` runs **synchronously** but cheaply: redacts secrets, computes
-the fingerprint, calls `frappe.log_error()`, then enqueues the rest via
-`frappe.enqueue(..., queue='short', enqueue_after_commit=True)`.
+`capture()` runs **synchronously** but cheaply: computes the fingerprint,
+writes one Error Log row (through `raven_ai_agent.api.error_rows`), then
+enqueues the rest via `frappe.enqueue(..., queue='short',
+enqueue_after_commit=True)`. It never raises; when the reporter is off it
+returns `None` and does nothing.
+
+## What a bug carries
+
+`capture()` still accepts `user`, `query`, `result_text`, `expected`,
+`supervisor_meta` and `extra`, so no caller breaks, and never reads them.
+The exception passed in is read for its class and its module only, never
+for its message or traceback. Everything below is built from these values:
+
+| Value | Source |
+| --- | --- |
+| `fp` | 8-hex fingerprint of bot, intent, failure class, exception module and class, and a fixed summary word (never a message) |
+| `env` | `bug_reporter_environment` (or `RAVEN_ENV`, or a heuristic) |
+| `app` | the app the exception's module belongs to |
+| `severity`, `bot`, `intent`, `failure_class` | the caller's labels, first line only, at most 80 characters |
+| `ref` | the caller's ref (the one in the user's answer and the caller's own row), or a new 12-hex one |
+| `provider`, `model`, `status` | the caller's labels, or `-` |
+| `exception` | `{"type": "<exception class>"}`, or `-` when there is none |
+
+Where each value goes:
+
+- **Error Log row** (one per capture): title
+  `[Raven Bug:<severity>:<fp>:<env>] <bot>/<intent> — <exception class or failure class>`;
+  message lines `ref`, `provider`, `model`, `status`, `exception`, then
+  fingerprint, environment, app, severity, bot/intent, failure class;
+  reference `Raven Agent Bug` / `<fp>`.
+- **Queued payload** (`bug_reporter.tasks.publish_bug`, job name
+  `bug_reporter:<fp>`): exactly the keys of `collector.PAYLOAD_KEYS`:
+  `fp, env, app, severity, bot, intent, failure_class, ref, provider,
+  model, status, exception`. A payload queued by an older version may hold
+  more keys; the worker does not read them.
+- **Raven Agent Bug**: fingerprint, severity, environment, app, bot,
+  intent, failure class, first/last seen, occurrence count, and a summary
+  `<exception class or failure class>: ref: …; provider: …; model: …;
+  status: …; exception: …`.
+- **Raven Agent Bug Occurrence**: time, environment, exception class; the
+  same `ref/provider/model/status/exception` line in `exception_message`;
+  `user` and `query_excerpt` are written empty.
+- **GitHub issue**: title `[<env>][bug:<fp>] <bot>/<intent> — <exception
+  class or failure class>`; body lists the same labels and the five fields
+  (ref, provider, model, status, exception class), then the fork note;
+  labels `bug:auto-detected`, `sev:<severity>`, `env:<env>`, `bot:<bot>`.
+- **Help Desk ticket** (or Issue): an HTML table of the same labels and
+  five fields, and the GitHub link when there is one.
 
 The async worker:
 1. Upserts a `Raven Agent Bug` keyed by fingerprint.
@@ -78,7 +125,7 @@ All settings can be set in `site_config.json` (recommended for ops) or in
 | `bug_reporter_alarm1_users` | (empty) | Comma-separated emails for Alarm 1. |
 | `bug_reporter_alarm2_users` | (empty) | Comma-separated emails for Alarm 2. |
 | `bug_reporter_alarm3_users` | (empty) | Comma-separated emails for Alarm 3. |
-| `bug_reporter_redact_pii_on_github` | 0 (off) | When **on**, strip emails/phones/RFC/CURP from GitHub payload. Default off because rogerboy38bis is private. |
+| `bug_reporter_redact_pii_on_github` | 0 (off) | Read by no code path today: the payload carries no text to redact. |
 
 ## Per-environment setup
 
@@ -183,11 +230,13 @@ PYTHONPATH=. python3 raven_ai_agent/bug_reporter/tests/test_bug_reporter.py
 # All bug reporter smoke tests passed.
 ```
 
-13 tests cover: secret redaction (OpenAI / GitHub PAT / Bearer / JWT),
-PII redaction (email / phone / RFC / CURP), doc-ID preservation,
-password-key blanking, fingerprint stability across doc IDs, divergence
-on bot/failure-class, capture passthrough when disabled, and full
-capture flow with secret stripping.
+The tests cover the redactor's patterns (secrets, PII, doc-ID
+preservation, password-key blanking), fingerprint stability across doc IDs
+and its divergence on bot/failure class, capture passthrough when
+disabled, and the capture flow. `tests/test_t475_g2_bug_reporter.py`
+checks that the Error Log row, the queued payload, the Raven Agent Bug
+rows, the GitHub issue and the Help Desk ticket carry the labels and the
+five fields only.
 
 ## Frappe-native integration
 
@@ -222,10 +271,9 @@ sudo supervisorctl restart frappe-bench-web: frappe-bench-workers:
 
 ## PII redaction — Mexico-specific patterns
 
-The bug reporter pushes redacted payloads to **public** forks under
-`github.com/rogerboy38bis/<app>`. Because the operators run Frappe / ERPNext
-for Mexican customers, any payload may contain customer identity numbers,
-bank accounts, or tax IDs. The redactor (`raven_ai_agent/bug_reporter/redactor.py`)
+Since the payload carries no text (see "What a bug carries"), `capture()`
+no longer calls the redactor. `redact()` stays exported for any code that
+must publish text; the redactor (`raven_ai_agent/bug_reporter/redactor.py`)
 applies the patterns below **unconditionally** on every `redact()` call —
 they are not gated by the `strip_pii` flag.
 

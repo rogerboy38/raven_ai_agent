@@ -334,33 +334,15 @@ Return ONLY valid JSON, no additional text:"""
         return "\n".join(lines)
     
     def _call_llm(self, prompt: str) -> str:
-        """Call LLM endpoint - uses existing configuration"""
-        
-        # Try to get LLM settings from Frappe
-        try:
-            settings = frappe.get_doc("Raven AI Settings")
-            provider = settings.get("default_provider", "openai")
-            
-            if provider == "openai":
-                import openai
-                api_key = settings.get_password("openai_api_key") if hasattr(settings, "get_password") else None
-                if api_key:
-                    openai.api_key = api_key
-                    
-                    response = openai.ChatCompletion.create(
-                        model="gpt-3.5-turbo",
-                        messages=[{"role": "user", "content": prompt}],
-                        temperature=0.1,
-                        max_tokens=500,
-                    )
-                    return response.choices[0].message.content
-                    
-        except Exception as e:
-            app_logger().warning(f"[IntentResolver] OpenAI call failed: {type(e).__name__}")
-        
-        # Fallback: simple rule-based resolution if LLM unavailable
+        """The rule-based resolution of ``prompt`` (TASKS-493 A11).
+
+        The LLM branch that stood here (the pre-1.0 ``openai.ChatCompletion``
+        API on a "Raven AI Settings" document, outside the providers as set
+        and the retry helper) is deleted; only the rule-based fallback is
+        left.
+        """
         return self._fallback_resolution(prompt)
-    
+
     def _fallback_resolution(self, prompt: str) -> str:
         """
         Fallback resolution when LLM is unavailable.

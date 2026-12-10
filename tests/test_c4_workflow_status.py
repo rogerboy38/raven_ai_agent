@@ -101,8 +101,9 @@ class TestTrackDefangPins(unittest.TestCase):
     def test_c4_05_command_router_defanged(self):
         self._assert_defanged("api/command_router.py")
 
-    def test_c4_06_handlers_base_defanged(self):
-        self._assert_defanged("api/handlers/base.py")
+    def test_c4_06_handlers_base_deleted(self):
+        # TASKS-493 A11: api/handlers/base.py had no importer and is deleted.
+        self.assertFalse(os.path.exists(os.path.join(APP_ROOT, "api", "handlers", "base.py")))
 
 
 if __name__ == "__main__":

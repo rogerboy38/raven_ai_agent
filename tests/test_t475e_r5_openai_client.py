@@ -3,8 +3,8 @@
 Every OpenAI SDK client the app builds goes through
 ``providers/openai_client.build_client``: the OpenAI chat provider and the
 embeddings of ``utils/vector_store`` (OpenAI's fixed URL), DeepSeek (its
-fixed URL), Ollama (``ollama_base_url`` from AI Agent Settings) and the
-unused ``api/handlers/base.BaseMixin``. The key and base URL are explicit;
+fixed URL) and Ollama (``ollama_base_url`` from AI Agent Settings); the
+unused ``api/handlers/base.BaseMixin`` is deleted (TASKS-493 A11). The key and base URL are explicit;
 what the installed SDK (2.44.0) reads from the environment for omitted
 arguments (organization, project, admin key, webhook secret, custom
 headers) is dropped.
@@ -151,16 +151,11 @@ def test_ollama_uses_the_configured_url(env):
     assert req.url.port == 18081
 
 
-def test_the_unused_base_mixin(env, monkeypatch):
-    from raven_ai_agent.api.handlers import base
+def test_the_unused_base_mixin_is_deleted():
+    # TASKS-493 A11: it had no importer.
+    import importlib.util
 
-    monkeypatch.setattr(base, "OpenAI", openai.OpenAI)
-    monkeypatch.setattr(
-        base.BaseMixin, "_get_settings", lambda self: {"openai_api_key": KEY}
-    )
-    mixin = base.BaseMixin("user-one")
-    assert str(mixin.client.base_url).rstrip("/") == OPENAI_URL
-    assert mixin.client.api_key == KEY
+    assert importlib.util.find_spec("raven_ai_agent.api.handlers.base") is None
 
 
 class TestBuildClient:

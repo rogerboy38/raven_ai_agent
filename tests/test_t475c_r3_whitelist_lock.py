@@ -257,18 +257,10 @@ SPLITS = {
             "api/command_router.py",
             "import submit_bom_creator_internal as submit_bom_creator",
         ),
-        (
-            "api/handlers/base.py",
-            "import submit_bom_creator_internal as submit_bom_creator",
-        ),
     ],
     "raven_ai_agent.agents.bom_creator_agent:create_bom_for_batch": [
         (
             "api/command_router.py",
-            "import create_bom_for_batch_internal as create_bom_for_batch",
-        ),
-        (
-            "api/handlers/base.py",
             "import create_bom_for_batch_internal as create_bom_for_batch",
         ),
     ],
