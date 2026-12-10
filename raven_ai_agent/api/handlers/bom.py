@@ -124,6 +124,12 @@ class BOMMixin:
                 
                 # Force fix specific BOM
                 if "force" in query_lower and bom_match:
+                    # TASKS-493 R3: a raw SQL write; System Manager only, as
+                    # the REST api_force_fix_bom (TASKS-475d ruling 1).
+                    from raven_ai_agent.api import agent_role
+
+                    if not agent_role.is_system_manager():
+                        return {"success": False, "error": agent_role.SYSTEM_MANAGER_REFUSAL}
                     bom_name = bom_match.group(1)
                     label_match = re.search(r'label\s+(LBL[^\s]+)', query, re.IGNORECASE)
                     if label_match:
