@@ -325,7 +325,8 @@ def vector_search(user: str, query: str, limit: int = 5) -> List[Dict]:
     if answer is not None:
         return answer
     try:
-        return store.search_similar(user, query, limit=int(limit))
+        # TASKS-493 A6: the session user unless System Manager
+        return store.search_similar(agent_role.own_user(user), query, limit=int(limit))
     except EmbeddingFailed as exc:
         return _embedding_failed_answer(exc)
 
@@ -348,7 +349,10 @@ def store_with_embedding(
     if answer is not None:
         return answer
     try:
-        return store.store_memory_with_embedding(user, content, importance, memory_type, source)
+        # TASKS-493 A6: never filed under another user's name
+        return store.store_memory_with_embedding(
+            agent_role.own_user(user), content, importance, memory_type, source
+        )
     except EmbeddingFailed as exc:
         return _embedding_failed_answer(exc)
 
@@ -365,7 +369,7 @@ def backfill_embeddings(user: str = None) -> Dict:
     if answer is not None:
         return answer
     try:
-        count = store.update_missing_embeddings(user)
+        count = store.update_missing_embeddings(agent_role.own_user(user))  # TASKS-493 A6
     except EmbeddingFailed as exc:
         return _embedding_failed_answer(exc)
     return {"updated": count}
@@ -381,4 +385,4 @@ def find_duplicate_memories(user: str) -> List[Dict]:
     store, answer = _store_or_answer()
     if answer is not None:
         return answer
-    return store.find_duplicates(user)
+    return store.find_duplicates(agent_role.own_user(user))  # TASKS-493 A6

@@ -326,7 +326,7 @@ def enhanced_search(user: str, query: str, limit: int = 10,
     off = _switched_off()  # TASKS-472, second read, finding 3
     if off is not None:
         return off
-    search = EnhancedSearch(user=user)
+    search = EnhancedSearch(user=agent_role.own_user(user))  # TASKS-493 A6
     return search.search_with_scoring(query, limit, min_confidence)
 
 
@@ -341,7 +341,7 @@ def semantic_search_api(user: str, query: str, limit: int = 5) -> List[Dict]:
     if off is not None:
         return off
     from raven_ai_agent.api import ai_settings
-    search = EnhancedSearch(user=user)
+    search = EnhancedSearch(user=agent_role.own_user(user))  # TASKS-493 A6
     try:
         return search.semantic_search(query, limit)
     except ai_settings.AISettingsUnavailable as exc:  # TASKS-475e ruling 4

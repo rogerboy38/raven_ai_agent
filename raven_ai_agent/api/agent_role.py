@@ -268,6 +268,17 @@ def require_create(doctype: str) -> None:
         refuse(CREATE_REFUSAL.format(doctype=doctype))
 
 
+def own_user(user):
+    """TASKS-493 A6: whose memory or search a caller-supplied ``user`` may
+    mean. A System Manager gets ``user`` as given (None stays None: every
+    user, where the function allows it). Anyone else gets the session user
+    whatever they passed: the argument is ignored, without an error. Roles
+    that cannot be read count as not a System Manager."""
+    if is_system_manager():
+        return user
+    return session_user()
+
+
 # TASKS-490 review 6: the refusal sentence per permission type.
 _REFUSALS = {"read": READ_REFUSAL, "write": WRITE_REFUSAL, "submit": SUBMIT_REFUSAL}
 
