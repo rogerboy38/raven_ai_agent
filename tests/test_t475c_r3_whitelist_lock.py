@@ -494,11 +494,17 @@ class TestSplits:
             assert inner not in walked
             assert not _calls_agent_role(fn), f"{inner} checks a role"
             # the entry checks, then hands over to the inner function
+            # (TASKS-490 A9, VM3 479 m2: a document check may follow the
+            # role check; every statement before the return is an
+            # agent_role check)
             [entry_fn] = [n for n in defs[entry]]
             body = _body_after_docstring(entry_fn)
-            assert len(body) == 2, entry
-            assert isinstance(body[1], ast.Return)
-            call = body[1].value
+            assert len(body) >= 2, entry
+            for stmt in body[:-1]:
+                assert isinstance(stmt, ast.Expr), entry
+                assert ast.unparse(stmt).startswith("agent_role.require_"), entry
+            assert isinstance(body[-1], ast.Return)
+            call = body[-1].value
             assert isinstance(call, ast.Call) and getattr(call.func, "id", None) == (
                 entry.split(":")[1] + "_internal"
             ), entry
