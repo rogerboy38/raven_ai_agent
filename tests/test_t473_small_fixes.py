@@ -283,7 +283,10 @@ class TestIotRepliesComeFromTheIotBot:
         inserted = [
             c.args[0]
             for c in fm.get_doc.call_args_list
-            if c.args and isinstance(c.args[0], dict)
+            if c.args
+            and isinstance(c.args[0], dict)
+            # TASKS-490 A7: the @iot call's audit row is a dict too
+            and c.args[0].get("doctype") == "Raven Message"
         ]
         assert [d["bot"] for d in inserted] == ["iot_sensor_bot"]
         assert fm.local.message_log == [{"message": "earlier note"}]
