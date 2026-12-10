@@ -273,10 +273,17 @@ def own_user(user):
     mean. A System Manager gets ``user`` as given (None stays None: every
     user, where the function allows it). Anyone else gets the session user
     whatever they passed: the argument is ignored, without an error. Roles
-    that cannot be read count as not a System Manager."""
+    that cannot be read count as not a System Manager.
+
+    TASKS-493 R6: fails closed. A session user that cannot be read, or is
+    Guest, is refused (403) before anything else: the answer is never None
+    ("every user") for want of a caller."""
+    caller = session_user()
+    if caller is None or caller == "Guest":
+        refuse(ROLE_REFUSAL)
     if is_system_manager():
         return user
-    return session_user()
+    return caller
 
 
 # TASKS-490 review 6: the refusal sentence per permission type.

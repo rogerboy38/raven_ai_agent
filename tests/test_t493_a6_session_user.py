@@ -7,7 +7,8 @@ unless the caller is a System Manager.
 User (not System Manager) the ``user`` argument is ignored (no error) and
 the session user is used; ``store_with_embedding`` can no longer file a row
 under another user's name. A System Manager's ``user`` is used as given
-(``backfill_embeddings`` with none: every user, as before).
+(``backfill_embeddings`` with none: every user, as before). TASKS-493 R6:
+with no session user, or Guest, every one of them is refused (403).
 
 The store and the search class are replaced by recorders; the switch and the
 settings checks are stubbed. DB-free, no provider, no network.
@@ -111,3 +112,60 @@ def test_unreadable_roles_count_as_not_a_system_manager(fx, monkeypatch):
     from raven_ai_agent.api import agent_role
 
     assert agent_role.own_user(OTHER) == ME
+
+
+# --- TASKS-493 R6: own_user fails closed ------------------------------------
+NO_CALLER = [None, "", "Guest"]
+
+
+@pytest.mark.parametrize("roles", [["AI Agent User"], ["System Manager"]])
+@pytest.mark.parametrize("caller", NO_CALLER)
+@pytest.mark.parametrize("arg", [None, OTHER])
+def test_backfill_without_a_caller_is_refused_and_touches_nothing(fx, monkeypatch, roles, caller, arg):
+    """Never None ("every user") for want of a session user."""
+    import frappe
+
+    fx.roles["now"] = roles
+    monkeypatch.setattr(frappe, "session", types.SimpleNamespace(user=caller), raising=False)
+    with pytest.raises(frappe.PermissionError):
+        fx.vs.backfill_embeddings(arg)
+    assert fx.store.update_missing_embeddings.call_count == 0
+
+
+def test_backfill_with_an_unreadable_session_is_refused(fx, monkeypatch):
+    import frappe
+
+    class Broken:
+        @property
+        def user(self):
+            raise RuntimeError("no session")
+
+    monkeypatch.setattr(frappe, "session", Broken(), raising=False)
+    with pytest.raises(frappe.PermissionError):
+        fx.vs.backfill_embeddings(None)
+    assert fx.store.update_missing_embeddings.call_count == 0
+
+
+@pytest.mark.parametrize("name", NAMES)
+@pytest.mark.parametrize("caller", NO_CALLER)
+def test_every_function_without_a_caller_is_refused(fx, monkeypatch, name, caller):
+    import frappe
+
+    monkeypatch.setattr(frappe, "session", types.SimpleNamespace(user=caller), raising=False)
+    call, _ = _calls(fx)[name]
+    with pytest.raises(frappe.PermissionError):
+        call(OTHER)
+    assert fx.made == [] and not fx.store.method_calls
+
+
+@pytest.mark.parametrize("caller", NO_CALLER)
+def test_own_user_never_answers_none_for_want_of_a_caller(fx, monkeypatch, caller):
+    import frappe
+
+    from raven_ai_agent.api import agent_role
+
+    monkeypatch.setattr(frappe, "session", types.SimpleNamespace(user=caller), raising=False)
+    for roles in (["AI Agent User"], ["System Manager"], []):
+        fx.roles["now"] = roles
+        with pytest.raises(frappe.PermissionError):
+            agent_role.own_user(None)
