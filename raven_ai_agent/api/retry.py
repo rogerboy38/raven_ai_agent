@@ -55,10 +55,12 @@ read of the socket); they are not a wall-clock cap on an attempt: a
 server that keeps sending bytes slowly can hold one attempt past the read
 timeout. The episode's deadline bounds when the next attempt may start.
 
-TASKS-493 A8: no attempt starts once the episode's deadline has passed
-(a later ``call`` in a spent episode raises ``BudgetSpent`` at once), and a
-fallback provider is asked only with ``MIN_ATTEMPT_BUDGET`` left
-(``require_room``). A name lookup runs before the connect timeout starts and
+TASKS-493 A8: the first ``call`` in an episode always gets its first
+attempt, whatever the clock says; after that, once the episode's deadline
+has passed, no attempt starts (a later ``call`` in a spent episode raises
+``BudgetSpent`` at once; a retry needs ``MIN_ATTEMPT_BUDGET`` left after its
+backoff), and a fallback provider is asked only with ``MIN_ATTEMPT_BUDGET``
+left (``require_room``). A name lookup runs before the connect timeout starts and
 is not bounded by it; the budget is set so that the worst case stays under
 the web limit (``LOOKUP_ALLOWANCE``): the last attempt starts before the
 deadline and ends by deadline + its lookup + its connect, i.e. at most
@@ -437,8 +439,9 @@ def call(fn, settings=None, retries=None, retryable=None):
     re-raised carrying ``_raven_attempts`` (this call's attempt count).
 
     TASKS-493 A8: ``retryable(exc)``, when given, replaces ``is_retryable``
-    (the relay narrows it); in an episode whose deadline has passed no
-    attempt starts (``BudgetSpent``)."""
+    (the relay narrows it). The first call in an episode always gets its
+    first attempt; a later call in an episode whose deadline has passed
+    starts none (``BudgetSpent``)."""
     retryable_of = retryable or is_retryable
     if retries is None:
         retries = (

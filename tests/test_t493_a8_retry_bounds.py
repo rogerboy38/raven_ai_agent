@@ -76,6 +76,36 @@ def test_relay_retries(name):
     assert openai_webhook.relay_retryable(RETRIED[name]()) is True
 
 
+def _tls_under_a_connect_timeout():
+    """requests' ConnectTimeout over urllib3's MaxRetryError whose reason is
+    urllib3's SSLError (a TLS handshake that ran out of time): the top is a
+    timeout, the TLS failure is two links down."""
+    inner = urllib3.exceptions.SSLError(ssl.SSLError(1, "x"))
+    return requests.exceptions.ConnectTimeout(urllib3.exceptions.MaxRetryError(None, "/", reason=inner))
+
+
+def _tls_as_cause_of_a_connect_error():
+    """httpx's shape of a TLS failure: ConnectError raised from ssl.SSLError."""
+    try:
+        try:
+            raise ssl.SSLError(1, "x")
+        except ssl.SSLError as tls:
+            raise httpx.ConnectError("x") from tls
+    except httpx.ConnectError as exc:
+        return exc
+
+
+@pytest.mark.parametrize("make", [_tls_under_a_connect_timeout, _tls_as_cause_of_a_connect_error])
+def test_relay_walks_the_chain_for_tls(make):
+    """TASKS-493 R7 (I5): an SSLError below the top is still TLS."""
+    from raven_ai_agent.api import openai_webhook, retry
+
+    exc = make()
+    assert "SSLError" not in {c.__name__ for c in type(exc).__mro__}
+    assert retry.is_retryable(exc) is True  # the shared rule would retry it
+    assert openai_webhook.relay_retryable(exc) is False
+
+
 def test_the_shared_rule_alone_retries_requests_tls():
     """Why the relay narrows it: is_retryable takes requests' SSLError as an
     open failure (it cannot tell a handshake from a failure after open)."""
@@ -267,7 +297,9 @@ def test_call_llm_fallback_needs_the_floor(fl, monkeypatch, cost, asked):
 
 def _one_web_request(outcome, lookup, retries, calls=4):
     """Default, fallback, then further provider calls, in one web episode;
-    every attempt costs ``lookup`` then fails the ``outcome`` way."""
+    every attempt costs ``lookup`` then fails the ``outcome`` way. A read
+    timeout comes after a connect that took its whole connect timeout
+    (TASKS-493 R7: the connect phase is part of a read-timeout attempt)."""
     from raven_ai_agent.api import retry
 
     c = Clock()
@@ -281,6 +313,7 @@ def _one_web_request(outcome, lookup, retries, calls=4):
         if outcome == "connect timeout":
             c.t += attempt.connect
             raise httpx.ConnectTimeout("x")
+        c.t += attempt.connect
         c.t += min(600.0, attempt.read)
         raise httpx.ReadTimeout("x")
 
@@ -353,6 +386,29 @@ def test_consolidation_stops_when_the_budget_is_spent(cons, fl, monkeypatch):
     assert "users not reached: 1" in row["message"]
     for user in ("user-1", "user-2", "user-3"):
         assert user not in row["title"] + row["message"]
+
+
+def test_consolidation_keeps_the_15_s_floor(cons, fl, monkeypatch):
+    """TASKS-493 R7 (I4): with 10 s left, under MIN_ATTEMPT_BUDGET but above
+    zero, the next user is not started."""
+    from raven_ai_agent.api import retry
+
+    agent, llm_call = cons
+    c = Clock()
+    asked = []
+
+    def call_llm(settings, messages, **kw):
+        asked.append(1)
+        c.t += 40.0
+        raise llm_call.ProviderCallFailed("r", ["timeout"])
+
+    monkeypatch.setattr(llm_call, "call_llm", call_llm)
+    with retry.episode(budget=90, clock=c, sleep=c.sleep):
+        out = agent.run_consolidation()
+    assert 0 < 90 - c.t < retry.MIN_ATTEMPT_BUDGET
+    assert out["status"] == "budget_spent"
+    assert (out["users_processed"], out["users_not_reached"]) == (2, 1)
+    assert len(asked) == 2
 
 
 def test_consolidation_without_an_episode_runs_every_user(cons, fl, monkeypatch):
