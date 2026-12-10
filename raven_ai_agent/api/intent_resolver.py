@@ -317,7 +317,7 @@ Return ONLY valid JSON, no additional text:"""
                 app_logger().info(
                     f"[IntentResolver] {len(raw_text)} chars -> a command of "
                     f"{len(str(result['resolved_command']))} chars "
-                    f"(conf={result.get('confidence', 0)})"  # TASKS-493 R5: no intent text
+                    f"(conf={result.get('confidence', 0)}, intent={result.get('intent')})"
                 )
             
             return result

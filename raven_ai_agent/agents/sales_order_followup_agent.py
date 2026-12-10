@@ -515,7 +515,7 @@ class SalesOrderFollowupAgent:
                     value = getattr(qt, field)
                     if value:
                         setattr(so, field, value)
-                        app_logger().info("Raven AI: Copied a header field")  # TASKS-493 R5: no fieldname
+                        app_logger().info(f"Raven AI: Copied header field {field}")
             
             # 3. COPY PAYMENT TERMS
             if hasattr(qt, 'payment_schedule') and qt.payment_schedule:
@@ -721,7 +721,7 @@ class SalesOrderFollowupAgent:
                         if frappe.db.exists("Address", qt_value):
                             setattr(so, so_field, qt_value)
                             fixed_count += 1
-                            app_logger().info("Raven AI: Copied an address field (exact match)")  # TASKS-493 R5
+                            app_logger().info(f"Raven AI: Copied {so_field} (exact match)")
                         else:
                             # Intelligent fallback: find address by customer and type
                             address_type = "Billing" if "billing" in qt_field.lower() else "Shipping"
@@ -729,17 +729,17 @@ class SalesOrderFollowupAgent:
                             if fallback_addr:
                                 setattr(so, so_field, fallback_addr)
                                 fixed_count += 1
-                                app_logger().info("Raven AI: Copied an address field (intelligent fallback for a missing address)")  # TASKS-493 R5
+                                app_logger().info(f"Raven AI: Copied {so_field} (intelligent fallback for a missing address)")
                             else:
                                 # Last resort: find ANY address for customer
                                 any_address = self._find_address_for_customer(so.customer, "")
                                 if any_address:
                                     setattr(so, so_field, any_address)
                                     fixed_count += 1
-                                    app_logger().warning("Raven AI: Used any address of the customer for an address field (original not found)")  # TASKS-493 R5
+                                    app_logger().warning(f"Raven AI: Used any address of the customer for {so_field} (original not found)")
                                 else:
                                     # No valid address found - CLEAR the field to avoid ERPNext validation error
-                                    app_logger().warning(f"Raven AI: {so.name}: no address found for the customer, clearing an invalid address field")  # TASKS-493 R5
+                                    app_logger().warning(f"Raven AI: {so.name}: no address found for the customer, clearing invalid {so_field}")
                                     # Don't set invalid address - just leave it blank
             else:
                 app_logger().info(f"Raven AI: SO {so_name} is submitted, skipping address updates")
@@ -786,7 +786,7 @@ class SalesOrderFollowupAgent:
                             if not current_value or not str(current_value).strip():
                                 setattr(so_item, field, qt_value)
                                 fixed_count += 1
-                                app_logger().info(f"Raven AI: Copied an item field for {so_item.item_code}")  # TASKS-493 R5
+                                app_logger().info(f"Raven AI: Copied {field} for {so_item.item_code}")
                     
                     # Copy TDS fields with explicit mapping
                     for qt_field, so_field in tds_field_mapping.items():
@@ -796,7 +796,7 @@ class SalesOrderFollowupAgent:
                             if not current_value or not str(current_value).strip():
                                 setattr(so_item, so_field, qt_value)
                                 fixed_count += 1
-                                app_logger().info(f"Raven AI: Copied a TDS field for {so_item.item_code}")  # TASKS-493 R5
+                                app_logger().info(f"Raven AI: Copied TDS {so_field} from {qt_field} for {so_item.item_code}")
             
             # Save if there are changes (only for draft SOs)
             if so.docstatus == 0:

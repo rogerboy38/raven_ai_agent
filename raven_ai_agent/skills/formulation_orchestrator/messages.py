@@ -399,7 +399,7 @@ class AgentChannel:
         # Also log to Frappe logger for debugging
         app_logger().debug(
             f"[AgentChannel] {message.source_agent} -> {message.target_agent}: "
-            f"({message.message_type.name})"  # TASKS-493 R5: no action text
+            f"{message.action} ({message.message_type.name})"
         )
     
     @classmethod

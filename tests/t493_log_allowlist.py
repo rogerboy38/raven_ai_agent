@@ -43,9 +43,17 @@ expression is SAFE when it is built only from:
    TASKS-493 R5: an identifier containing one of ``DENY_PARTS`` (secrets,
    source code, free text) is safe only by ``SAFE_IDS``, a count suffix
    (``COUNT_SUFFIXES``) or a prefix rule, never by another suffix; the generic
-   result words (failed, missing, expected, actual, created, updated, fixed,
-   event, intent, action, field, ...) are not in ``SAFE_IDS``: such values
-   are logged only through ``len()`` or a count;
+   count and status-of-value words (failed, missing, expected, actual,
+   created, updated, fixed, skipped, deleted, processed, ...) and ``sender``
+   are not in ``SAFE_IDS``: such values are logged only through ``len()`` or
+   a count.
+   KNOWN LIMIT (TASKS-493 R10): the route and status words (``intent``,
+   ``action``, ``event``, ``state``, ``kind``, ``handler``, ``field`` and
+   the ``_field`` suffix; values from a closed set in code) and the
+   count-suffix names (``supplier_len``) are trusted BY NAME. The detector
+   reads no data flow: ``intent = request_value`` or
+   ``supplier_len = supplier_name`` followed by a log of that name passes.
+   ``test_the_known_limits_pass`` pins both, so a change to that is seen;
 5b. an ALL_CAPS NAME (not an attribute) only when every binding of it in the
    module is a module-level assignment of a literal (``ast.literal_eval``
    accepts it): a constant set in code. A local or an attribute is not;
@@ -84,16 +92,16 @@ SAFE_IDS = {
     "message_name", "channel_id", "channel", "request_id", "job_id", "ref", "refs",
     "error_ref", "trace_id", "folio", "so_name", "si_name", "dn_name", "qtn_name",
     "bom_name", "wo_name", "po_name", "pe_name", "doc_name", "item_code",
-    "batch_no", "batch_id", "serial_no", "fieldname", "fieldnames",
+    "batch_no", "batch_id", "serial_no", "fieldname", "fieldnames", "field",
     "quotation_name", "golden_number", "room", "year", "dt", "event_name",
     "source_name", "job_name", "script_name",
     # the user id
     "user", "owner", "session_user", "modified_by",
     # route, status and label words
-    "status", "status_code", "http_status", "docstatus", "route",
-    "stage", "mode", "level", "method", "method_name",
-    "event_type", "message_type", "source_agent", "target_agent",
-    "agent", "agent_name", "skill", "skill_name", "skill_id",
+    "status", "status_code", "http_status", "docstatus", "route", "intent",
+    "action", "stage", "state", "mode", "level", "kind", "method", "method_name",
+    "event", "event_type", "message_type", "source_agent", "target_agent",
+    "agent", "agent_name", "skill", "skill_name", "skill_id", "handler",
     "bot", "bot_name", "provider", "provider_name", "model", "model_name",
     "cause", "success", "ok", "enabled", "confidence", "tier", "phase",
     "module", "job_name", "queue", "lang", "language", "fmt", "scheme",
@@ -118,7 +126,7 @@ SAFE_SUFFIXES = (
     "_id", "_ids", "_count", "_len", "_length", "_ms", "_s", "_sec", "_secs",
     "_seconds", "_status", "_code", "_doctype", "_idx", "_ref", "_total",
     "_size", "_num", "_n", "_attempts", "_retries", "_elapsed", "_latency",
-    "_flag", "_enabled", "_ok", "_mode", "_currency", "_weight",
+    "_flag", "_enabled", "_ok", "_mode", "_field", "_currency", "_weight",
     "_time", "_serial", "_path", "_prefix",
     "_minutes", "_port", "_strategy", "_provider", "_model", "_date",
 )

@@ -26,6 +26,8 @@ import ast
 import os
 import re
 
+import pytest
+
 import t493_log_allowlist as allow
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -92,15 +94,14 @@ POSITIVES = [
 # TASKS-493 R5: each generic word alone (a name, an attribute, a key), and
 # each suffix-matched identifier with a secret or free-text stem.
 GENERIC = ["failed", "missing", "expected", "actual", "created", "updated", "fixed",
-           "skipped", "deleted", "processed", "inserted", "event", "intent", "action",
-           "field", "usage", "tokens", "state", "kind", "handler", "sender", "waited"]
+           "skipped", "deleted", "processed", "inserted", "usage", "tokens", "sender", "waited"]
 POSITIVES += [f'app_logger().info(f"{{{w}}}")' for w in GENERIC]
 POSITIVES += [f'app_logger().info(f"{{x.{w}}}")' for w in GENERIC]
 POSITIVES += [f'app_logger().info(d["{w}"])' for w in GENERIC]
 POSITIVES += [f'app_logger().info(r.get("{w}"))' for w in GENERIC]
 POSITIVES += [f'app_logger().info(f"{{{w}}}")' for w in
               ("source_code", "auth_code", "session_id", "api_key_id", "body_status",
-               "query_field", "text_ref", "message_id_secret_code", "verification_code")]
+               "query_ref", "text_ref", "message_id_secret_code", "verification_code")]
 
 
 def test_the_detector_flags_every_positive():
@@ -156,6 +157,47 @@ def test_sources_cover_every_file_but_the_declared_test_files():
     assert len(scanned) == len(set(scanned))
     assert set(scanned) == walked
     assert any(r.startswith("agents" + os.sep) for r in scanned)
+
+
+# TASKS-493 R10: route and status words (a closed set in code) are trusted
+# by name, as are count-suffix names; the detector reads no data flow.
+ROUTE_WORDS = ["intent", "action", "event", "state", "kind", "handler", "field", "addr_field", "so_field"]
+KNOWN_LIMITS = [
+    'def f(request):\n    intent = request.get("q")\n    app_logger().info(f"{intent}")',
+    'def f(supplier_name):\n    supplier_len = supplier_name\n    app_logger().info(f"{supplier_len}")',
+]
+
+
+def test_route_and_status_words_are_trusted_by_name():
+    for w in ROUTE_WORDS:
+        for src in (f'app_logger().info(f"{{{w}}}")', f'app_logger().info(f"{{x.{w}}}")',
+                    f'app_logger().info(d["{w}"])'):
+            assert allow.findings("x.py", ast.parse(src)) == [], src
+
+
+def test_the_known_limits_pass():
+    """Documented, not wanted: a request value bound to a trusted name."""
+    for src in KNOWN_LIMITS:
+        assert allow.findings("x.py", ast.parse(src)) == [], src
+
+
+@pytest.mark.parametrize("name,exempt", [
+    ("test_x.py", True), ("tests.py", True), ("testing_tools.py", False),
+    ("tests_util.py", False), ("test.py", False), ("tasks.py", False), ("latest.py", False),
+])
+def test_only_the_declared_test_file_names_are_exempt(name, exempt):
+    assert allow.is_test_file(name) is exempt
+
+
+def test_a_testing_module_is_scanned(tmp_path):
+    """TASKS-493 R10 (the reader's S19): a production module whose name only
+    starts with "test" is walked and its log lines are checked."""
+    pkg = tmp_path / "pkg"
+    pkg.mkdir()
+    (pkg / "testing_tools.py").write_text('app_logger().info(f"{query}")\n', encoding="utf-8")
+    (pkg / "test_x.py").write_text('app_logger().info(f"{query}")\n', encoding="utf-8")
+    assert [rel for rel, _ in allow.sources(str(pkg))] == ["testing_tools.py"]
+    assert len(allow.scan_package(str(pkg))) == 1
 
 
 def test_operator_tools_exist():

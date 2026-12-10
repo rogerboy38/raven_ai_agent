@@ -217,7 +217,7 @@ class RealtimeClient:
             try:
                 handler(data)
             except Exception as e:
-                logger.error(f"Error in an event handler: {type(e).__name__}")  # TASKS-493 R5
+                logger.error(f"Error in event handler for {event}: {type(e).__name__}")
     
     def connect(self) -> bool:
         """
@@ -290,7 +290,7 @@ class RealtimeClient:
             bool: True if emit successful
         """
         if not self._sio or self._state != ConnectionState.CONNECTED:
-            logger.warning("Cannot emit an event: not connected")  # TASKS-493 R5
+            logger.warning(f"Cannot emit {event}: not connected")
             return False
             
         try:
@@ -304,7 +304,7 @@ class RealtimeClient:
                 self._sio.emit(event, payload)
             return True
         except Exception as e:
-            logger.error(f"Failed to emit an event: {type(e).__name__}")  # TASKS-493 R5
+            logger.error(f"Failed to emit {event}: {type(e).__name__}")
             return False
     
     def join_room(self, room: str) -> bool:
