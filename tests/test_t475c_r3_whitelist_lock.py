@@ -845,6 +845,9 @@ class TestInternalCallersWithoutTheRole:
             opp.move_stage("OPP-1", "Wibble")
 
     def test_the_migration_chat_command_compares_a_folio(self, monkeypatch):
+        # TASKS-493 R11: the chat command is System Manager only now (it was
+        # pinned as reading no roles): refused without the role, the fixer
+        # untouched; a System Manager gets the comparison.
         rec, reads, _ = _recording_frappe(roles=[])
         api = _import_fresh(
             monkeypatch, rec, "raven_ai_agent.skills.migration_fixer.api"
@@ -853,12 +856,18 @@ class TestInternalCallersWithoutTheRole:
         fixer.load_foxpro_json.return_value = None
         fixer.get_quotation_by_folio.return_value = None
         monkeypatch.setattr(api, "MigrationFixer", lambda: fixer)
-        del reads[:]
-        out = api.handle_migration_command("compare folio 00752")
-        assert "Comparison for Folio 00752" in out
-        assert "get_roles" not in reads
+        with pytest.raises(_PermissionError):
+            api.handle_migration_command("compare folio 00752")
+        assert fixer.mock_calls == []
         with pytest.raises(_PermissionError):
             api.compare_folio("00752")
+        rec, reads, _ = _recording_frappe(roles=[SM])
+        api = _import_fresh(
+            monkeypatch, rec, "raven_ai_agent.skills.migration_fixer.api"
+        )
+        monkeypatch.setattr(api, "MigrationFixer", lambda: fixer)
+        out = api.handle_migration_command("compare folio 00752")
+        assert "Comparison for Folio 00752" in out
 
     def test_the_migration_chat_command_reports(self, monkeypatch):
         rec, reads, _ = _recording_frappe(roles=[])
@@ -868,9 +877,18 @@ class TestInternalCallersWithoutTheRole:
         fixer = MagicMock()
         fixer.generate_report.return_value = "REPORT"
         monkeypatch.setattr(api, "MigrationFixer", lambda: fixer)
-        assert api.handle_migration_command("migration report 2025") == "REPORT"
+        # TASKS-493 R11: refused without System Manager, as the REST twin
+        with pytest.raises(_PermissionError):
+            api.handle_migration_command("migration report 2025")
+        assert fixer.generate_report.call_count == 0
         with pytest.raises(_PermissionError):
             api.get_migration_report(2025)
+        rec, reads, _ = _recording_frappe(roles=[SM])
+        api = _import_fresh(
+            monkeypatch, rec, "raven_ai_agent.skills.migration_fixer.api"
+        )
+        monkeypatch.setattr(api, "MigrationFixer", lambda: fixer)
+        assert api.handle_migration_command("migration report 2025") == "REPORT"
 
     def test_the_lead_hooks_use_the_inner_tools(self, monkeypatch):
         rec, reads, _ = _recording_frappe(roles=[])

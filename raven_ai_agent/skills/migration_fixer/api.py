@@ -221,7 +221,12 @@ def handle_migration_command(query: str) -> Optional[str]:
         - "compare folio 00752"
         - "migration report"
         - "migration report 2025"
+
+    TASKS-493 R11: System Manager only, as every REST function of this
+    module (``fix folio ... confirm`` writes). Not routed today (the skill
+    registry uses ``SKILL_CLASS``), but exported.
     """
+    agent_role.require_system_manager()  # TASKS-493 R11
     query_lower = query.lower().strip()
     
     # Scan commands

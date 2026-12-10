@@ -101,3 +101,34 @@ def test_through_the_skill_router(world):
     state["roles"] = ["System Manager"]
     router.route("fix folio 00752 confirm")
     assert calls == ["fix_quotation"]
+
+
+# --- TASKS-493 R11: the exported chat handler of api.py -----------------------
+@pytest.mark.parametrize("query,fn", [
+    ("fix folio 00752 confirm", "fix_folio"),
+    ("scan migration 2024", "scan_migration"),
+    ("compare folio 00752", "compare_folio_internal"),
+    ("migration report 2025", "MigrationFixer"),
+])
+def test_handle_migration_command_is_system_manager_only(world, monkeypatch, query, fn):
+    import frappe
+
+    from raven_ai_agent.skills.migration_fixer import api
+
+    state, _, sql = world
+    seen = []
+
+    def spy(*a, **k):
+        seen.append(fn)
+        return MagicMock(generate_report=lambda **kw: "R") if fn == "MigrationFixer" else (
+            {"error": "x"} if fn == "compare_folio_internal" else "done")
+
+    monkeypatch.setattr(api, fn, spy)
+    for roles in (["AI Agent User"], [], ["Accounts Manager"]):
+        state["roles"] = roles
+        with pytest.raises(frappe.PermissionError):
+            api.handle_migration_command(query)
+    assert seen == [] and sql.call_count == 0
+    state["roles"] = ["System Manager"]
+    api.handle_migration_command(query)
+    assert seen == [fn]
