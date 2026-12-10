@@ -120,18 +120,39 @@ def _first_hook_row_this_hour(kind: str) -> bool:
         return True
 
 
+# TASKS-490 A3: the CRM hooks' own switch (default 0, like
+# ``daily_summary_enabled``).
+CRM_HOOKS_FIELD = "crm_hooks_enabled"
+
+
 def hook_may_run(kind: str) -> bool:
     """``job_may_run`` for the Lead, Opportunity and Communication hooks.
 
-    True only when ``enabled`` is 1. Off: False. A switch that cannot be
-    read: False, and the one Error Log row (E.4) only when this ``kind`` has
-    written none in the last hour (TASKS-475e ruling 7). The save goes on.
+    True only when ``enabled`` is 1 AND ``crm_hooks_enabled`` is 1 (TASKS-490
+    A3; ``enabled`` is read first, and off leaves the second unread). Off:
+    False, no row. A switch that cannot be read: False, and the one Error Log
+    row (E.4) only when this ``kind`` has written none in the last hour
+    (TASKS-475e ruling 7). The save goes on.
     """
     try:
-        return is_enabled()
+        return is_enabled() and _read_check(CRM_HOOKS_FIELD)
     except AISettingsUnavailable as exc:
         if _first_hook_row_this_hour(kind):
             report_settings_failure(exc)
+        return False
+
+
+def crm_job_may_run() -> bool:
+    """TASKS-490 A3: a job queued by a CRM hook asks again when it runs.
+
+    True only when ``enabled`` and ``crm_hooks_enabled`` are both 1, so a job
+    queued before either switch went off does nothing. A value that cannot
+    be read is never on: one Error Log row (E.4), False.
+    """
+    try:
+        return is_enabled() and _read_check(CRM_HOOKS_FIELD)
+    except AISettingsUnavailable as exc:
+        report_settings_failure(exc)
         return False
 
 

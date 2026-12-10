@@ -43,7 +43,8 @@ def fm(monkeypatch):
         reads.append(field)
         if state["raise"]:
             raise RuntimeError("db gone")
-        return {"enabled": state["enabled"]}.get(field)
+        # TASKS-490 A3: the CRM hooks also need crm_hooks_enabled (on here).
+        return {"enabled": state["enabled"], "crm_hooks_enabled": 1}.get(field)
 
     monkeypatch.setattr(
         frappe, "logger", MagicMock(return_value=MagicMock()), raising=False

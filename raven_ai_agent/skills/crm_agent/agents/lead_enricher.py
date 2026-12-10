@@ -129,10 +129,11 @@ def enrich_async(lead: str):
 
     TASKS-473b point 8: checks AI Agent Settings.enabled again when it runs,
     so an enrichment queued before the switch went off does nothing.
+    TASKS-490 A3: and ``crm_hooks_enabled`` (``crm_job_may_run``).
     """
     from raven_ai_agent.api import ai_settings
 
-    if not ai_settings.job_may_run():
+    if not ai_settings.crm_job_may_run():
         return
     LeadEnricherAgent().enrich(lead=lead)
 
