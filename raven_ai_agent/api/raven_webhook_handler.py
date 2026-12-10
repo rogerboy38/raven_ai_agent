@@ -25,6 +25,7 @@ import frappe
 import hmac
 
 from raven_ai_agent.api import openai_webhook as _relay
+from raven_ai_agent.api.x_signature import x_signature_ok  # TASKS-490 A4: moved, unchanged
 
 WEBHOOK_NOT_CONFIGURED = {"status": "refused", "reason": "webhook not configured"}
 WEBHOOK_UNSIGNED = {"status": "refused", "reason": "invalid signature"}
@@ -36,7 +37,7 @@ def _unsigned_refusal():
     if secret is None:
         return _relay._refuse(503, WEBHOOK_NOT_CONFIGURED)
     payload = frappe.request.get_data()
-    if not _relay._signature_ok(secret, payload):
+    if not x_signature_ok(secret, payload):
         return _relay._refuse(401, WEBHOOK_UNSIGNED)
     return None
 

@@ -26,6 +26,8 @@ DB-free; ``requests.post`` is a stub. No test opens a socket.
 
 import hashlib
 import hmac
+
+import t490_std_webhook as std
 import json
 from unittest.mock import MagicMock
 
@@ -52,7 +54,8 @@ def frappe_16_parse_json(val):
 
 
 def _sign(payload):
-    return hmac.new(SECRET.encode(), payload, hashlib.sha256).hexdigest()
+    # TASKS-490 A4: the relay is signed the Standard Webhooks way now.
+    return std.sign(payload)
 
 
 @pytest.fixture()
@@ -81,15 +84,16 @@ def fm(monkeypatch):
     monkeypatch.setattr(
         frappe,
         "get_conf",
-        MagicMock(return_value=MagicMock(webhook_secret=SECRET)),
+        MagicMock(return_value=MagicMock(webhook_secret=std.WHSEC)),
         raising=False,
     )
     monkeypatch.setattr(
         frappe,
         "get_request_header",
-        MagicMock(return_value=_sign(payload)),
+        std.header_mock(payload),
         raising=False,
     )
+    monkeypatch.setattr(frappe, "cache", std.FakeCache(), raising=False)
     monkeypatch.setattr(
         frappe, "get_doc", MagicMock(return_value=key_doc), raising=False
     )
@@ -101,7 +105,7 @@ def fm(monkeypatch):
 def _body(fm, payload):
     """Send ``payload`` (bytes) as the request body, correctly signed."""
     fm.request.get_data.return_value = payload
-    fm.get_request_header.return_value = _sign(payload)
+    fm.get_request_header.headers = _sign(payload)
 
 
 @pytest.fixture()
@@ -208,7 +212,7 @@ class TestOrderAndOtherPathsUnchanged:
         # TASKS-475 G.3: refused with 401 and a plain status (it used to
         # raise through frappe.throw); still no row and no provider call.
         mod, post = relay
-        fm.get_request_header.return_value = "0" * 64
+        fm.get_request_header.headers["webhook-signature"] = "v1," + "0" * 44
         out = mod.handler()
         assert out == {"status": "refused", "reason": "invalid signature"}
         assert fm.local.response["http_status_code"] == 401

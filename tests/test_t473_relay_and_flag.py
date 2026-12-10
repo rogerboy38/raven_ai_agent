@@ -18,6 +18,8 @@ DB-free; ``requests.post`` is a stub. No test opens a socket.
 
 import hashlib
 import hmac
+
+import t490_std_webhook as std
 import json
 import os
 import re
@@ -42,7 +44,8 @@ def fm(monkeypatch):
         return {"enabled": state["enabled"]}.get(field)
 
     payload = json.dumps({"prompt": "hello"}).encode()
-    sig = hmac.new(SECRET.encode(), payload, hashlib.sha256).hexdigest()
+    # TASKS-490 A4: the relay is signed the Standard Webhooks way now.
+    headers = std.header_mock(payload)
     request = MagicMock(name="request")
     request.get_data.return_value = payload
     key_doc = MagicMock(name="third_party_api")
@@ -58,12 +61,13 @@ def fm(monkeypatch):
     monkeypatch.setattr(
         frappe,
         "get_conf",
-        MagicMock(return_value=MagicMock(webhook_secret=SECRET)),
+        MagicMock(return_value=MagicMock(webhook_secret=std.WHSEC)),
         raising=False,
     )
     monkeypatch.setattr(
-        frappe, "get_request_header", MagicMock(return_value=sig), raising=False
+        frappe, "get_request_header", headers, raising=False
     )
+    monkeypatch.setattr(frappe, "cache", std.FakeCache(), raising=False)
     # A parse_json that reads BYTES. Frappe 16.17.5's parses only str, so on a
     # real request the relay refuses the body with 400 before any of the
     # paths below (ruling of 7 Dec, test_t473b_relay_refusal.py). This shim

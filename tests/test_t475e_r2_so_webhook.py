@@ -264,7 +264,7 @@ class TestShape:
         assert "throw" not in text and "AuthenticationError" not in text
         # the checks compare nothing themselves: the relay's _signature_ok does
         assert "compare_digest" not in checks and "==" not in checks
-        assert "_relay._signature_ok(" in checks
+        assert "x_signature_ok(" in checks  # TASKS-490 A4: moved, unchanged
         src = open(SRC, encoding="utf-8").read()
         assert 'Raven Webhook Handler"' not in src
         assert "X-Raven-Signature" not in src

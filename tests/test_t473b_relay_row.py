@@ -24,6 +24,8 @@ DB-free; ``requests.post`` is a stub. No test opens a socket.
 
 import hashlib
 import hmac
+
+import t490_std_webhook as std
 import json
 from unittest.mock import MagicMock
 
@@ -42,7 +44,8 @@ def fm(monkeypatch):
     import frappe
 
     payload = json.dumps({"prompt": PROMPT}).encode()
-    sig = hmac.new(SECRET.encode(), payload, hashlib.sha256).hexdigest()
+    # TASKS-490 A4: the relay is signed the Standard Webhooks way now.
+    headers = std.header_mock(payload)
     request = MagicMock(name="request")
     request.get_data.return_value = payload
     key_doc = MagicMock(name="third_party_api")
@@ -59,12 +62,13 @@ def fm(monkeypatch):
     monkeypatch.setattr(
         frappe,
         "get_conf",
-        MagicMock(return_value=MagicMock(webhook_secret=SECRET)),
+        MagicMock(return_value=MagicMock(webhook_secret=std.WHSEC)),
         raising=False,
     )
     monkeypatch.setattr(
-        frappe, "get_request_header", MagicMock(return_value=sig), raising=False
+        frappe, "get_request_header", headers, raising=False
     )
+    monkeypatch.setattr(frappe, "cache", std.FakeCache(), raising=False)
     # A parse_json that reads BYTES. Frappe 16.17.5's parses only str, so on a
     # real request the relay refuses the body with 400 before any of the
     # paths below (ruling of 7 Dec, test_t473b_relay_refusal.py). This shim
@@ -204,7 +208,7 @@ class TestUnchangedOtherwise:
     def test_a_bad_signature_is_refused_as_before_with_no_row(self, fm, relay):
         # TASKS-475 G.3: a plain 401 now instead of a raise; still no row.
         mod, post = relay
-        fm.get_request_header.return_value = "0" * 64
+        fm.get_request_header.headers["webhook-signature"] = "v1," + "0" * 44
         assert mod.handler()["reason"] == "invalid signature"
         assert fm.local.response["http_status_code"] == 401
         assert not post.called and not fm.log_error.called
@@ -212,5 +216,10 @@ class TestUnchangedOtherwise:
     def test_each_failure_gets_its_own_ref(self, fm, relay):
         mod, post = relay
         post.side_effect = requests.ConnectionError("x")
-        refs = [mod.handler()["ref"] for _ in range(2)]
+        refs = []
+        for i in range(2):  # TASKS-490 A4: a fresh webhook-id per delivery
+            fm.get_request_header.headers = std.sign(
+                fm.request.get_data(), webhook_id=f"msg_invented_{i}"
+            )
+            refs.append(mod.handler()["ref"])
         assert len(set(refs)) == 2 and len(_rows(fm)) == 2

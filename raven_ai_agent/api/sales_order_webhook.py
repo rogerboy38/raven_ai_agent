@@ -21,11 +21,12 @@ import hashlib
 # blank or not a string -> 503 (nothing else read); then the ``X-Signature``
 # header must equal the HMAC-SHA256 hex of the raw body (its scheme as
 # before), compared in constant time by the relay's own code
-# (api/openai_webhook.py ``_signature_ok``), missing or wrong -> 401. Both
+# (``api/x_signature.py``, moved out of the relay in TASKS-490 A4), missing or wrong -> 401. Both
 # refusals go through the relay's ``_refuse``: no Error Log row, no message,
 # no throw. Only then is the body parsed. The module used to define
 # ``handler`` twice; the first (shadowed, never served) definition is gone.
 from raven_ai_agent.api import openai_webhook as _relay
+from raven_ai_agent.api.x_signature import x_signature_ok  # TASKS-490 A4: moved, unchanged
 
 WEBHOOK_NOT_CONFIGURED = {"status": "refused", "reason": "webhook not configured"}
 WEBHOOK_UNSIGNED = {"status": "refused", "reason": "invalid signature"}
@@ -47,7 +48,7 @@ def _unsigned_refusal():
     secret = _so_webhook_secret()
     if secret is None:
         return _relay._refuse(503, WEBHOOK_NOT_CONFIGURED)
-    if not _relay._signature_ok(secret, frappe.request.get_data()):
+    if not x_signature_ok(secret, frappe.request.get_data()):
         return _relay._refuse(401, WEBHOOK_UNSIGNED)
     return None
 

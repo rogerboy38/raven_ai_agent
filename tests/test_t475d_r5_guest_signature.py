@@ -208,7 +208,7 @@ class TestShape:
         text = ast.unparse(gate)
         for used in (
             "_relay._webhook_secret()",
-            "_relay._signature_ok(",
+            "x_signature_ok(",  # TASKS-490 A4: moved out of the relay, unchanged
             "_relay._refuse(",
         ):
             assert used in text

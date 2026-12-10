@@ -4,14 +4,13 @@ Original Server Script: openai_webhook.handler
 Type: Whitelisted API
 """
 
-import frappe
-import hmac
+import base64
+import binascii
 import hashlib
-import requests
+import hmac
+import time
 
 import frappe
-import hmac
-import hashlib
 import requests
 
 # TASKS-473 F.3: the relay obeys AI Agent Settings.enabled. Off (or a switch
@@ -72,13 +71,40 @@ def _bad_request():
 
 # TASKS-475 G.3: an unsigned request and a site without a secret are refused
 # with a plain status and no Error Log row (they used to raise: a 500 and a
-# row each time, and the row's traceback carried the request). Order of the
-# checks: enabled (503 "AI agent switched off") -> webhook_secret set (503
-# "relay not configured") -> X-Signature present and right (401 "invalid
-# signature") -> a readable body (400 "bad request") -> the key -> the
-# provider.
+# row each time, and the row's traceback carried the request).
+#
+# TASKS-490 A4: the signature is Standard Webhooks, as OpenAI documents it
+# for its webhooks (OpenAI's "Webhooks" guide, which defers to the Standard
+# Webhooks specification v1.0.0; cross-checked with the installed openai SDK
+# 2.44.0, ``openai/resources/webhooks/webhooks.py`` ``verify_signature``):
+#
+# - headers ``webhook-id``, ``webhook-timestamp`` (integer unix seconds) and
+#   ``webhook-signature``, a space-separated list of ``v1,<base64>`` entries
+#   (any one matching is enough; other versions are ignored);
+# - the signed content is ``"<id>.<timestamp>.<raw body>"``, HMAC-SHA256,
+#   base64 of the digest, compared in constant time;
+# - the secret (site config ``webhook_secret``) is ``whsec_`` + base64, and
+#   the key is the decoded remainder. A secret without the prefix, or whose
+#   remainder does not decode, counts as not set (503);
+# - a timestamp more than 300 s before or after now: refused (401);
+# - replay: each ``webhook-id`` is recorded with an atomic SET NX EX in the
+#   site's Redis for REPLAY_TTL seconds (longer than both sides of the
+#   window); an id seen before: 401. A replay store that cannot be read or
+#   written: refused as not configured (503), fail closed.
+#
+# Order: enabled (503 "AI agent switched off") -> secret (503 "relay not
+# configured") -> headers, timestamp, signature on the RAW body (401
+# "invalid signature") -> replay (401, or 503 when the store fails) -> a
+# readable body (400 "bad request") -> the key -> the provider. No refusal
+# writes a row or shows a message.
 RELAY_NOT_CONFIGURED = {"status": "refused", "reason": "relay not configured"}
 RELAY_UNSIGNED = {"status": "refused", "reason": "invalid signature"}
+
+SECRET_PREFIX = "whsec_"
+TOLERANCE = 300  # seconds, both ways
+REPLAY_TTL = 600  # seconds: covers the whole +-TOLERANCE window
+REPLAY_KEY = "raven_ai_agent:openai_webhook_id:{digest}"
+MAX_ID_LENGTH = 256
 
 
 def _refuse(code, body):
@@ -101,18 +127,74 @@ def _webhook_secret():
     return secret.encode()
 
 
-def _signature_ok(secret, payload):
-    """True only for an ``X-Signature`` equal to the body's HMAC-SHA256 hex."""
+def _standard_webhook_key():
+    """The HMAC key from the site's ``webhook_secret`` (``whsec_`` + base64),
+    or None when it is not set in that form (TASKS-490 A4)."""
+    secret = _webhook_secret()
+    if secret is None:
+        return None
+    text = secret.decode("utf-8").strip()
+    if not text.startswith(SECRET_PREFIX):
+        return None
     try:
-        signature = frappe.get_request_header("X-Signature")
-        if not isinstance(signature, str) or not signature:
-            return False
-        if not isinstance(payload, (bytes, bytearray)):
-            return False
-        computed = hmac.new(secret, bytes(payload), hashlib.sha256).hexdigest()
-        return hmac.compare_digest(signature.encode("utf-8"), computed.encode())
+        key = base64.b64decode(text[len(SECRET_PREFIX) :], validate=True)
+    except (binascii.Error, ValueError):
+        return None
+    return key or None
+
+
+def _header(name):
+    try:
+        value = frappe.get_request_header(name)
     except Exception:
-        return False
+        return None
+    return value if isinstance(value, str) and value else None
+
+
+def _standard_signature_ok(key, payload, now=None):
+    """(True, webhook-id) when the Standard Webhooks headers sign this raw
+    body inside the tolerance window; (False, None) otherwise. Never raises."""
+    try:
+        if not isinstance(payload, (bytes, bytearray)):
+            return False, None
+        webhook_id = _header("webhook-id")
+        timestamp = _header("webhook-timestamp")
+        signatures = _header("webhook-signature")
+        if not (webhook_id and timestamp and signatures):
+            return False, None
+        if len(webhook_id) > MAX_ID_LENGTH or not timestamp.isdigit():
+            return False, None
+        now = int(time.time()) if now is None else int(now)
+        if abs(now - int(timestamp)) > TOLERANCE:
+            return False, None
+        signed = b"%s.%s.%s" % (
+            webhook_id.encode("utf-8"),
+            timestamp.encode("ascii"),
+            bytes(payload),
+        )
+        expected = base64.b64encode(hmac.new(key, signed, hashlib.sha256).digest())
+        ok = False
+        for entry in signatures.split():
+            if entry.startswith("v1,") and hmac.compare_digest(
+                entry[3:].encode("utf-8"), expected
+            ):
+                ok = True
+        return (True, webhook_id) if ok else (False, None)
+    except Exception:
+        return False, None
+
+
+def _first_sight(webhook_id):
+    """True when this ``webhook-id`` was not seen in the last REPLAY_TTL
+    seconds (and records it now, atomically); False when it was; None when
+    the replay store cannot be used (the caller refuses: fail closed)."""
+    try:
+        cache = frappe.cache
+        digest = hashlib.sha256(webhook_id.encode("utf-8")).hexdigest()
+        key = cache.make_key(REPLAY_KEY.format(digest=digest))
+        return cache.set(key, 1, ex=REPLAY_TTL, nx=True) is not None
+    except Exception:
+        return None
 
 
 def _relay_switched_off():
@@ -130,14 +212,22 @@ def handler():
     if off is not None:
         return off
 
-    # Security: Verify HMAC signature (TASKS-475 G.3). No webhook_secret on
-    # the site: 503, before the body is read. A missing or wrong signature:
-    # 401. Neither writes a row, shows a message or calls the provider.
-    secret = _webhook_secret()
-    if secret is None:
+    # Security: Standard Webhooks signature (TASKS-490 A4; refusals as in
+    # TASKS-475 G.3). No ``whsec_`` secret: 503, before the body is read. A
+    # missing, wrong or stale signature, or a replayed id: 401. A replay
+    # store that fails: 503. None writes a row, shows a message or calls the
+    # provider.
+    signing_key = _standard_webhook_key()
+    if signing_key is None:
         return _refuse(503, RELAY_NOT_CONFIGURED)
     payload = frappe.request.get_data()
-    if not _signature_ok(secret, payload):
+    ok, webhook_id = _standard_signature_ok(signing_key, payload)
+    if not ok:
+        return _refuse(401, RELAY_UNSIGNED)
+    seen = _first_sight(webhook_id)
+    if seen is None:
+        return _refuse(503, RELAY_NOT_CONFIGURED)
+    if not seen:
         return _refuse(401, RELAY_UNSIGNED)
 
     # Process OpenAI request
