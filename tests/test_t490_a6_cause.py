@@ -131,6 +131,31 @@ def test_the_cause_word(name):
     assert retry.classify_cause(exc) == word
 
 
+class LibraryOSError(OSError):
+    """An OSError subclass of a library: Python does not map its errno to
+    ConnectionRefusedError / TimeoutError, so only the errno tells."""
+
+
+@pytest.mark.parametrize(
+    "number,word",
+    [
+        (errno.ECONNREFUSED, "refused"),
+        (errno.ETIMEDOUT, "timeout"),
+        (errno.ENETUNREACH, "unreachable"),
+        (errno.EHOSTUNREACH, "unreachable"),
+        (errno.EPERM, "other"),
+    ],
+)
+def test_the_errno_of_an_unmapped_oserror(number, word):
+    from raven_ai_agent.api import retry
+
+    exc = LibraryOSError(number, "x")
+    assert type(exc) is LibraryOSError  # not remapped by Python
+    assert (
+        retry.classify_cause(_from(httpx.ConnectError("x", request=REQ), exc)) == word
+    )
+
+
 def test_the_closed_list():
     from raven_ai_agent.api import retry
 
