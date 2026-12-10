@@ -281,6 +281,22 @@ def own_user(user):
 
 # TASKS-490 review 6: the refusal sentence per permission type.
 _REFUSALS = {"read": READ_REFUSAL, "write": WRITE_REFUSAL, "submit": SUBMIT_REFUSAL}
+# TASKS-493 A10: the same sentences when no DocType was given (a reference
+# name without its type read "…this None").
+_REFUSALS_NO_DOCTYPE = {
+    "read": (
+        "You do not have permission to read this document. / "
+        "No tiene permiso para leer este documento."
+    ),
+    "write": (
+        "You do not have permission to change this document. / "
+        "No tiene permiso para modificar este documento."
+    ),
+    "submit": (
+        "You do not have permission to submit this document. / "
+        "No tiene permiso para validar este documento."
+    ),
+}
 
 
 def refusal(doctype: str, name, ptype: str):
@@ -289,6 +305,8 @@ def refusal(doctype: str, name, ptype: str):
     functions that answer a refusal instead of raising it."""
     if may(doctype, name, ptype):
         return None
+    if not (isinstance(doctype, str) and doctype.strip()):
+        return _REFUSALS_NO_DOCTYPE[ptype]  # TASKS-493 A10
     return _REFUSALS[ptype].format(doctype=doctype)
 
 

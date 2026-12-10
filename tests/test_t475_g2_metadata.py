@@ -410,16 +410,24 @@ def w_queue_row():
 
 
 def w_crm_llm_row():
+    from unittest.mock import patch
+
+    from raven_ai_agent.api import ai_settings
     from raven_ai_agent.skills.crm_agent.agents import base
 
     class Provider:
-        def complete(self, **kw):
+        default_model = "m"
+
+        def chat(self, **kw):
             _raise_answer()
 
+    # TASKS-493 A10: the CRM agents ask through llm_call.call_llm.
     agent = base.CRMAgentBase.__new__(base.CRMAgentBase)
     agent.agent_name = "lead_enricher"
-    agent._get_provider = lambda: Provider()
-    assert agent.llm(system="sys", user=QUERY) == ""
+    with patch.object(ai_settings, "is_enabled", lambda: True), patch.object(
+        ai_settings, "load_settings", lambda: {"default_provider": "openai"}
+    ), patch("raven_ai_agent.providers.get_provider", lambda n, s: Provider()):
+        assert agent.llm(system="sys", user=QUERY) == ""
 
 
 WRITERS = {

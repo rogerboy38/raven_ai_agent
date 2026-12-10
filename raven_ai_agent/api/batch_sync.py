@@ -1,7 +1,9 @@
 """
 Batch Sync API — Direct endpoint for syncing Sales Orders from Quotations.
 
-NO LLM required. Uses TaskValidatorMixin directly (same pattern as router.py).
+NO LLM required. Uses TaskValidator directly. (TASKS-493 A10: it imported
+``TaskValidatorMixin``, which v11.0.0 merged into ``TaskValidator``, so both
+functions failed with ImportError after their checks.)
 Created for batch migration fix of 1,058+ auto-fixable SOs.
 
 Usage:
@@ -22,14 +24,11 @@ def single_sync_so(so_name: str, confirm: bool = True) -> Dict:
     """Sync a single SO from its source quotation — no LLM, direct call."""
     agent_role.require_agent_role()
     agent_role.require("Sales Order", so_name, "write")  # TASKS-490 review 6
-    from raven_ai_agent.agents.task_validator import TaskValidatorMixin
-
-    class _ValidatorAgent(TaskValidatorMixin):
-        pass
+    from raven_ai_agent.agents.task_validator import TaskValidator  # TASKS-493 A10
 
     confirm = confirm if isinstance(confirm, bool) else str(confirm).lower() in ("true", "1", "yes")
 
-    validator = _ValidatorAgent()
+    validator = TaskValidator()
     result = validator._sync_so_from_quotation(so_name, confirm=confirm)
     return result
 
@@ -65,12 +64,9 @@ def batch_sync_so(so_names: str = None) -> Dict:
         agent_role.require(
             "Sales Order", so_name.strip() if isinstance(so_name, str) else so_name, "write"
         )
-    from raven_ai_agent.agents.task_validator import TaskValidatorMixin
+    from raven_ai_agent.agents.task_validator import TaskValidator  # TASKS-493 A10
 
-    class _ValidatorAgent(TaskValidatorMixin):
-        pass
-
-    validator = _ValidatorAgent()
+    validator = TaskValidator()
 
     results = {
         "total": len(so_list),

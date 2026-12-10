@@ -16,20 +16,23 @@ def find_or_create_contact(
     last_name: Optional[str] = None,
     company: Optional[str] = None,
 ) -> Dict:
-    """Find by email/phone first, else create."""
+    """Find by email/phone first, else create.
+
+    TASKS-493 A10: a Contact found is returned only when the caller may read
+    it; otherwise the read refusal, and nothing is created or written."""
     agent_role.require_agent_role()
     if email:
         match = frappe.db.get_value(
             "Contact Email", {"email_id": email}, "parent"
         )
         if match:
-            return {"ok": True, "name": match, "created": False}
+            return _found(match)
     if phone:
         match = frappe.db.get_value(
             "Contact Phone", {"phone": phone}, "parent"
         )
         if match:
-            return {"ok": True, "name": match, "created": False}
+            return _found(match)
 
     try:
         doc = frappe.get_doc({
@@ -46,6 +49,14 @@ def find_or_create_contact(
         return {"ok": True, "name": doc.name, "created": True}
     except Exception as e:
         return {"ok": False, "error": str(e)}
+
+
+def _found(name) -> Dict:
+    """TASKS-493 A10: the Contact found, after the caller's read check."""
+    refused = agent_role.refusal("Contact", name, "read")
+    if refused:
+        return {"ok": False, "error": refused}
+    return {"ok": True, "name": name, "created": False}
 
 
 @frappe.whitelist()

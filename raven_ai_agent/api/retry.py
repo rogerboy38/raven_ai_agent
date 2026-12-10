@@ -253,7 +253,15 @@ def classify_cause(exc) -> str:
         return "refused"
     if any(x in _UNREACHABLE_ERRNOS for x in errnos):
         return "unreachable"
-    if any(n & _TIMEOUT_NAMES for n in names) or errno.ETIMEDOUT in errnos:
+    # TASKS-493 A10: urllib3's NewConnectionError is a subclass of
+    # ConnectTimeoutError (and so of urllib3's own TimeoutError) but says
+    # the connection failed, not that it timed out: on its own (no timeout
+    # class, no ETIMEDOUT behind it) it is other.
+    timeouts = [
+        n - {"ConnectTimeoutError", "TimeoutError"} if "NewConnectionError" in n else n
+        for n in names
+    ]
+    if any(n & _TIMEOUT_NAMES for n in timeouts) or errno.ETIMEDOUT in errnos:
         return "timeout"
     return "other"
 
