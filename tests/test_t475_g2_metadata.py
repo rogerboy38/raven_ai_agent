@@ -409,25 +409,8 @@ def w_queue_row():
             sys.modules[fake.__name__] = old
 
 
-def w_crm_llm_row():
-    from unittest.mock import patch
-
-    from raven_ai_agent.api import ai_settings
-    from raven_ai_agent.skills.crm_agent.agents import base
-
-    class Provider:
-        default_model = "m"
-
-        def chat(self, **kw):
-            _raise_answer()
-
-    # TASKS-493 A10: the CRM agents ask through llm_call.call_llm.
-    agent = base.CRMAgentBase.__new__(base.CRMAgentBase)
-    agent.agent_name = "lead_enricher"
-    with patch.object(ai_settings, "is_enabled", lambda: True), patch.object(
-        ai_settings, "load_settings", lambda: {"default_provider": "openai"}
-    ), patch("raven_ai_agent.providers.get_provider", lambda n, s: Provider()):
-        assert agent.llm(system="sys", user=QUERY) == ""
+# TASKS-493 R1: the CRM agents' llm() asks no provider and writes no row, so
+# the former crm_llm_row writer is gone (tests/test_t493_a10_small_defects.py).
 
 
 WRITERS = {
@@ -442,7 +425,6 @@ WRITERS = {
     "webhook_handler_row": w_webhook_handler_row,
     "workflow_status_row": w_workflow_status_row,
     "queue_row": w_queue_row,
-    "crm_llm_row": w_crm_llm_row,
 }
 
 

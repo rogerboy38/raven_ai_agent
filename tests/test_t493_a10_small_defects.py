@@ -4,7 +4,8 @@
   v11.0.0 merged into ``TaskValidator``; fixed (they now reach
   ``TaskValidator._sync_so_from_quotation`` after their checks);
 - the CRM agents called ``provider.complete``, a method no provider has;
-  fixed: ``CRMAgentBase.llm`` asks through ``llm_call.call_llm``;
+  that path is removed and (TASKS-493 R1) ``CRMAgentBase.llm`` asks no
+  provider at all: the agents read documents with no permission check;
 - ``find_or_create_contact`` returns a Contact it found only after the
   caller's read check;
 - a refusal with no DocType no longer reads "this None";
@@ -78,55 +79,66 @@ class TestBatchSync:
 
 
 class TestCRMLlm:
+    """TASKS-493 R1: the CRM sub-agents read documents with no permission
+    check, so ``llm()`` asks no provider at all, switch on or off."""
+
     @pytest.fixture()
     def agent(self, monkeypatch):
+        import raven_ai_agent.providers as providers
         from raven_ai_agent.api import ai_settings, llm_call
         from raven_ai_agent.skills.crm_agent.agents import base
 
         a = base.CRMAgentBase.__new__(base.CRMAgentBase)
         a.agent_name = "lead_enricher"
-        state = {"on": True, "calls": []}
+        state = {"on": True, "asked": []}
         monkeypatch.setattr(ai_settings, "is_enabled", lambda: state["on"])
         monkeypatch.setattr(ai_settings, "load_settings", lambda: {"default_provider": "openai"})
 
-        def call_llm(settings, messages, **kw):
-            state["calls"].append((settings, messages, kw))
-            if "fail" in state:
-                raise llm_call.ProviderCallFailed("r", ["timeout"])
-            return "the model text", "openai"
+        def spy(what):
+            def asked(*a, **k):
+                state["asked"].append(what)
+                return "the model text", "openai"
 
-        monkeypatch.setattr(llm_call, "call_llm", call_llm)
+            return asked
+
+        monkeypatch.setattr(llm_call, "call_llm", spy("call_llm"))
+        monkeypatch.setattr(providers, "get_provider", spy("get_provider"))
+        monkeypatch.setattr(requests.Session, "request", spy("requests"))
         return a, state
 
-    def test_asks_through_call_llm(self, agent):
+    @pytest.mark.parametrize("on", [True, False])
+    def test_no_provider_is_asked(self, agent, on):
         a, state = agent
-        assert a.llm(system="sys", user="usr", temperature=0.1) == "the model text"
-        [(settings, messages, kw)] = state["calls"]
-        assert settings == {"default_provider": "openai"}
-        assert messages == [{"role": "system", "content": "sys"}, {"role": "user", "content": "usr"}]
-        assert kw["temperature"] == 0.1
+        state["on"] = on
+        assert a.llm(system="sys", user="usr", temperature=0.1) == ""
+        assert state["asked"] == []
 
-    def test_off_asks_nothing(self, agent):
-        a, state = agent
-        state["on"] = False
-        assert a.llm(system="s", user="u") == ""
-        assert state["calls"] == []
-
-    def test_a_failed_call_is_empty(self, agent):
-        a, state = agent
-        state["fail"] = True
-        assert a.llm(system="s", user="u") == ""
-
-    def test_unreadable_settings_one_row(self, agent, monkeypatch):
+    @pytest.mark.parametrize("on", [True, False])
+    def test_no_settings_are_read(self, agent, monkeypatch, on):
         from raven_ai_agent.api import ai_settings
 
         a, state = agent
-        exc = ai_settings.AISettingsUnavailable("enabled", "x")
-        monkeypatch.setattr(ai_settings, "is_enabled", MagicMock(side_effect=exc))
-        reported = []
-        monkeypatch.setattr(ai_settings, "report_settings_failure", lambda e: reported.append(e) or "ref")
+        state["on"] = on
+        boom = MagicMock(side_effect=AssertionError("settings read"))
+        monkeypatch.setattr(ai_settings, "load_settings", boom)
         assert a.llm(system="s", user="u") == ""
-        assert reported == [exc] and state["calls"] == []
+        assert boom.call_count == 0
+
+    @pytest.mark.parametrize("mod", ["deal_coach", "follow_up_writer", "lead_enricher"])
+    def test_the_sub_agents_use_the_base_llm(self, mod):
+        import importlib
+        import inspect
+
+        from raven_ai_agent.skills.crm_agent.agents import base
+
+        m = importlib.import_module(f"raven_ai_agent.skills.crm_agent.agents.{mod}")
+        subs = [
+            c for _, c in inspect.getmembers(m, inspect.isclass)
+            if issubclass(c, base.CRMAgentBase) and c is not base.CRMAgentBase
+        ]
+        assert subs
+        for c in subs:
+            assert c.llm is base.CRMAgentBase.llm
 
     def test_no_provider_is_built_outside_the_helper(self):
         from raven_ai_agent.skills.crm_agent.agents import base

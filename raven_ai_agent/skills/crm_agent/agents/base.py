@@ -2,7 +2,7 @@
 CRMAgentBase
 ============
 Shared base for all CRM sub-agents. Wraps:
-  - provider selection (from ai_agent_settings, via raven_ai_agent.providers)
+  - llm(): asks no provider for now (TASKS-493 R1, see the method)
   - autonomy enforcement (via raven_ai_agent.patterns.crm.guardrails)
   - structured logging into AI Routing Audit Log
 
@@ -12,7 +12,6 @@ from __future__ import annotations
 from typing import Dict, Optional, Any
 
 import frappe
-from raven_ai_agent.api import error_rows
 
 __all__ = ['CRMAgentBase']
 
@@ -31,41 +30,16 @@ class CRMAgentBase:
     # Provider / LLM
     # ----------------------------------------------------------------
     def llm(self, system: str, user: str, **kwargs) -> str:
-        """Single-turn LLM call; returns text or empty string on failure.
+        """Single-turn LLM call: asks no provider and returns "" (TASKS-493 R1).
 
-        TASKS-493 A10: through ``llm_call.call_llm`` (default_provider, then
-        fallback_provider, as set in AI Agent Settings; every request through
-        ``api/retry.py``; each failure its own E.5 row). It used to build a
-        provider with no settings and call a ``complete`` method no provider
-        has, so it always answered "". Agent off: "" and no call. Settings
-        that cannot be read: the one E.4 row, "".
+        The sub-agents (deal_coach, follow_up_writer, lead_enricher) read
+        Opportunity, Lead and Communication documents with no document
+        permission check, so sending that text to a provider waits for a
+        ruling. Until then no provider is asked, with the agent on or off.
+        The old path (a provider built with no settings, then a ``complete``
+        method no provider has) stays removed.
         """
-        from raven_ai_agent.api import ai_settings, llm_call
-
-        try:
-            if not ai_settings.is_enabled():
-                return ""
-            settings = ai_settings.load_settings()
-        except ai_settings.AISettingsUnavailable as exc:
-            ai_settings.report_settings_failure(exc)
-            return ""
-        messages = [
-            {"role": "system", "content": system},
-            {"role": "user", "content": user},
-        ]
-        try:
-            text, _used = llm_call.call_llm(
-                settings,
-                messages,
-                max_tokens=kwargs.get("max_tokens"),
-                temperature=kwargs.get("temperature", 0.3),
-            )
-        except llm_call.ProviderCallFailed:
-            return ""  # each failure already has its row
-        except Exception:
-            error_rows.log_error(title=f"[crm-agent.{self.agent_name}] llm failed")
-            return ""
-        return text or ""
+        return ""
 
     # ----------------------------------------------------------------
     # Autonomy + guardrails
