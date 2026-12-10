@@ -101,8 +101,9 @@ class PipelineSummarizerAgent(CRMAgentBase):
 def run_daily_digest():
     # TASKS-473 F.2: AI Agent Settings.enabled first; off (or unreadable)
     # means no snapshot, no digest, nothing posted.
+    # TASKS-493 A5: and the CRM switch ``crm_hooks_enabled``, as the hooks.
     from raven_ai_agent.api import ai_settings
 
-    if not ai_settings.job_may_run():
+    if not ai_settings.crm_job_may_run():
         return
     PipelineSummarizerAgent().run_now()

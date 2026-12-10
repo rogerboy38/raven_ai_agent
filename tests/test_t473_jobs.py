@@ -56,7 +56,7 @@ def fm(monkeypatch):
     import frappe
     import requests
 
-    state = {"enabled": 1, "raise": False, "daily": 1}
+    state = {"enabled": 1, "raise": False, "daily": 1, "crm": 1}
 
     def gsv(doctype, field, *a, **kw):
         if field == "enabled" and state["raise"]:
@@ -64,6 +64,7 @@ def fm(monkeypatch):
         return {
             "enabled": state["enabled"],
             "daily_summary_enabled": state["daily"],  # TASKS-473b (a)
+            "crm_hooks_enabled": state["crm"],  # TASKS-493 A5: the CRM jobs ask it
             "crm_digest_channel": "chan-crm",
         }.get(field)
 
