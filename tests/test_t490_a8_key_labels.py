@@ -66,20 +66,24 @@ def test_each_key_says_it_is_for_its_provider_only_in_both_languages(name):
     assert "Only a" in d and "Aquí va solo" in d
 
 
-def _base_doc():
-    """The JSON at the commit before A8 (git show), when git can read it."""
+BASE_SHA = "440737fb"
+SNAPSHOT = os.path.join(HERE, "t490_a8_base_fields.json")
+# Fields added at this round by other items (A3, A5); A8 adds layout only.
+OTHER_ITEMS = {"crm_hooks_enabled", "provider_retries"}
+
+
+def _snapshot():
+    """The settings JSON at 440737fb, as committed next to this test."""
+    with open(SNAPSHOT, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def _git_base():
+    """The same file read with ``git show 440737fb:...``; None without git."""
     root = os.path.dirname(HERE)
     try:
-        out = subprocess.run(
-            ["git", "-C", root, "log", "--format=%H", "-1", "--grep", "TASKS-490 A7"],
-            capture_output=True,
-            text=True,
-            check=True,
-        ).stdout.strip()
-        if not out:
-            return None
         raw = subprocess.run(
-            ["git", "-C", root, "show", f"{out}:{REL}"],
+            ["git", "-C", root, "show", f"{BASE_SHA}:{REL}"],
             capture_output=True,
             text=True,
             check=True,
@@ -89,10 +93,18 @@ def _base_doc():
         return None
 
 
+def test_the_snapshot_is_the_base_file():
+    """Where git can read 440737fb, the committed snapshot is that file."""
+    base = _git_base()
+    snap = _snapshot()
+    assert snap["source"].startswith(BASE_SHA + ":")
+    if base is not None:
+        assert snap["fields"] == base["fields"]
+        assert snap["field_order"] == base["field_order"]
+
+
 def test_labels_and_layout_only():
-    base = _base_doc()
-    if base is None:
-        pytest.skip("no git history to compare with")
+    base = _snapshot()
     now = _doc()
 
     def data(doc):
@@ -101,16 +113,13 @@ def test_labels_and_layout_only():
                 k: v for k, v in f.items() if k not in ("label", "description")
             }
             for f in doc["fields"]
-            if f["fieldtype"] not in LAYOUT
+            if f["fieldtype"] not in LAYOUT and f["fieldname"] not in OTHER_ITEMS
         }
 
     assert data(now) == data(base)
-    added = {f["fieldname"] for f in now["fields"]} - {
-        f["fieldname"] for f in base["fields"]
-    }
-    assert added == {"sb_openai", "cb_openai"}
-    assert not {f["fieldname"] for f in base["fields"]} - {
-        f["fieldname"] for f in now["fields"]
-    }
+    names_now = {f["fieldname"] for f in now["fields"]}
+    names_base = {f["fieldname"] for f in base["fields"]}
+    assert names_now - names_base == {"sb_openai", "cb_openai"} | OTHER_ITEMS
+    assert not names_base - names_now
     assert now["modified"] > base["modified"]
     assert now["field_order"] == [f["fieldname"] for f in now["fields"]]
