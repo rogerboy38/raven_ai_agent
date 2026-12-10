@@ -412,8 +412,8 @@ class SkillRouter:
                 created += 1
             if created:
                 frappe.db.commit()
-        except Exception:
-            app_logger().warning("[SkillRegistry] doctype sync failed", exc_info=True)
+        except Exception as exc:
+            app_logger().warning(f"[SkillRegistry] doctype sync failed: {type(exc).__name__}")  # TASKS-493 A1: class only, no traceback
         return created
 
     def _find_matches(self, query: str) -> List[Tuple[str, float, int]]:

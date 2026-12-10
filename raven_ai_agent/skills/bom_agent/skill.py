@@ -443,8 +443,8 @@ class BOMAgentSkill(SkillBase):
                     pluck="name", limit=1, order_by="creation desc")
                 if recent:
                     return True, recent[0]
-        except Exception:  # noqa: BLE001
-            app_logger().warning("[bom-agent] verify_created failed", exc_info=True)
+        except Exception as exc:  # noqa: BLE001
+            app_logger().warning(f"[bom-agent] verify_created failed: {type(exc).__name__}")  # TASKS-493 A1: class only, no traceback
         return False, name
 
     def _repair_wo(self, q: str) -> Dict:
@@ -589,8 +589,8 @@ class BOMAgentSkill(SkillBase):
                 filters={"custom_golden_number": ["like", f"{prod4}%"]},
                 fields=["name", "custom_golden_number", "lote_amb_reference"],
                 limit=50)
-        except Exception:  # noqa: BLE001
-            app_logger().warning("[bom-agent] _amb_lots_by_product failed", exc_info=True)
+        except Exception as exc:  # noqa: BLE001
+            app_logger().warning(f"[bom-agent] _amb_lots_by_product failed: {type(exc).__name__}")  # TASKS-493 A1: class only, no traceback
             return []
 
     @staticmethod

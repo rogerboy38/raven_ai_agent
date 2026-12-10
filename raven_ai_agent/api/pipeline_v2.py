@@ -59,10 +59,10 @@ def _insert_bot_message(channel_id: str, text: str):
             if not message_name:
                 raise ValueError("bot.send_message returned no message name")
             return frappe.get_doc("Raven Message", message_name)
-        except Exception:
-            app_logger().warning(
-                "[Pipeline V2] bot.send_message failed; falling back to raw insert",
-                exc_info=True,
+        except Exception as exc:
+            app_logger().warning(  # TASKS-493 A1: class only, no traceback
+                "[Pipeline V2] bot.send_message failed; falling back to raw insert: "
+                f"{type(exc).__name__}"
             )
     doc = frappe.get_doc(
         {
@@ -103,8 +103,8 @@ def dispatch(message_name: str, channel_id: str, query: str, user: str) -> None:
         if frappe.db.get_single_value("AI Agent Settings", "pipeline_ack_enabled"):
             ack = _insert_bot_message(channel_id, ACK_TEXT)
             ack_name = ack.name
-    except Exception:
-        app_logger().warning("[Pipeline V2] ack insert failed", exc_info=True)
+    except Exception as exc:
+        app_logger().warning(f"[Pipeline V2] ack insert failed: {type(exc).__name__}")  # TASKS-493 A1: class only, no traceback
 
     frappe.enqueue(
         "raven_ai_agent.api.pipeline_v2.process_command",
@@ -174,7 +174,7 @@ def process_command(
         response = ai_settings.settings_unreadable_reply(ai_settings.report_settings_failure(exc))
     except Exception as exc:
         error_text = f"{type(exc).__name__}: {exc}"
-        app_logger().error(f"[Pipeline V2] {request_id} failed", exc_info=True)
+        app_logger().error(f"[Pipeline V2] {request_id} failed: {type(exc).__name__}")  # TASKS-493 A1: class only, no traceback
         response = (
             "⚠️ Something went wrong while processing your request. "
             f"It has been logged (ref `{request_id}`)."
@@ -192,8 +192,8 @@ def process_command(
 
     try:
         _insert_bot_message(channel_id, response)
-    except Exception:
-        app_logger().error(f"[Pipeline V2] {request_id} reply insert failed", exc_info=True)
+    except Exception as exc:
+        app_logger().error(f"[Pipeline V2] {request_id} reply insert failed: {type(exc).__name__}")  # TASKS-493 A1: class only, no traceback
 
     if ack_name:
         try:

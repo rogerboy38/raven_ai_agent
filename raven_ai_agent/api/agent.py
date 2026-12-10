@@ -668,10 +668,10 @@ def handle_raven_message_internal(doc=None, method=None):
                         user=doc.owner,
                     )
                     return
-            except Exception:
-                app_logger().warning(
-                    "[AI Agent] Pipeline V2 dispatch failed; falling back to legacy",
-                    exc_info=True,
+            except Exception as exc:
+                app_logger().warning(  # TASKS-493 A1: class only, no traceback
+                    "[AI Agent] Pipeline V2 dispatch failed; falling back to legacy: "
+                    f"{type(exc).__name__}"
                 )
         # ==================== END PIPELINE V2 ====================
 

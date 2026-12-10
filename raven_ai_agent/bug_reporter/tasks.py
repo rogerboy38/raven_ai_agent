@@ -71,7 +71,7 @@ def _publish_as_administrator(payload: Dict[str, Any]) -> None:
     try:
         _do_publish(payload)
     except Exception as exc:  # noqa: BLE001
-        app_logger().exception(f"[bug_reporter] publish_bug failed: {type(exc).__name__}")
+        app_logger().error(f"[bug_reporter] publish_bug failed: {type(exc).__name__}")  # TASKS-493 A1: class only, no traceback
         # As a last resort, drop a marker into the standard Error Log.
         try:
             # TASKS-475 G.2: the class and the ref, never the message.

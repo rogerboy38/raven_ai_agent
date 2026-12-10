@@ -243,9 +243,8 @@ def import_bom_creator(json_file: str, recreate_if_exists: bool = False) -> Dict
         
     except Exception as e:
         frappe.db.rollback()
-        print(f"\n❌ Import failed: {str(e)}")
-        import traceback
-        traceback.print_exc()
+        # TASKS-493 A1: class only, no traceback (a whitelisted API: stdout is the web log)
+        print(f"\n❌ Import failed: {type(e).__name__}")
         return {"success": False, "error": str(e)}
 
 

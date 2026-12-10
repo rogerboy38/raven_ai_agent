@@ -256,7 +256,7 @@ async def launch_chrome_debug(use_chrome_channel: bool = False, headless: bool =
             await asyncio.sleep(1000)
 
     except Exception as e:
-        logger.exception(f"Failed to launch Chrome browser: {type(e).__name__}")
+        logger.error(f"Failed to launch Chrome browser: {type(e).__name__}")  # TASKS-493 A1: class only, no traceback
         metrics_counter_inc("agent_browser_launch", {"status": "failed"})
         raise
 

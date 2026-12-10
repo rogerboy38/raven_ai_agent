@@ -55,8 +55,10 @@ def route(query: str, user: str) -> Dict:
                     "skill_used": skill,
                     "stage": STAGE_SKILL_EXACT,
                 }
-    except Exception:
-        app_logger().warning("[Dispatcher] skill_exact stage failed", exc_info=True)
+    except Exception as exc:
+        app_logger().warning(
+            f"[Dispatcher] skill_exact stage failed: {type(exc).__name__}"
+        )  # TASKS-493 A1: class only, no traceback
 
     # ---- Stage 2: deterministic multi-agent pipelines -------------------
     try:
@@ -72,8 +74,10 @@ def route(query: str, user: str) -> Dict:
                 "provider": "pipeline",
                 "stage": STAGE_MULTI_AGENT,
             }
-    except Exception:
-        app_logger().warning("[Dispatcher] multi_agent stage failed", exc_info=True)
+    except Exception as exc:
+        app_logger().warning(
+            f"[Dispatcher] multi_agent stage failed: {type(exc).__name__}"
+        )  # TASKS-493 A1: class only, no traceback
 
     # ---- Stage 3: semantic coordinator → pipeline key --------------------
     if agent.provider is not None:
@@ -98,8 +102,10 @@ def route(query: str, user: str) -> Dict:
                             "provider": "pipeline",
                             "stage": STAGE_SEMANTIC,
                         }
-        except Exception:
-            app_logger().warning("[Dispatcher] semantic stage failed", exc_info=True)
+        except Exception as exc:
+            app_logger().warning(
+                f"[Dispatcher] semantic stage failed: {type(exc).__name__}"
+            )  # TASKS-493 A1: class only, no traceback
 
         # TASKS-473 F.5 (5): a provider failure in this stage already wrote
         # its row with the agent's one ref. The call was asked of the default
