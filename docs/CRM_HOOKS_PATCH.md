@@ -39,7 +39,7 @@ scheduler_events = {
 
 ## 3. AI Agent Settings — new fields
 
-Append to `raven_ai_agent/config/doctype_fields.py` `NEW_FIELDS`:
+These are created as Custom Fields by `raven_ai_agent/patches/v0_2/register_crm_agent.py` (the old `config/doctype_fields.py` list was never read and is removed, TASKS-490):
 
 ```python
 # --- CRM Agent ---

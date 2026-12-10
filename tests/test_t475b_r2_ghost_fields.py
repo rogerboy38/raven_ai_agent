@@ -216,11 +216,10 @@ class TestOllamaSendsNoKey:
 
 class TestNoProductionCodeNamesAGhostField:
     # Files that still name a ghost field without reading it: the reporter's
-    # redaction list (it blanks such a key in a dict) and an unused field
-    # list for the Desk (config/doctype_fields.py).
+    # redaction list (it blanks such a key in a dict). TASKS-490 A9 (VM3 479
+    # n2): the unused field list config/doctype_fields.py is removed.
     NOT_READS = {
         os.path.join("bug_reporter", "redactor.py"),
-        os.path.join("config", "doctype_fields.py"),
     }
 
     def test_only_the_known_non_reads_name_them(self):
