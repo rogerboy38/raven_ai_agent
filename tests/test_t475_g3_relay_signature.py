@@ -141,14 +141,18 @@ class TestUnsignedIs401:
 
     def test_the_signature_of_another_body(self, fm, relay):
         mod, post = relay
-        fm.get_request_header.headers["webhook-signature"] = _sign(b'{"prompt": "other"}')
+        fm.get_request_header.headers["webhook-signature"] = _sign(
+            b'{"prompt": "other"}'
+        )
         assert mod.handler() == UNSIGNED
         _nothing_else(fm, post)
 
     def test_a_signature_made_with_another_secret(self, fm, relay):
         mod, post = relay
         payload = fm.request.get_data.return_value
-        fm.get_request_header.headers["webhook-signature"] = _sign(payload, b"another-key")
+        fm.get_request_header.headers["webhook-signature"] = _sign(
+            payload, b"another-key"
+        )
         assert mod.handler() == UNSIGNED
         _nothing_else(fm, post)
 

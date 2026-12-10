@@ -22,7 +22,6 @@ real request.
 DB-free; ``requests.post`` is a stub. No test opens a socket.
 """
 
-
 import t490_std_webhook as std
 import json
 from unittest.mock import MagicMock
