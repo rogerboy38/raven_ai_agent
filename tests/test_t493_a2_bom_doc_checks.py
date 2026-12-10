@@ -431,3 +431,54 @@ def test_r2_may_create_takes_only_exactly_true(fk, answer):
     assert agent_role.may_create("BOM Creator") is False
     with pytest.raises(fk.PermissionError):
         agent_role.require_create("BOM Creator")
+
+
+# --- TASKS-493 R12: the chat "create bom from tds" fallback -------------------
+def _skill_reply(fk, monkeypatch, text):
+    from raven_ai_agent.skills.bom_agent.skill import BOMAgentSkill
+
+    monkeypatch.setattr(fk, "get_attr", MagicMock(side_effect=ImportError("no pipeline")), raising=False)
+    fk.local.message_log = []
+    return BOMAgentSkill()._delegate_creator(text)
+
+
+@pytest.mark.parametrize(
+    "world,hidden_text,missing_text",
+    [
+        ({}, "!create bom from tds TDS-HIDDEN", "!create bom from tds NOPE-404"),
+        ({"item_code": "ITEM-HIDDEN"}, "!create bom from tds TDS-OK", None),
+        ({"existing": "BC-HIDDEN"}, "!create bom from tds TDS-OK", None),
+    ],
+    ids=["tds", "production item", "existing bom creator"],
+)
+def test_r12_the_chat_fallback_checks_like_rest(fk, monkeypatch, world, hidden_text, missing_text):
+    w = _tds_world(fk, monkeypatch, **world)
+    a = _skill_reply(fk, monkeypatch, hidden_text)
+    a_touched = [c for c in w.mock_calls if c[0] in ("copy_doc", "commit")]
+    if missing_text is None:  # the same lookup answering a name that does not exist
+        key = "item_code" if "item_code" in world else "existing"
+        w = _tds_world(fk, monkeypatch, **{key: "NOPE-404"})
+        missing_text = hidden_text
+    b = _skill_reply(fk, monkeypatch, missing_text)
+    assert a == b, (a, b)
+    assert a["handled"] is True and "You do not have permission to read this" in a["response"]
+    assert "HIDDEN" not in json.dumps(a) and "NOPE-404" not in json.dumps(a)
+    assert a_touched == [] and [c for c in w.mock_calls if c[0] in ("copy_doc", "commit")] == []
+
+
+def test_r12_the_chat_fallback_builds_the_checked_agent(fk, monkeypatch):
+    from raven_ai_agent.agents import bom_creator_agent as bc
+
+    built = []
+
+    class Spy:
+        def __init__(self, *a, **k):
+            built.append(1)
+
+        def create_bom_from_tds(self, name):
+            return {"success": True, "message": "ok", "bom_creator_name": "BC-R12"}
+
+    monkeypatch.setattr(bc, "_CheckedBOMCreatorAgent", Spy)
+    monkeypatch.setattr(bc, "BOMCreatorAgent", MagicMock(side_effect=AssertionError("unchecked agent")))
+    out = _skill_reply(fk, monkeypatch, "!create bom from tds TDS-OK")
+    assert built == [1] and "BC-R12" in out["response"]

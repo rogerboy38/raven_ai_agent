@@ -153,15 +153,22 @@ class BOMAgentSkill(SkillBase):
                 body += self._dod_json("create_bom_creator", name or "-", verified=False)
             return self._reply(body)
 
-        # Fallback: raven-side agent (multi-word TDS names supported)
-        from raven_ai_agent.agents.bom_creator_agent import BOMCreatorAgent
+        # Fallback: raven-side agent (multi-word TDS names supported).
+        # TASKS-493 R12: the checked agent, as the REST entries use: read on
+        # the TDS, its production Item, a template and an existing BOM
+        # Creator, create on BOM Creator. A refusal is the one sentence,
+        # the same for a missing document.
+        from raven_ai_agent.agents.bom_creator_agent import _CheckedBOMCreatorAgent
 
         m = re.search(r"(?:from\s+)?tds\s+(.+)$", request_text, re.IGNORECASE)
-        if m:
-            tds_name = m.group(1).strip().strip("'\"")
-            result = BOMCreatorAgent().create_bom_from_tds(tds_name)
-        else:
-            result = BOMCreatorAgent().handle_bom_request(request_text)
+        try:
+            if m:
+                tds_name = m.group(1).strip().strip("'\"")
+                result = _CheckedBOMCreatorAgent().create_bom_from_tds(tds_name)
+            else:
+                result = _CheckedBOMCreatorAgent().handle_bom_request(request_text)
+        except frappe.PermissionError as refused:
+            return self._reply(f"🚫 {refused}")
         if result.get("success"):
             msg = result.get("message") or "Done."
             name = result.get("bom_creator_name") or result.get("name")

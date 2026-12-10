@@ -82,7 +82,7 @@ class TestDispatch:
         # syntax needs py3.12+; bench is 3.14, CI sandboxes may be older)
         pkg = types.ModuleType("raven_ai_agent.agents")
         mod = types.ModuleType("raven_ai_agent.agents.bom_creator_agent")
-        mod.BOMCreatorAgent = MagicMock(return_value=agent)
+        mod._CheckedBOMCreatorAgent = MagicMock(return_value=agent)  # TASKS-493 R12
         saved = {k: sys.modules.get(k) for k in (pkg.__name__, mod.__name__)}
         sys.modules[pkg.__name__] = pkg
         sys.modules[mod.__name__] = mod
@@ -105,7 +105,7 @@ class TestDispatch:
                                                   "bom_creator_name": "BC-1"}
         pkg = types.ModuleType("raven_ai_agent.agents")
         mod = types.ModuleType("raven_ai_agent.agents.bom_creator_agent")
-        mod.BOMCreatorAgent = MagicMock(return_value=agent)
+        mod._CheckedBOMCreatorAgent = MagicMock(return_value=agent)  # TASKS-493 R12
         saved = {k: sys.modules.get(k) for k in (pkg.__name__, mod.__name__)}
         sys.modules[pkg.__name__] = pkg; sys.modules[mod.__name__] = mod
         try:
@@ -158,7 +158,7 @@ class TestAmbPipelinePreferred:
                                                   "bom_creator_name": "BC-2"}
         pkg = types.ModuleType("raven_ai_agent.agents")
         mod = types.ModuleType("raven_ai_agent.agents.bom_creator_agent")
-        mod.BOMCreatorAgent = MagicMock(return_value=agent)
+        mod._CheckedBOMCreatorAgent = MagicMock(return_value=agent)  # TASKS-493 R12
         saved = {k: sys.modules.get(k) for k in (pkg.__name__, mod.__name__)}
         sys.modules[pkg.__name__] = pkg; sys.modules[mod.__name__] = mod
         try:
