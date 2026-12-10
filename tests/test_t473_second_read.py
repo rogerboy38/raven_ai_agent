@@ -391,7 +391,11 @@ class TestMentionAfterAParagraphBreak:
         fm._t473_state["v2"] = 1
         reached, mocks = _route_html("<p>@ai</p><p>what are my open orders</p>")
         assert reached == {"v2_dispatch"}
-        assert mocks["v2_dispatch"].call_args.kwargs["query"] == (
+        kw = mocks["v2_dispatch"].call_args.kwargs
+        assert "query" not in kw  # TASKS-493 A3: the worker reads the text again
+        from raven_ai_agent.api.agent import _ai_query, _message_plain_text
+
+        assert _ai_query(_message_plain_text("<p>@ai</p><p>what are my open orders</p>")) == (
             "what are my open orders"
         )
 

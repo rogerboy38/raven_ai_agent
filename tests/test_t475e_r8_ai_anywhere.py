@@ -118,7 +118,11 @@ class TestRouting:
     def test_v2_dispatch_gets_the_query(self, fm):  # noqa: F811
         mocks = _run(fm, "please @ai what are my open orders", v2=1)
         assert _reached(mocks) == {"v2_dispatch"}
-        assert mocks["v2_dispatch"].call_args.kwargs["query"] == (
+        kw = mocks["v2_dispatch"].call_args.kwargs
+        assert "query" not in kw  # TASKS-493 A3: the worker reads the text again
+        from raven_ai_agent.api.agent import _ai_query, _message_plain_text
+
+        assert _ai_query(_message_plain_text("please @ai what are my open orders")) == (
             "please what are my open orders"
         )
 

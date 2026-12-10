@@ -661,10 +661,10 @@ def handle_raven_message_internal(doc=None, method=None):
             try:
                 from raven_ai_agent.api import pipeline_v2
                 if pipeline_v2.is_enabled():
+                    # TASKS-493 A3: the job reads the text again
                     pipeline_v2.dispatch(
                         message_name=doc.name,
                         channel_id=doc.channel_id,
-                        query=_ai_query(plain_text),
                         user=doc.owner,
                     )
                     return

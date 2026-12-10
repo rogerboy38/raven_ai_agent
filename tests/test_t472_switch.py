@@ -194,7 +194,9 @@ class TestSwitchOn:
             _msg("@ai what are my open orders"), "after_insert"
         )
         fm.enqueue.assert_called_once()
-        assert fm.enqueue.call_args.kwargs["query"] == "what are my open orders"
+        kw = fm.enqueue.call_args.kwargs
+        assert "query" not in kw  # TASKS-493 A3: the job carries the name
+        assert kw["message_name"]
 
     def test_on_iot_reaches_the_iot_agent_and_replies(self, fm):
         _switch(fm, enabled=1, v2=0)

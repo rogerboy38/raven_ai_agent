@@ -77,7 +77,8 @@ class TestDispatch:
         frappe_mock.enqueue.assert_called_once()
         kwargs = frappe_mock.enqueue.call_args.kwargs
         assert kwargs["queue"] == "short"
-        assert kwargs["query"] == "diagnose SO-00752"
+        assert "query" not in kwargs  # TASKS-493 A3: no text in the job
+        assert kwargs["message_name"] == "MSG-1"
         assert kwargs["ack_name"] == "ACK-1"
 
     def test_ack_failure_still_enqueues(self, frappe_mock):

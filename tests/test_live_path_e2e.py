@@ -77,7 +77,7 @@ class TestHookDiversion:
 
         frappe_mock.enqueue.assert_called_once()
         kwargs = frappe_mock.enqueue.call_args.kwargs
-        assert kwargs["query"] == "help"
+        assert "query" not in kwargs  # TASKS-493 A3: no text in the job
         assert kwargs["channel_id"] == "general"
         assert kwargs["user"] == "hugh@x.com"
 
@@ -123,15 +123,24 @@ class TestFullChain:
         frappe_mock.db.commit = MagicMock()
         frappe_mock.enqueue = MagicMock()
 
-        agent_mod.handle_raven_message_internal(_raven_doc("<p>@ai validate COA-26-0010</p>"), "after_insert")
+        html = "<p>@ai validate COA-26-0010</p>"
+        agent_mod.handle_raven_message_internal(_raven_doc(html), "after_insert")
         job = frappe_mock.enqueue.call_args
         job_kwargs = {k: v for k, v in job.kwargs.items() if k not in ("queue", "timeout")}
 
+        # TASKS-493 A3: the worker reads the message text again
+        get_value = frappe_mock.db.get_value
+        frappe_mock.db.get_value = MagicMock(
+            side_effect=lambda *a, **k: html
+            if a[:1] == ("Raven Message",) and a[2:3] == ("text",)
+            else get_value(*a, **k)
+        )
         with patch("raven_ai_agent.api.dispatcher.route", return_value={
             "success": True, "response": "COA ok", "skill_used": "coa_validator",
             "stage": "skill_exact", "context_used": {},
-        }):
+        }) as route:
             pipeline_v2.process_command(**job_kwargs)
+        assert route.call_args.args[0] == "validate COA-26-0010"
 
         audits = [p for p in inserted if p.get("doctype") == "AI Routing Audit Log"]
         assert audits and audits[0]["resolved_intent"] == "skill_exact"

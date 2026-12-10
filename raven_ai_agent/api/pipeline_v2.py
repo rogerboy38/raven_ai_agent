@@ -95,8 +95,13 @@ def is_enabled(settings=None) -> bool:
         return False
 
 
-def dispatch(message_name: str, channel_id: str, query: str, user: str) -> None:
-    """Called from handle_raven_message. Ack + enqueue. Must stay fast."""
+def dispatch(message_name: str, channel_id: str, query: str = None, user: str = None) -> None:
+    """Called from handle_raven_message. Ack + enqueue. Must stay fast.
+
+    TASKS-493 A3: the job's arguments carry the Raven Message's name, never
+    its text (RQ shows a job's arguments in its own log lines and in the
+    failed-job registry); the worker reads the text again. ``query`` is
+    accepted for old callers and not enqueued."""
     request_id = uuid.uuid4().hex[:12]
     ack_name = None
     try:
@@ -113,21 +118,49 @@ def dispatch(message_name: str, channel_id: str, query: str, user: str) -> None:
         request_id=request_id,
         message_name=message_name,
         channel_id=channel_id,
-        query=query,
         user=user,
         ack_name=ack_name,
     )
+
+
+def _query_of(message_name: str) -> str:
+    """TASKS-493 A3: the command text of that Raven Message, read in the
+    worker as the chat hook reads it (plain text, the @ai mention taken
+    out). Raises when the message cannot be read."""
+    from raven_ai_agent.api.agent import _ai_query, _message_plain_text
+
+    text = frappe.db.get_value("Raven Message", message_name, "text")
+    if not isinstance(text, str) or not text:
+        raise LookupError("message text unavailable")
+    return _ai_query(_message_plain_text(text))
+
+
+def audit_text(query_len, exc=None, ref=None, where=None) -> str:
+    """TASKS-493 A3: the ``error_text`` of a V2 audit row, as the @iot row
+    keeps it: the length of the question, the exception class, the ref. No
+    question, no exception text."""
+    lines = [f"length: {query_len if isinstance(query_len, int) else '-'}"]
+    if exc is not None:
+        lines.append(f"exception: {type(exc).__name__}")
+    if where:
+        lines.append(f"field: {where}")
+    lines.append(f"ref: {ref}")
+    return "\n".join(lines)
 
 
 def process_command(
     request_id: str,
     message_name: str,
     channel_id: str,
-    query: str,
-    user: str,
+    query: str = None,
+    user: str = None,
     ack_name: str = None,
 ) -> None:
-    """Background job: run V2 agent, reply, audit. Never raises."""
+    """Background job: run V2 agent, reply, audit. Never raises.
+
+    TASKS-493 A3: a job queued by this code has no ``query``: the text is
+    read again from the Raven Message. A job queued before the deploy still
+    carries ``query`` and runs with it."""
     from raven_ai_agent.api import ai_settings, dispatcher
 
     # TASKS-472 E.2: the switch is read again when the job runs. A job
@@ -149,11 +182,16 @@ def process_command(
 
     started = time.monotonic()
     status, intent, skill, error_text, response = "Failed", None, None, None, None
+    query_len = len(query) if isinstance(query, str) else None
 
     try:
         if settings_failure is not None:
             raise settings_failure
         from raven_ai_agent.api import retry
+
+        if query is None:
+            query = _query_of(message_name)
+            query_len = len(query)
 
         # TASKS-490 A5: one retry episode for this message, with the job's
         # budget; the progress line comes from the bot that will answer.
@@ -170,10 +208,10 @@ def process_command(
         )
     except ai_settings.AISettingsUnavailable as exc:
         # TASKS-472 E.4: one Error Log row and the bilingual reply; no route.
-        error_text = f"{type(exc).__name__}: {exc.where}: {exc.cause_class}"
+        error_text = audit_text(query_len, exc, request_id, where=exc.where)
         response = ai_settings.settings_unreadable_reply(ai_settings.report_settings_failure(exc))
     except Exception as exc:
-        error_text = f"{type(exc).__name__}: {exc}"
+        error_text = audit_text(query_len, exc, request_id)  # TASKS-493 A3
         app_logger().error(f"[Pipeline V2] {request_id} failed: {type(exc).__name__}")  # TASKS-493 A1: class only, no traceback
         response = (
             "⚠️ Something went wrong while processing your request. "
@@ -208,9 +246,10 @@ def process_command(
             "routing_status": status,
             "resolved_intent": intent,
             "selected_skill": skill,
-            "raw_input": query[:2000],
+            # TASKS-493 A3: no question text (raw_input stays empty); length,
+            # class and ref, as the @iot row
             "latency_ms": latency_ms,
-            "error_text": error_text,
+            "error_text": error_text or audit_text(query_len, None, request_id),
             "reference_doctype": "Raven Message",
             "reference_name": message_name,
         }
