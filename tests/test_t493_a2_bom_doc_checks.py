@@ -232,6 +232,8 @@ def test_a_permitted_caller_reaches_the_body(fk, fn_name, args, loaded):
     bh, bc = _fns()
     fn = getattr(bh, fn_name, None) or getattr(bc, fn_name)
     fk._t493_writes.reset_mock()
+    fk._t493_writes.get_doc.return_value = MagicMock(item_code="ITEM-OK")  # TASKS-493 R2
+    fk._t493_writes.exists.return_value = None
     fn(*args)
     assert fk._t493_writes.get_doc.call_args_list[0].args == loaded
 
@@ -321,3 +323,111 @@ def test_an_http_true_flag_needs_write(fk, flag):
     bh, _ = _fns()
     with pytest.raises(fk.PermissionError):
         bh.validate_and_fix_bom("BOM-READONLY", flag)
+
+
+# --- TASKS-493 R2: what the BOM Creator body finds on its own --------------
+def _tds_world(fk, monkeypatch, item_code="ITEM-OK", existing=None, templates=()):
+    """TDS-OK names ``item_code``; ``frappe.db.exists`` answers ``existing``;
+    ``frappe.get_all("BOM Creator")`` answers ``templates``."""
+    docs = {("TDS Product Specification", "TDS-OK"): MagicMock(item_code=item_code, product_item="G")}
+    w = fk._t493_writes
+    w.reset_mock()
+    w.get_doc.side_effect = lambda dt, name=None, **k: docs.get((dt, name)) or MagicMock(items=[])
+    w.exists.side_effect = None
+    w.exists.return_value = existing
+    get_all = MagicMock(return_value=[types.SimpleNamespace(name=t, item_code="X") for t in templates])
+    monkeypatch.setattr(fk, "get_all", get_all, raising=False)
+    return w
+
+
+@pytest.mark.parametrize("hidden,missing", [("ITEM-HIDDEN", "NOPE-404")])
+def test_r2_the_tds_production_item_is_read_checked(fk, monkeypatch, hidden, missing):
+    _, bc = _fns()
+    _tds_world(fk, monkeypatch, item_code=hidden)
+    a = _body(fk, bc.create_bom_from_tds, "TDS-OK", None)
+    _tds_world(fk, monkeypatch, item_code=missing)
+    b = _body(fk, bc.create_bom_from_tds, "TDS-OK", None)
+    assert a == b and a["http_status"] == 403 and a["exc_type"] == "PermissionError"
+    assert "Item" in a["exception"] and "HIDDEN" not in json.dumps(a)
+    w = fk._t493_writes
+    assert w.exists.call_count == 0 and w.copy_doc.call_count == 0 and w.commit.call_count == 0
+
+
+def test_r2_an_existing_bom_creator_name_needs_read(fk, monkeypatch):
+    _, bc = _fns()
+    _tds_world(fk, monkeypatch, existing="BC-HIDDEN")
+    a = _body(fk, bc.create_bom_from_tds, "TDS-OK", None)
+    _tds_world(fk, monkeypatch, existing="NOPE-404")
+    b = _body(fk, bc.create_bom_from_tds, "TDS-OK", None)
+    assert a == b and a["http_status"] == 403
+    assert "BOM Creator" in a["exception"] and "HIDDEN" not in json.dumps(a)
+    assert fk._t493_writes.copy_doc.call_count == 0
+
+
+def test_r2_a_readable_existing_bom_creator_is_answered(fk, monkeypatch):
+    _, bc = _fns()
+    _tds_world(fk, monkeypatch, existing="BC-OK")
+    out = bc.create_bom_from_tds("TDS-OK", None)
+    assert out["status"] == "exists" and out["bom_name"] == "BC-OK"
+
+
+def test_r2_an_unreadable_auto_template_answers_as_none_found(fk, monkeypatch):
+    _, bc = _fns()
+    _tds_world(fk, monkeypatch, templates=["BC-HIDDEN"])
+    a = bc.create_bom_from_tds("TDS-OK", None)
+    _tds_world(fk, monkeypatch, templates=[])
+    b = bc.create_bom_from_tds("TDS-OK", None)
+    assert a == b and a["success"] is False and "No template" in a["error"]
+    assert fk._t493_writes.copy_doc.call_count == 0
+
+
+def test_r2_the_auto_template_is_the_first_readable_one(fk, monkeypatch):
+    _, bc = _fns()
+    w = _tds_world(fk, monkeypatch, templates=["BC-HIDDEN", "BC-OK"])
+    bc.create_bom_from_tds("TDS-OK", None)
+    assert ("BOM Creator", "BC-OK") in [c.args for c in w.get_doc.call_args_list]
+    assert ("BOM Creator", "BC-HIDDEN") not in [c.args for c in w.get_doc.call_args_list]
+    assert w.copy_doc.call_count == 1
+
+
+@pytest.mark.parametrize(
+    "fn_name,args,method",
+    [
+        ("create_bom_from_template", ["ITEM-OK", "BC-OK"], "create_bom_from_template"),
+        ("create_bom_from_tds", ["TDS-OK", None], "create_bom_from_tds"),
+        ("create_bom_for_batch_internal", ["BATCH-OK", None], "create_bom_for_batch"),
+    ],
+)
+def test_r2_the_rest_entries_build_the_checked_agent(fk, monkeypatch, fn_name, args, method):
+    _, bc = _fns()
+    built = []
+
+    class Spy:
+        def __init__(self, *a, **k):
+            built.append("checked")
+
+        def __getattr__(self, name):
+            return lambda *a, **k: {"via": name}
+
+    monkeypatch.setattr(bc, "_CheckedBOMCreatorAgent", Spy)
+    monkeypatch.setattr(bc, "BOMCreatorAgent", MagicMock(side_effect=AssertionError("unchecked agent")))
+    assert getattr(bc, fn_name)(*args) == {"via": method}
+    assert built == ["checked"]
+
+
+def test_r2_create_bom_for_batch_internal_checks_the_batch(fk):
+    _, bc = _fns()
+    a = _body(fk, bc.create_bom_for_batch_internal, "BATCH-HIDDEN")
+    b = _body(fk, bc.create_bom_for_batch_internal, "NOPE-404")
+    assert a == b and a["http_status"] == 403
+    assert fk._t493_writes.mock_calls == []
+
+
+@pytest.mark.parametrize("answer", [1, "yes", ["create"], MagicMock(name="truthy")])
+def test_r2_may_create_takes_only_exactly_true(fk, answer):
+    from raven_ai_agent.api import agent_role
+
+    fk.has_permission.side_effect = lambda *a, **k: answer
+    assert agent_role.may_create("BOM Creator") is False
+    with pytest.raises(fk.PermissionError):
+        agent_role.require_create("BOM Creator")

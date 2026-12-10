@@ -25,6 +25,16 @@ class BOMCreatorAgent:
         self.user = user or frappe.session.user
         self.site_name = frappe.local.site
     
+    def _may_read(self, doctype: str, name) -> bool:
+        """Whether a document the body finds on its own (not one the caller
+        named) may be used. This agent serves internal callers: always True.
+        ``_CheckedBOMCreatorAgent`` asks the caller's read permission."""
+        return True
+
+    def _require_read(self, doctype: str, name) -> None:
+        """Refuse a document the body finds on its own. No-op here; the
+        checked agent refuses (403) without read permission, missing alike."""
+
     def make_link(self, doctype: str, name: str) -> str:
         """Generate clickable link"""
         slug = doctype.lower().replace(" ", "-")
@@ -93,10 +103,14 @@ class BOMCreatorAgent:
             
             if not production_item:
                 return {"success": False, "error": f"TDS '{tds_name}' has no item_code (production item)"}
+            # TASKS-493 R2: read on the TDS's production Item (checked agent)
+            self._require_read("Item", production_item)
             
             # Check if BOM Creator already exists
             existing = frappe.db.exists("BOM Creator", {"item_code": production_item})
             if existing:
+                # TASKS-493 R2: its name only after a read check (checked agent)
+                self._require_read("BOM Creator", existing)
                 return {
                     "success": True,
                     "status": "exists",
@@ -115,14 +129,19 @@ class BOMCreatorAgent:
                     fields=["name", "item_code"],
                     limit=5
                 )
-                if similar_boms:
-                    template_bom_name = similar_boms[0].name
+                # TASKS-493 R2: only a template the caller may read; none
+                # readable answers as none found (checked agent)
+                readable = [b.name for b in similar_boms if self._may_read("BOM Creator", b.name)]
+                if readable:
+                    template_bom_name = readable[0]
                 else:
                     return {"success": False, "error": "No template BOM Creator found. Please specify one."}
             
             # Create from template
             return self.create_bom_from_template(production_item, template_bom_name)
             
+        except frappe.PermissionError:
+            raise  # TASKS-493 R2: a refusal stays a refusal (403)
         except frappe.DoesNotExistError:
             return {"success": False, "error": f"TDS '{tds_name}' not found"}
         except Exception as e:
@@ -510,7 +529,7 @@ def create_bom_from_template(product_code: str, template_bom_name: str) -> Dict:
     agent_role.require("BOM Creator", template_bom_name, "read")
     agent_role.require("Item", product_code, "read")
     agent_role.require_create("BOM Creator")
-    agent = BOMCreatorAgent()
+    agent = _CheckedBOMCreatorAgent()  # TASKS-493 R2
     return agent.create_bom_from_template(product_code, template_bom_name)
 
 @frappe.whitelist()
@@ -525,7 +544,9 @@ def create_bom_from_tds(tds_name: str, template_bom_name: str = None) -> Dict:
     if template_bom_name:
         agent_role.require("BOM Creator", template_bom_name, "read")
     agent_role.require_create("BOM Creator")
-    agent = BOMCreatorAgent()
+    # TASKS-493 R2: the checked agent, so the template it picks itself, the
+    # TDS's production Item and an existing BOM Creator it finds are checked.
+    agent = _CheckedBOMCreatorAgent()
     return agent.create_bom_from_tds(tds_name, template_bom_name)
 
 @frappe.whitelist()
@@ -581,8 +602,8 @@ def _packaging(options):
 
 
 def create_bom_for_batch_internal(batch_name: str, options: str = None) -> Dict:
-    """API: Create BOM for a Batch AMB"""
-    agent = BOMCreatorAgent()
+    """API: Create BOM for a Batch AMB (TASKS-493 R2: the checked agent)."""
+    agent = _CheckedBOMCreatorAgent()
     opts = json.loads(options) if options else {}
     return agent.create_bom_for_batch(batch_name, opts)
 
@@ -602,7 +623,15 @@ class _CheckedBOMCreatorAgent(BOMCreatorAgent):
     """TASKS-493 A2: the BOM Creator agent for a REST caller: every command
     that names a document checks the caller's permission on it first (read
     to read, submit to submit, create to insert). Missing and refused answer
-    alike (``agent_role``)."""
+    alike (``agent_role``). TASKS-493 R2: documents the body finds on its
+    own (an auto-picked template, the TDS's production Item, an existing
+    BOM Creator) are checked too."""
+
+    def _may_read(self, doctype, name):
+        return agent_role.may(doctype, name, "read")
+
+    def _require_read(self, doctype, name):
+        agent_role.require_read(doctype, name)
 
     def create_bom_from_template(self, product_code, template_bom_name):
         agent_role.require_read("BOM Creator", template_bom_name)
