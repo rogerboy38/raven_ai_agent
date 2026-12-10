@@ -201,7 +201,13 @@ class TestNoRoleNoAccess:
     def test_one_bilingual_reply_and_nothing_else(self, fm, text):
         reached = _run(fm, text)
         assert reached == set(), reached
-        assert _replies(fm) == [("sales_order_bot", "chan-1", CHAT_REFUSAL)]
+        # TASKS-493 A7: from the addressed bot (@ai and @iot: iot_sensor_bot);
+        # a bot this site lacks falls back to today's order (sales_order_bot).
+        from raven_ai_agent.api import agent
+
+        bot = agent.addressed_bot_name(text)
+        expected = bot if bot in ("sales_order_bot", "iot_sensor_bot") else "sales_order_bot"
+        assert _replies(fm) == [(expected, "chan-1", CHAT_REFUSAL)]
         fm.get_single.assert_not_called()  # no settings load beyond the switch
         fm.enqueue.assert_not_called()
         fm.log_error.assert_not_called()
