@@ -697,28 +697,48 @@ def batch_migrate(quotation_names: List[str], dry_run: bool = False) -> Dict:
 # API ENDPOINTS (backward compatibility — must stay in workflows.py)
 # =============================================================================
 
+def _truthy(value) -> bool:
+    """A whitelisted flag as sent over HTTP ("0", "false" are False)."""
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes")
+    return bool(value)
+
+
+def _workflow_ptype(dry_run) -> str:
+    """TASKS-490 review 6: a dry run reads the Quotation; a run submits it."""
+    return "read" if _truthy(dry_run) else "submit"
+
+
 @frappe.whitelist()
 def api_complete_workflow(quotation_name: str, dry_run: bool = False) -> str:
     agent_role.require_agent_role()
+    # TASKS-490 review 6 (VM3 479 m2): the named Quotation, missing and
+    # refused alike; the run submits it unless dry_run
+    agent_role.require("Quotation", quotation_name, _workflow_ptype(dry_run))
     return json.dumps(complete_workflow_to_invoice(quotation_name, dry_run))
 
 @frappe.whitelist()
 def api_batch_migrate(quotation_names: str, dry_run: bool = False) -> str:
     agent_role.require_agent_role()
     names = json.loads(quotation_names) if isinstance(quotation_names, str) else quotation_names
+    for name in names if isinstance(names, list) else [names]:  # TASKS-490 review 6
+        agent_role.require("Quotation", name, _workflow_ptype(dry_run))
     return json.dumps(batch_migrate(names, dry_run))
 
 @frappe.whitelist()
 def api_validate_bom(bom_name: str, auto_fix: bool = True) -> str:
     agent_role.require_agent_role()
+    agent_role.require("BOM", bom_name, "write" if _truthy(auto_fix) else "read")
     return json.dumps(validate_and_fix_bom(bom_name, auto_fix))
 
 @frappe.whitelist()
 def api_create_work_order(bom_name: str, quantity: float = None) -> str:
     agent_role.require_agent_role()
+    agent_role.require("BOM", bom_name, "read")  # TASKS-490 review 6
     return json.dumps(create_work_order_from_bom(bom_name, quantity))
 
 @frappe.whitelist()
 def api_diagnose_work_order(work_order_name: str) -> str:
     agent_role.require_agent_role()
+    agent_role.require("Work Order", work_order_name, "write")  # TASKS-490 review 6
     return json.dumps(diagnose_and_fix_work_order(work_order_name))

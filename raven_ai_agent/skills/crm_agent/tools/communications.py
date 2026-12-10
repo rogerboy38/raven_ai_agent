@@ -21,6 +21,12 @@ def log_communication(
     recipients: Optional[str] = None,
 ) -> Dict:
     agent_role.require_agent_role()
+    # TASKS-490 review 6: read on the document named as the reference,
+    # missing and refused alike
+    if reference_doctype or reference_name:
+        refused = agent_role.refusal(reference_doctype, reference_name, "read")
+        if refused:
+            return {"ok": False, "error": refused}
     try:
         doc = frappe.get_doc({
             "doctype": "Communication",
@@ -51,6 +57,12 @@ def send_email(
 ) -> Dict:
     """Send an email via Frappe's mailer + log a Communication."""
     agent_role.require_agent_role()
+    # TASKS-490 review 6: read on the document named as the reference,
+    # missing and refused alike
+    if reference_doctype or reference_name:
+        refused = agent_role.refusal(reference_doctype, reference_name, "read")
+        if refused:
+            return {"ok": False, "error": refused}
     try:
         frappe.sendmail(
             recipients=[r.strip() for r in recipients.split(",") if r.strip()],

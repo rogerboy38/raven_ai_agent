@@ -277,6 +277,13 @@ def complete_workflow_to_invoice(quotation_name: str, dry_run: bool = False) -> 
         JSON string with workflow result
     """
     agent_role.require_agent_role()
+    from raven_ai_agent.api.workflows import _workflow_ptype
+
+    # TASKS-490 review 6 (VM3 479 m2): the named Quotation, missing and
+    # refused alike, before anything reads it
+    refused = agent_role.refusal("Quotation", quotation_name, _workflow_ptype(dry_run))
+    if refused:
+        return json.dumps({"success": False, "error": refused})
     try:
         from raven_ai_agent.api.workflows import complete_workflow_to_invoice as workflow_func
         
@@ -295,6 +302,14 @@ def complete_workflow_to_invoice(quotation_name: str, dry_run: bool = False) -> 
 # TDS & BOM OPERATIONS - Raven v2 Functions
 # ============================================================================
 
+def _tds_refusal(sales_item, customer=None):
+    """TASKS-490 review 6: read on the named Item (and Customer, when one is
+    named); None when both may be read."""
+    return agent_role.refusal("Item", sales_item, "read") or (
+        agent_role.refusal("Customer", customer, "read") if customer else None
+    )
+
+
 @frappe.whitelist()
 def resolve_tds_bom(sales_item: str, customer: str = None) -> str:
     """
@@ -308,6 +323,9 @@ def resolve_tds_bom(sales_item: str, customer: str = None) -> str:
         JSON with TDS -> Production Item -> BOM mapping
     """
     agent_role.require_agent_role()
+    refused = _tds_refusal(sales_item, customer)  # TASKS-490 review 6
+    if refused:
+        return json.dumps({"success": False, "error": refused})
     try:
         from raven_ai_agent.api.workflows import resolve_tds_bom as resolve_func
         

@@ -435,10 +435,18 @@ def get_bom_details(bom_name: str) -> Dict:
 
 
 # Whitelist for Frappe API access
+def _fix_ptype(auto_fix) -> str:
+    """TASKS-490 review 6: a fix changes the Item's BOMs; a check reads."""
+    if isinstance(auto_fix, str):
+        auto_fix = auto_fix.strip().lower() in ("1", "true", "yes")
+    return "write" if auto_fix else "read"
+
+
 @frappe.whitelist()
 def api_check_and_fix_item(item_code: str, auto_fix: bool = False) -> Dict:
     """API wrapper for check_and_fix_item"""
     agent_role.require_agent_role()
+    agent_role.require("Item", item_code, _fix_ptype(auto_fix))  # TASKS-490 review 6
     return check_and_fix_item(item_code, auto_fix=auto_fix)
 
 
@@ -448,6 +456,8 @@ def api_fix_multiple_items(item_codes: str, auto_fix: bool = False) -> Dict:
     agent_role.require_agent_role()
     import json
     codes = json.loads(item_codes) if isinstance(item_codes, str) else item_codes
+    for code in codes if isinstance(codes, list) else [codes]:  # TASKS-490 review 6
+        agent_role.require("Item", code, _fix_ptype(auto_fix))
     return fix_multiple_items(codes, auto_fix=auto_fix)
 
 

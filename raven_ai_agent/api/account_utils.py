@@ -168,6 +168,10 @@ def discover_customer_account(customer, company, currency=None):
         dict with found account info
     """
     agent_role.require_agent_role()
+    # TASKS-490 review 6: the named Customer and Company, missing and
+    # refused alike
+    agent_role.require("Customer", customer, "read")
+    agent_role.require("Company", company, "read")
     company_currency = frappe.db.get_value('Company', company, 'default_currency') or 'MXN'
     
     if not currency:

@@ -61,6 +61,7 @@ def create_lead_internal(
 def update_lead(name: str, **fields) -> Dict:
     """Whitelisted entry (TASKS-475c ruling 3): the role first, then the body."""
     agent_role.require_agent_role()
+    agent_role.require_write("Lead", name)  # TASKS-490 review 6
     return update_lead_internal(name, **fields)
 
 
@@ -82,6 +83,9 @@ def update_lead_internal(name: str, **fields) -> Dict:
 def qualify_lead(name: str, qualification_status: str = "Qualified") -> Dict:
     """Mark a lead qualified/disqualified."""
     agent_role.require_agent_role()
+    refused = agent_role.refusal("Lead", name, "write")  # TASKS-490 review 6
+    if refused:
+        return {"ok": False, "error": refused}
     return update_lead_internal(name=name, qualification_status=qualification_status,
                        status="Open" if qualification_status == "Qualified" else "Do Not Contact")
 
@@ -95,6 +99,9 @@ def convert_lead_to_opportunity(
 ) -> Dict:
     """Create an Opportunity linked to the given Lead."""
     agent_role.require_agent_role()
+    refused = agent_role.refusal("Lead", name, "read")  # TASKS-490 review 6
+    if refused:
+        return {"ok": False, "error": refused}
     try:
         lead = frappe.get_doc("Lead", name)
         opp = frappe.get_doc({

@@ -254,6 +254,7 @@ def import_bom_creator(json_file: str, recreate_if_exists: bool = False) -> Dict
 def export_bom(bom_name: str) -> Dict:
     """API: Export BOM Creator"""
     agent_role.require_agent_role()
+    agent_role.require("BOM Creator", bom_name, "read")  # TASKS-490 review 6
     return export_bom_creator(bom_name)
 
 

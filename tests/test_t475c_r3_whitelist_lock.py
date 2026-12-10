@@ -740,6 +740,9 @@ class TestRoleHoldersPass:
             monkeypatch, rec, "raven_ai_agent.skills.crm_agent.tools.opportunities"
         )
         monkeypatch.setattr(opp, "_valid_statuses", lambda: opp._STATIC_VALID_STATUSES)
+        # TASKS-490 review 6: move_stage also asks write on the named
+        # Opportunity; this caller may write it
+        monkeypatch.setattr(opp.agent_role, "may", lambda *a: True)
         r = opp.move_stage("OPP-1", "Wibble")
         assert r["ok"] is False and "Unknown status" in r["error"]
 

@@ -52,6 +52,9 @@ def find_or_create_contact(
 def enrich_contact(name: str, **fields) -> Dict:
     """Patch a Contact with enrichment data (designation, company, etc.)."""
     agent_role.require_agent_role()
+    refused = agent_role.refusal("Contact", name, "write")  # TASKS-490 review 6
+    if refused:
+        return {"ok": False, "error": refused}
     try:
         doc = frappe.get_doc("Contact", name)
         for k, v in fields.items():

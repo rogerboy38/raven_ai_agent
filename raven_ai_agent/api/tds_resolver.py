@@ -224,18 +224,28 @@ def create_work_orders_from_sales_order_with_tds(so_name: str) -> Dict:
 # API ENDPOINTS (maintaining backward compatibility)
 # =============================================================================
 
+def _require_tds_names(sales_item, customer=None):
+    """TASKS-490 review 6: read on the named Item and, if named, Customer."""
+    agent_role.require("Item", sales_item, "read")
+    if customer:
+        agent_role.require("Customer", customer, "read")
+
+
 @frappe.whitelist()
 def api_resolve_tds_bom(sales_item: str, customer: str = None) -> str:
     agent_role.require_agent_role()
+    _require_tds_names(sales_item, customer)  # TASKS-490 review 6
     return json.dumps(resolve_tds_bom(sales_item, customer))
 
 @frappe.whitelist()
 def api_create_work_order_from_tds(sales_item: str, quantity: float,
                                     customer: str = None) -> str:
     agent_role.require_agent_role()
+    _require_tds_names(sales_item, customer)  # TASKS-490 review 6
     return json.dumps(create_work_order_from_tds(sales_item, float(quantity), customer))
 
 @frappe.whitelist()
 def api_create_work_orders_from_so_with_tds(so_name: str) -> str:
     agent_role.require_agent_role()
+    agent_role.require("Sales Order", so_name, "read")  # TASKS-490 review 6
     return json.dumps(create_work_orders_from_sales_order_with_tds(so_name))

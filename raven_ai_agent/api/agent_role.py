@@ -245,6 +245,26 @@ def require_submit(doctype: str, name, refusal: str = None) -> None:
         refuse(refusal or SUBMIT_REFUSAL.format(doctype=doctype))
 
 
+# TASKS-490 review 6: the refusal sentence per permission type.
+_REFUSALS = {"read": READ_REFUSAL, "write": WRITE_REFUSAL, "submit": SUBMIT_REFUSAL}
+
+
+def refusal(doctype: str, name, ptype: str):
+    """None when the caller may ``ptype`` that one document (see ``may``);
+    else its one refusal sentence, the same for a missing document. For the
+    functions that answer a refusal instead of raising it."""
+    if may(doctype, name, ptype):
+        return None
+    return _REFUSALS[ptype].format(doctype=doctype)
+
+
+def require(doctype: str, name, ptype: str) -> None:
+    """Refuse (403) unless the caller may ``ptype`` that one document."""
+    message = refusal(doctype, name, ptype)
+    if message:
+        refuse(message)
+
+
 def is_attached_to(file_name, doctype: str, name) -> bool:
     """True only when the File ``file_name`` exists and is attached to
     exactly that document (``attached_to_doctype`` and ``attached_to_name``

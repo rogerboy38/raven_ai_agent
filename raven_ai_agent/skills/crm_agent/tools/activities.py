@@ -17,6 +17,12 @@ def create_todo(
     priority: str = "Medium",
 ) -> Dict:
     agent_role.require_agent_role()
+    # TASKS-490 review 6: read on the document named as the reference,
+    # missing and refused alike
+    if reference_type or reference_name:
+        refused = agent_role.refusal(reference_type, reference_name, "read")
+        if refused:
+            return {"ok": False, "error": refused}
     try:
         doc = frappe.get_doc({
             "doctype": "ToDo",
@@ -42,6 +48,12 @@ def schedule_event(
     reference_name: Optional[str] = None,
 ) -> Dict:
     agent_role.require_agent_role()
+    # TASKS-490 review 6: read on the document named as the reference,
+    # missing and refused alike
+    if reference_type or reference_name:
+        refused = agent_role.refusal(reference_type, reference_name, "read")
+        if refused:
+            return {"ok": False, "error": refused}
     try:
         doc = frappe.get_doc({
             "doctype": "Event",
@@ -76,6 +88,12 @@ def add_note(
     ``hasattr`` guard, so the fallback branch was unreachable.
     """
     agent_role.require_agent_role()
+    # TASKS-490 review 6: read on the document named as the reference,
+    # missing and refused alike
+    if reference_doctype or reference_name:
+        refused = agent_role.refusal(reference_doctype, reference_name, "read")
+        if refused:
+            return {"ok": False, "error": refused}
     try:
         if frappe.db.exists("DocType", "CRM Note"):
             try:

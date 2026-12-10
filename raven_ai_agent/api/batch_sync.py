@@ -21,6 +21,7 @@ from typing import Dict, List
 def single_sync_so(so_name: str, confirm: bool = True) -> Dict:
     """Sync a single SO from its source quotation — no LLM, direct call."""
     agent_role.require_agent_role()
+    agent_role.require("Sales Order", so_name, "write")  # TASKS-490 review 6
     from raven_ai_agent.agents.task_validator import TaskValidatorMixin
 
     class _ValidatorAgent(TaskValidatorMixin):
@@ -45,7 +46,6 @@ def batch_sync_so(so_names: str = None) -> Dict:
         Dict with results per SO: success count, failure count, details.
     """
     agent_role.require_agent_role()
-    from raven_ai_agent.agents.task_validator import TaskValidatorMixin
 
     if not so_names:
         return {"success": False, "error": "No SO names provided. Pass so_names as JSON array."}
@@ -61,6 +61,11 @@ def batch_sync_so(so_names: str = None) -> Dict:
 
     if not isinstance(so_list, list) or len(so_list) == 0:
         return {"success": False, "error": "so_names must be a non-empty JSON array."}
+    for so_name in so_list:  # TASKS-490 review 6: every name, before any sync
+        agent_role.require(
+            "Sales Order", so_name.strip() if isinstance(so_name, str) else so_name, "write"
+        )
+    from raven_ai_agent.agents.task_validator import TaskValidatorMixin
 
     class _ValidatorAgent(TaskValidatorMixin):
         pass

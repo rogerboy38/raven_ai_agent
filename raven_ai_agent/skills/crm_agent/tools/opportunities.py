@@ -120,6 +120,7 @@ def create_opportunity_internal(
 def move_stage(name: str, status: str) -> Dict:
     """Whitelisted entry (TASKS-475c ruling 3): the role first, then the body."""
     agent_role.require_agent_role()
+    agent_role.require_write("Opportunity", name)  # TASKS-490 review 6
     return move_stage_internal(name, status)
 
 
@@ -161,6 +162,9 @@ def set_amount(name: str, amount: float, currency: Optional[str] = None) -> Dict
     from assuming the lack of flag is load-bearing.
     """
     agent_role.require_agent_role()
+    refused = agent_role.refusal("Opportunity", name, "write")  # TASKS-490 review 6
+    if refused:
+        return {"ok": False, "error": refused}
     try:
         opp = frappe.get_doc("Opportunity", name)
         opp.opportunity_amount = float(amount)
