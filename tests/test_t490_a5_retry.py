@@ -129,6 +129,20 @@ class TestWhatIsRetried:
         assert retry.is_retryable(NOT_RETRIED[name]()) is False
 
 
+def test_an_http_answer_raised_while_handling_a_timeout_is_not_retried(retry):
+    """The status code decides, whatever the exception was raised during:
+    an HTTP answer is never retried."""
+    try:
+        try:
+            raise httpx.ReadTimeout("t", request=REQ)
+        except httpx.ReadTimeout:
+            raise _status(429)
+    except openai.APIStatusError as e:
+        exc = e
+    assert isinstance(exc.__context__, httpx.ReadTimeout)
+    assert retry.is_retryable(exc) is False
+
+
 class TestTheCount:
     @pytest.mark.parametrize(
         "value,n",
