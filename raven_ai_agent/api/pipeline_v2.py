@@ -201,23 +201,34 @@ def process_command(
         except Exception:
             pass
 
-    try:
-        frappe.get_doc(
-            {
-                "doctype": "AI Routing Audit Log",
-                "request_id": request_id,
-                "source_channel": channel_id,
-                "routing_status": status,
-                "resolved_intent": intent,
-                "selected_skill": skill,
-                "raw_input": query[:2000],
-                "latency_ms": latency_ms,
-                "error_text": error_text,
-                "reference_doctype": "Raven Message",
-                "reference_name": message_name,
-            }
-        ).insert(ignore_permissions=True)
-    except Exception:
-        app_logger().warning(f"[Pipeline V2] {request_id} audit insert failed", exc_info=True)
+    write_audit_row(
+        {
+            "request_id": request_id,
+            "source_channel": channel_id,
+            "routing_status": status,
+            "resolved_intent": intent,
+            "selected_skill": skill,
+            "raw_input": query[:2000],
+            "latency_ms": latency_ms,
+            "error_text": error_text,
+            "reference_doctype": "Raven Message",
+            "reference_name": message_name,
+        }
+    )
 
     frappe.db.commit()
+
+
+def write_audit_row(fields: dict) -> bool:
+    """Insert one AI Routing Audit Log row; never raises (TASKS-490 A7: the
+    one writer, shared by V2 and @iot). False when the insert failed."""
+    try:
+        frappe.get_doc({"doctype": "AI Routing Audit Log", **fields}).insert(
+            ignore_permissions=True
+        )
+        return True
+    except Exception as exc:
+        app_logger().warning(
+            f"[AI Agent] {fields.get('request_id')} audit insert failed: {type(exc).__name__}"
+        )
+        return False

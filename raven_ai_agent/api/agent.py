@@ -962,7 +962,8 @@ def handle_raven_message_internal(doc=None, method=None):
                 result = {"success": True, "response": response}
             elif bot_name == "iot":
                 from raven_ai_agent.agents.iot_agent import IoTAgent
-                iot_agent = IoTAgent(user)
+                # TASKS-490 A7: the audit row points at this message
+                iot_agent = IoTAgent(user, channel_id=doc.channel_id, message_name=doc.name)
                 result = iot_agent.process_command(query)
             elif bot_name == "manufacturing_bot":
                 from raven_ai_agent.agents.manufacturing_agent import ManufacturingAgent

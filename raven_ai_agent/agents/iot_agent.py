@@ -10,6 +10,7 @@ skills and the sensor APIs, which this change does not touch.
 """
 
 import platform
+import time
 
 import frappe
 import psutil
@@ -33,10 +34,13 @@ PULL_REMOVED = (
 class IoTAgent:
     """IoT bot: help, a question to the AI provider, provider status, host info."""
 
-    def __init__(self, user=None):
+    def __init__(self, user=None, channel_id=None, message_name=None):
         from raven_ai_agent.api import ai_settings
 
         self.user = user or frappe.session.user
+        # TASKS-490 A7: where the audit row of a provider call points.
+        self.channel_id = channel_id
+        self.message_name = message_name
         # Strict (E.4): raises AISettingsUnavailable; the caller reports it.
         self.settings = ai_settings.load_settings()
 
@@ -75,26 +79,66 @@ class IoTAgent:
         from raven_ai_agent.api import llm_call
         from raven_ai_agent.providers import get_provider
 
+        from raven_ai_agent.api import ai_settings
+
         messages = [
             {"role": "system", "content": IOT_SYSTEM_PROMPT},
             {"role": "user", "content": prompt or "help"},
         ]
+        ref = ai_settings.new_ref()
+        started = time.monotonic()
         try:
-            answer, _used = llm_call.call_llm(
+            answer, used = llm_call.call_llm(
                 self.settings,
                 messages,
                 max_tokens=self.settings.get("max_tokens") or 2000,
                 temperature=0.3,
+                ref=ref,
                 factory=get_provider,
             )
         except llm_call.ProviderCallFailed as exc:
             # Each failure already has its Error Log row with this ref (E.5).
+            self._audit(started, exc.ref, failed=exc)
             return {
                 "success": False,
                 "error_ref": exc.ref,
                 "response": llm_call.provider_failed_reply(exc),
             }
+        self._audit(started, ref, used=used)
         return {"success": True, "response": answer}
+
+    def _audit(self, started, ref, used=None, failed=None):
+        """TASKS-490 A7: one AI Routing Audit Log row per @iot provider call,
+        like V2's: provider, model, duration, status and ref; no text (the
+        question and the answer are not stored). The DocType has no provider
+        or model field, so they are lines of ``error_text``, in the Error
+        Log row's form."""
+        from raven_ai_agent.api import ai_settings, llm_call, pipeline_v2
+
+        def block(name, status):
+            try:
+                model = llm_call.requested_model(self.settings, name)
+            except Exception:
+                model = None
+            return f"provider: {name}\nmodel: {model or '-'}\nstatus: {status}"
+
+        if failed is None:
+            blocks = [block(used, "ok")]
+        else:
+            names = ai_settings.providers_in_use(self.settings)
+            blocks = [block(n, s) for n, s in zip(names, failed.statuses)]
+        pipeline_v2.write_audit_row(
+            {
+                "request_id": ref,
+                "source_channel": self.channel_id,
+                "routing_status": "Failed" if failed is not None else "Executed",
+                "resolved_intent": "iot",
+                "latency_ms": int((time.monotonic() - started) * 1000),
+                "error_text": "\n".join(blocks + [f"ref: {ref}"]),
+                "reference_doctype": "Raven Message" if self.message_name else None,
+                "reference_name": self.message_name,
+            }
+        )
 
     def _status(self):
         """The provider configuration @iot uses. No network call."""
