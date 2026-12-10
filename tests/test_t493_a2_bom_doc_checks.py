@@ -482,3 +482,42 @@ def test_r12_the_chat_fallback_builds_the_checked_agent(fk, monkeypatch):
     monkeypatch.setattr(bc, "BOMCreatorAgent", MagicMock(side_effect=AssertionError("unchecked agent")))
     out = _skill_reply(fk, monkeypatch, "!create bom from tds TDS-OK")
     assert built == [1] and "BC-R12" in out["response"]
+
+
+# TASKS-493 (second read U7): the fallback's non-tds branch
+# (handle_bom_request) builds the checked agent too.
+def test_r12_the_non_tds_fallback_builds_the_checked_agent(fk, monkeypatch):
+    from raven_ai_agent.agents import bom_creator_agent as bc
+
+    built = []
+
+    class Spy:
+        def __init__(self, *a, **k):
+            built.append(1)
+
+        def handle_bom_request(self, text):
+            return {"success": True, "message": "ok", "bom_creator_name": "BC-U7"}
+
+    monkeypatch.setattr(bc, "_CheckedBOMCreatorAgent", Spy)
+    monkeypatch.setattr(bc, "BOMCreatorAgent", MagicMock(side_effect=AssertionError("unchecked agent")))
+    out = _skill_reply(fk, monkeypatch, "!validate bom creator BC-HIDDEN")
+    assert built == [1] and "BC-U7" in out["response"]
+
+
+def test_r12_the_non_tds_fallback_answers_missing_and_refused_alike(fk, monkeypatch):
+    extra = {("BOM Creator", "bc-hidden")}
+    EXISTING.update(extra)
+    try:
+        w = _tds_world(fk, monkeypatch)
+        a = _skill_reply(fk, monkeypatch, "!validate bom creator BC-HIDDEN")
+        touched_a = [c for c in w.mock_calls if c[0] in ("copy_doc", "commit", "get_doc")]
+        w = _tds_world(fk, monkeypatch)
+        b = _skill_reply(fk, monkeypatch, "!validate bom creator NOPE-404")
+        touched_b = [c for c in w.mock_calls if c[0] in ("copy_doc", "commit", "get_doc")]
+    finally:
+        EXISTING.difference_update(extra)
+    assert a == b, (a, b)
+    assert a["handled"] is True and "You do not have permission to read this" in a["response"]
+    blob = json.dumps(a).lower()
+    assert "hidden" not in blob and "nope-404" not in blob
+    assert touched_a == [] and touched_b == []
