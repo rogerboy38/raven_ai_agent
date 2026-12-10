@@ -249,9 +249,17 @@ def site_retries() -> int:
     try:
         import frappe
 
-        return retries_from(
-            frappe.db.get_single_value("AI Agent Settings", SETTINGS_FIELD)
+        # TASKS-490 review 3: get_single_value casts an unset Int to 0
+        # (Frappe 16 has no cast=False), which would mean "no retry". The
+        # raw Singles row is None when the field was never saved. No
+        # order_by: tabSingles has no creation column.
+        raw = frappe.db.get_value(
+            "Singles",
+            {"doctype": "AI Agent Settings", "field": SETTINGS_FIELD},
+            "value",
+            order_by=None,
         )
+        return retries_from(raw)
     except Exception:
         return DEFAULT_RETRIES
 
