@@ -505,6 +505,8 @@ def _agent_addressed(plain_text: str) -> bool:
 # iot_sensor_bot; asking Frappe for a Raven Bot "iot" made get_doc throw
 # "Raven Bot iot not found", a message that reached the poster.
 _REPLY_BOT = {"iot": "iot_sensor_bot"}
+# TASKS-493 A7: the bot V1 answers a plain @ai with (``_answering_bot(None)``).
+AI_REPLY_BOT = "iot_sensor_bot"
 
 
 def _answering_bot(bot_name):
@@ -545,16 +547,52 @@ def _raven_bot(name: str):
         return None
 
 
-def _reply_settings_unreadable(channel_id: str, exc) -> None:
-    """TASKS-472 E.4: one Error Log row, then the bilingual reply in the channel."""
+def addressed_bot_name(plain_text: str):
+    """TASKS-493 A7: the Raven Bot a message addressed, by its mentions only
+    (no settings read), in the order of the routing below: @ai, the named
+    bots' handles, then @ai payment / @payment and the workflow handles,
+    which take over. ``@ai`` maps to the bot V1 answers it with when no
+    content rule picks another (``_answering_bot(None)``: iot_sensor_bot).
+    None when no mention matches."""
+    label = None
+    if _mentions(plain_text, "ai"):
+        label = "ai"
+    elif _mentions(plain_text, "sales_order_bot"):
+        label = "sales_order_bot"
+    elif _mentions(plain_text, "sales_order_follow_up"):
+        label = "sales_order_follow_up"
+    elif _mentions(plain_text, "rnd_bot"):
+        label = "rnd_bot"
+    elif _mentions(plain_text, "executive"):
+        label = "executive"
+    elif _mentions(plain_text, "iot") or _mentions(plain_text, "iot_sensor_bot"):
+        label = "iot"
+    elif _mentions(plain_text, "manufacturing") or _mentions(plain_text, "mfg"):
+        label = "manufacturing_bot"
+    if _AI_PAYMENT_STRIP.search(plain_text or "") or _starts_with_mention(plain_text, "payment"):
+        label = "payment_bot"
+    elif any(_mentions(plain_text, h) for h in ("workflow", "orchestrator", "pipeline")):
+        label = "workflow_orchestrator"
+    if label is None:
+        return None
+    if label == "ai":
+        return AI_REPLY_BOT
+    return _REPLY_BOT.get(label, label)
+
+
+def _reply_settings_unreadable(channel_id: str, exc, bot_name: str = None) -> None:
+    """TASKS-472 E.4: one Error Log row, then the bilingual reply in the channel.
+
+    TASKS-493 A7: from the bot the message addressed (``bot_name``); today's
+    order when it is missing."""
     from raven_ai_agent.api import ai_settings
     from raven_ai_agent.api.pipeline_v2 import _insert_bot_message
 
     ref = ai_settings.report_settings_failure(exc)
-    _insert_bot_message(channel_id, ai_settings.settings_unreadable_reply(ref))
+    _insert_bot_message(channel_id, ai_settings.settings_unreadable_reply(ref), bot_name)
 
 
-def _reply_no_access(channel_id: str) -> None:
+def _reply_no_access(channel_id: str, bot_name: str = None) -> None:
     """TASKS-475e ruling 1: the one bilingual "no access" reply, posted the
     way the settings reply is (pipeline_v2._insert_bot_message: the first
     Raven Bot of sales_order_bot, iot_sensor_bot). No Error Log row: a reply
@@ -562,7 +600,7 @@ def _reply_no_access(channel_id: str) -> None:
     from raven_ai_agent.api.pipeline_v2 import _insert_bot_message
 
     try:
-        _insert_bot_message(channel_id, agent_role.CHAT_REFUSAL)
+        _insert_bot_message(channel_id, agent_role.CHAT_REFUSAL, bot_name)  # TASKS-493 A7
     except Exception as exc:
         app_logger().warning(
             f"[AI Agent] no-access reply not posted ({type(exc).__name__})"
@@ -603,6 +641,7 @@ def handle_raven_message_internal(doc=None, method=None):
         doc: Raven Message document or document name (for after_insert hook or direct call)
         method: The method that triggered the hook (e.g., "after_insert")
     """
+    reply_bot = None  # TASKS-493 A7: the bot the message addressed
     try:
         # Handle direct call with message name string instead of doc object
         if isinstance(doc, str):
@@ -626,6 +665,7 @@ def handle_raven_message_internal(doc=None, method=None):
         # off means no routing, no provider call, nothing posted.
         if not _agent_addressed(plain_text):
             return
+        reply_bot = addressed_bot_name(plain_text)
         # TASKS-472 E.4: on, the settings must load (strictly, before any
         # routing). If the switch or the settings cannot be read: one Error
         # Log row, the bilingual reply, and nothing else.
@@ -637,11 +677,11 @@ def handle_raven_message_internal(doc=None, method=None):
             # author (doc.owner) must hold AI Agent User or System Manager.
             # Without it: one bilingual "no access" reply, nothing else.
             if not agent_role.user_may_chat(doc.owner):
-                _reply_no_access(doc.channel_id)
+                _reply_no_access(doc.channel_id, reply_bot)
                 return
             ai_settings.load_settings()
         except ai_settings.AISettingsUnavailable as exc:
-            _reply_settings_unreadable(doc.channel_id, exc)
+            _reply_settings_unreadable(doc.channel_id, exc, reply_bot)
             return
 
         # TASKS-490 A1: ids and sizes, never the text.
@@ -666,6 +706,7 @@ def handle_raven_message_internal(doc=None, method=None):
                         message_name=doc.name,
                         channel_id=doc.channel_id,
                         user=doc.owner,
+                        bot_name=reply_bot,  # TASKS-493 A7
                     )
                     return
             except Exception as exc:
@@ -1086,7 +1127,7 @@ def handle_raven_message_internal(doc=None, method=None):
             # An agent's own settings load failed after the check above
             # (TASKS-472 E.4): the same one row and bilingual reply.
             try:
-                _reply_settings_unreadable(doc.channel_id, e)
+                _reply_settings_unreadable(doc.channel_id, e, reply_bot)
             except Exception:
                 pass
             return

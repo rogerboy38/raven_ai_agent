@@ -28,8 +28,10 @@ JOB_TIMEOUT = 300
 DEFAULT_BOTS = ("sales_order_bot", "iot_sensor_bot")
 
 
-def _get_reply_bot_doc():
-    """First existing Raven Bot we can send through (legacy parity).
+def _get_reply_bot_doc(bot_name: str = None):
+    """The Raven Bot to send through: ``bot_name`` (TASKS-493 A7: the bot the
+    message addressed) when it exists, else the first existing of
+    DEFAULT_BOTS (today's order, the fallback).
 
     TASKS-473 F.5 (3): a bot that is missing makes Frappe's get_doc throw,
     which also queues a red "Raven Bot <name> not found" message for the
@@ -37,7 +39,8 @@ def _get_reply_bot_doc():
     """
     from raven_ai_agent.api import ai_settings
 
-    for bot in DEFAULT_BOTS:
+    named = (bot_name,) if isinstance(bot_name, str) and bot_name else ()
+    for bot in named + tuple(b for b in DEFAULT_BOTS if b not in named):
         shown = ai_settings.messages_shown()
         try:
             return frappe.get_doc("Raven Bot", bot)
@@ -47,10 +50,13 @@ def _get_reply_bot_doc():
     return None
 
 
-def _insert_bot_message(channel_id: str, text: str):
+def _insert_bot_message(channel_id: str, text: str, bot: str = None):
     """Send via Raven Bot.send_message (markdown -> HTML, attribution,
-    realtime). Falls back to a raw Raven Message insert if no bot exists."""
-    bot = _get_reply_bot_doc()
+    realtime). Falls back to a raw Raven Message insert if no bot exists.
+
+    TASKS-493 A7: ``bot`` is the Raven Bot the message addressed; when it is
+    missing (or not given), today's order (DEFAULT_BOTS) answers."""
+    bot = _get_reply_bot_doc(bot)
     if bot is not None:
         try:
             message_name = bot.send_message(
@@ -95,18 +101,27 @@ def is_enabled(settings=None) -> bool:
         return False
 
 
-def dispatch(message_name: str, channel_id: str, query: str = None, user: str = None) -> None:
+def dispatch(
+    message_name: str,
+    channel_id: str,
+    query: str = None,
+    user: str = None,
+    bot_name: str = None,
+) -> None:
     """Called from handle_raven_message. Ack + enqueue. Must stay fast.
 
     TASKS-493 A3: the job's arguments carry the Raven Message's name, never
     its text (RQ shows a job's arguments in its own log lines and in the
     failed-job registry); the worker reads the text again. ``query`` is
-    accepted for old callers and not enqueued."""
+    accepted for old callers and not enqueued.
+
+    TASKS-493 A7: ``bot_name`` is the Raven Bot the message addressed; the
+    acknowledgement, the progress line and the answer come from it."""
     request_id = uuid.uuid4().hex[:12]
     ack_name = None
     try:
         if frappe.db.get_single_value("AI Agent Settings", "pipeline_ack_enabled"):
-            ack = _insert_bot_message(channel_id, ACK_TEXT)
+            ack = _insert_bot_message(channel_id, ACK_TEXT, bot_name)
             ack_name = ack.name
     except Exception as exc:
         app_logger().warning(f"[Pipeline V2] ack insert failed: {type(exc).__name__}")  # TASKS-493 A1: class only, no traceback
@@ -120,6 +135,7 @@ def dispatch(message_name: str, channel_id: str, query: str = None, user: str = 
         channel_id=channel_id,
         user=user,
         ack_name=ack_name,
+        bot_name=bot_name,
     )
 
 
@@ -155,8 +171,13 @@ def process_command(
     query: str = None,
     user: str = None,
     ack_name: str = None,
+    bot_name: str = None,
 ) -> None:
     """Background job: run V2 agent, reply, audit. Never raises.
+
+    TASKS-493 A7: the progress line and the reply come from ``bot_name``
+    (the bot the message addressed); a job queued before the deploy has none
+    and answers as before (DEFAULT_BOTS).
 
     TASKS-493 A3: a job queued by this code has no ``query``: the text is
     read again from the Raven Message. A job queued before the deploy still
@@ -197,7 +218,7 @@ def process_command(
         # budget; the progress line comes from the bot that will answer.
         with retry.episode(
             budget=retry.JOB_BUDGET,
-            progress=retry.ChatProgress(channel_id, _get_reply_bot_doc),
+            progress=retry.ChatProgress(channel_id, lambda: _get_reply_bot_doc(bot_name)),
         ):
             result = dispatcher.route(query, user)
         response = result.get("response") or "I could not produce an answer."
@@ -229,7 +250,7 @@ def process_command(
     latency_ms = int((time.monotonic() - started) * 1000)
 
     try:
-        _insert_bot_message(channel_id, response)
+        _insert_bot_message(channel_id, response, bot_name)
     except Exception as exc:
         app_logger().error(f"[Pipeline V2] {request_id} reply insert failed: {type(exc).__name__}")  # TASKS-493 A1: class only, no traceback
 
