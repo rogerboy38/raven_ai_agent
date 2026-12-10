@@ -38,6 +38,9 @@ def _install_stubs():
                 stub.OpenAI = lambda **kw: types.SimpleNamespace(_openai=True, **kw)
             if opt == "anthropic":
                 stub.Anthropic = lambda **kw: None
+            if opt == "httpx":
+                # TASKS-490 A9: build_client hands the SDK an http_client
+                stub.Client = lambda **kw: types.SimpleNamespace(**kw)
             sys.modules[opt] = stub
 
 

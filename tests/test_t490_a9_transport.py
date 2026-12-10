@@ -119,6 +119,15 @@ class TestCaBundle:
         assert "verify=transport.ca_bundle()" in src
 
 
+def test_an_sdk_without_its_default_client_gets_a_plain_one(transport, monkeypatch):
+    import openai
+
+    monkeypatch.delattr(openai, "DefaultHttpxClient")
+    client = transport.openai_http_client()
+    assert type(client) is httpx.Client
+    assert _ctx_of(client) is transport.ca_context()
+
+
 class TestClaude:
     @pytest.fixture()
     def claude(self, monkeypatch, transport, hostile_env):

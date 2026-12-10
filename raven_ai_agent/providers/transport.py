@@ -68,10 +68,16 @@ def quiet_sdk_logs() -> None:
 
 def openai_http_client():
     """The OpenAI SDK's own default client (its timeout, limits and
-    redirects) with the certifi context."""
+    redirects) with the certifi context; a plain ``httpx.Client`` when the
+    installed SDK has no ``DefaultHttpxClient``."""
     import openai
 
-    return openai.DefaultHttpxClient(verify=ca_context())
+    cls = getattr(openai, "DefaultHttpxClient", None)
+    if cls is None:
+        import httpx
+
+        cls = httpx.Client
+    return cls(verify=ca_context())
 
 
 def httpx_client(**kwargs):
