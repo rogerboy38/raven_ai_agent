@@ -132,8 +132,14 @@ def import_bom_creator(json_file: str, recreate_if_exists: bool = False) -> Dict
         metadata = data.get("metadata", {})
         print("✅ Loaded the export file")
         print(f"   Export Date: {metadata.get('export_date')}")
-        print(f"   Total Items: {metadata.get('total_items')}")
-        print(f"   Total BOM Rows: {metadata.get('total_bom_rows')}")
+        # TASKS-493 R9: the export's counts are shown, and compared, only when
+        # they are whole numbers; anything else reads "-" and never raises.
+        n_items = metadata.get("total_items")
+        n_items = n_items if isinstance(n_items, int) and not isinstance(n_items, bool) else None
+        n_expected = metadata.get("total_bom_rows")
+        n_expected = n_expected if isinstance(n_expected, int) and not isinstance(n_expected, bool) else None
+        print(f"   Total Items: {n_items if n_items is not None else '-'}")
+        print(f"   Total BOM Rows: {n_expected if n_expected is not None else '-'}")
         
         # Phase 2: Import Items
         print("\nPhase 2: Importing Item master data...")
@@ -213,15 +219,16 @@ def import_bom_creator(json_file: str, recreate_if_exists: bool = False) -> Dict
         
         # Phase 5: Verify
         print("\nPhase 5: Verifying import...")
-        expected = metadata.get("total_bom_rows", 0)
-        actual = len(bom.items)
-        print(f"   Expected items: {int(expected)}")  # TASKS-493 R5
-        print(f"   Actual items: {int(actual)}")
+        n_actual = len(bom.items)
+        print(f"   Expected items: {n_expected if n_expected is not None else '-'}")  # TASKS-493 R9
+        print(f"   Actual items: {n_actual}")
         
-        if expected == actual:
+        if n_expected is None:
+            print("   ⚠️ The export holds no item count: not compared")
+        elif n_expected == n_actual:
             print("   ✅ Item count matches!")
         else:
-            print(f"   ⚠️ Count mismatch: expected {int(expected)}, got {int(actual)}")
+            print(f"   ⚠️ Count mismatch: expected {n_expected}, got {n_actual}")
         
         print("\n" + "=" * 80)
         print("✅ IMPORT COMPLETED SUCCESSFULLY!")
