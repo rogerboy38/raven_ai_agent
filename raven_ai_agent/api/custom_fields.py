@@ -150,7 +150,7 @@ def delete_pedimento_fields():
         cf_name = f"Sales Invoice-{field}"
         if frappe.db.exists("Custom Field", cf_name):
             frappe.delete_doc("Custom Field", cf_name)
-            print(f"Deleted: {field}")
+            print("Deleted: one custom field")  # TASKS-493 R5: no fieldname
     
     frappe.db.commit()
     print("Pedimento custom fields removed!")
@@ -172,7 +172,7 @@ def delete_po_extraction_fields():
         cf_name = f"Sales Order-{field}"
         if frappe.db.exists("Custom Field", cf_name):
             frappe.delete_doc("Custom Field", cf_name)
-            print(f"Deleted: {field}")
+            print("Deleted: one custom field")  # TASKS-493 R5: no fieldname
     
     frappe.db.commit()
     print("Custom fields removed!")

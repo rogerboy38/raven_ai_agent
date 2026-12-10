@@ -282,7 +282,7 @@ class WorkflowExecutor:
                 doc.save(ignore_permissions=True)
                 app_logger().info(
                     f"[Address Fix] {doc.doctype} {doc.name}: "
-                    f"{addr_field} replaced by a valid address"
+                    "an address field replaced by a valid address"  # TASKS-493 R5
                 )
             else:
                 # No valid address found — clear the bad reference
@@ -290,7 +290,7 @@ class WorkflowExecutor:
                 doc.save(ignore_permissions=True)
                 app_logger().warning(
                     f"[Address Fix] {doc.doctype} {doc.name}: "
-                    f"Cleared invalid {addr_field} (no valid address found)"
+                    "Cleared an invalid address field (no valid address found)"  # TASKS-493 R5
                 )
 
     # --- Delivery Note Operations (with Smart features) ---

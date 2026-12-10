@@ -248,7 +248,7 @@ def _maybe_autopause(bug) -> None:
         frappe.db.commit()
         app_logger().warning(
             f"[bug_reporter] autonomy paused for bot={bug.bot} "
-            f"after {recent} High bugs in {window_minutes}m"
+            f"after {int(recent)} High bugs in {window_minutes}m"  # TASKS-493 R5
         )
 
 

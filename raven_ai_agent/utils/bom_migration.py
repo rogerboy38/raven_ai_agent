@@ -163,7 +163,7 @@ def import_bom_creator(json_file: str, recreate_if_exists: bool = False) -> Dict
                 print(f"   ❌ Failed: {item_code} - {type(e).__name__}")
         
         frappe.db.commit()
-        print(f"\n   Summary: {items_created} created, {items_skipped} skipped")
+        print(f"\n   Summary: {int(items_created)} created, {int(items_skipped)} skipped")  # TASKS-493 R5
         
         # Phase 3: Create BOM Creator
         print("\nPhase 3: Creating BOM Creator document...")
@@ -215,20 +215,20 @@ def import_bom_creator(json_file: str, recreate_if_exists: bool = False) -> Dict
         print("\nPhase 5: Verifying import...")
         expected = metadata.get("total_bom_rows", 0)
         actual = len(bom.items)
-        print(f"   Expected items: {expected}")
-        print(f"   Actual items: {actual}")
+        print(f"   Expected items: {int(expected)}")  # TASKS-493 R5
+        print(f"   Actual items: {int(actual)}")
         
         if expected == actual:
             print("   ✅ Item count matches!")
         else:
-            print(f"   ⚠️ Count mismatch: expected {expected}, got {actual}")
+            print(f"   ⚠️ Count mismatch: expected {int(expected)}, got {int(actual)}")
         
         print("\n" + "=" * 80)
         print("✅ IMPORT COMPLETED SUCCESSFULLY!")
         print("=" * 80)
         print(f"BOM Name: {bom.name}")
-        print(f"Items Created: {items_created}")
-        print(f"Items Skipped: {items_skipped}")
+        print(f"Items Created: {int(items_created)}")
+        print(f"Items Skipped: {int(items_skipped)}")
         print(f"BOM Rows Added: {len(bom.items)}")
         print(f"\nView at: /app/bom-creator/{bom.name}")
         

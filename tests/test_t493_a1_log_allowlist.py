@@ -72,7 +72,33 @@ POSITIVES = [
     'log.info(f"{repr(e)}")',
     'log.info(f"{original_so_name}")',
     'app_logger().info(f"[x] {name.lower() if 0 else payload}")',
+    # TASKS-493 R5 (the second reader's survivors and the tighter rules)
+    'def f(supplier_name):\n    SUPPLIER = supplier_name\n    app_logger().info(f"{SUPPLIER}")',
+    'SUPPLIER = supplier_name\napp_logger().info(f"{SUPPLIER}")',
+    'TAG = "x"\ndef f(v):\n    global TAG\n    TAG = v\napp_logger().info(f"{TAG}")',
+    'app_logger().info(f"{self.SUPPLIER} {cfg.DEFAULT}")',
+    'app_logger().info(f"warnings: {set(errs) - set()}")',
+    'app_logger().info(f"{a | b} {a & b} {a ^ b}")',
+    'app_logger().info(f"{failed}") if (failed := str(err)) else None',
+    'app_logger().info(f"{query.lower()}")',
+    'app_logger().info(f"{text.strip()} {payload.keys()}")',
+    'app_logger().info("x", extra={"q": query})',
+    'app_logger().info(msg=query)',
 ]
+
+
+# TASKS-493 R5: each generic word alone (a name, an attribute, a key), and
+# each suffix-matched identifier with a secret or free-text stem.
+GENERIC = ["failed", "missing", "expected", "actual", "created", "updated", "fixed",
+           "skipped", "deleted", "processed", "inserted", "event", "intent", "action",
+           "field", "usage", "tokens", "state", "kind", "handler", "sender", "waited"]
+POSITIVES += [f'app_logger().info(f"{{{w}}}")' for w in GENERIC]
+POSITIVES += [f'app_logger().info(f"{{x.{w}}}")' for w in GENERIC]
+POSITIVES += [f'app_logger().info(d["{w}"])' for w in GENERIC]
+POSITIVES += [f'app_logger().info(r.get("{w}"))' for w in GENERIC]
+POSITIVES += [f'app_logger().info(f"{{{w}}}")' for w in
+              ("source_code", "auth_code", "session_id", "api_key_id", "body_status",
+               "query_field", "text_ref", "message_id_secret_code", "verification_code")]
 
 
 def test_the_detector_flags_every_positive():
@@ -86,17 +112,20 @@ NEGATIVES = [
     'app_logger().info(f"[x] {len(query)} chars, {type(e).__name__}, {e.__class__.__name__}")',
     'app_logger().info(f"{doc.name} {doc.doctype} {frappe.session.user} {ref} {request_id}")',
     'app_logger().info(f"{so_name} {qtn_name} {item_code} {channel_id} {message_name}")',
-    'app_logger().info(f"{status} {route} {intent} {provider} {model} {bot_name}")',
-    'app_logger().info(f"{attempts} {count} {latency_ms} {elapsed:.2f} {time.monotonic() - t0}")',
+    'app_logger().info(f"{status} {route} {provider} {model} {bot_name}")',
+    'app_logger().info(f"{attempts} {count} {latency_ms} {elapsed:.2f} {round(time.monotonic() - t0, 2)}")',
     'app_logger().info(f"{n_rows} {total_items} {is_confirm} {has_issues} {fix_mode}")',
     'app_logger().info("%s %d", doc.name, len(rows))',
     'app_logger().info("a {} b".format(doc.name))',
     'app_logger().info(f"{d.get(\'success\')} {d[\'status\']} {getattr(doc, \'name\', \'-\')}")',
     'app_logger().info(", ".join(r.name for r in rows))',
-    'app_logger().info(f"{TAG}: {int(value)} {bool(result)} {x in y} {not z}")',
+    'TAG = "[x]"\napp_logger().info(f"{TAG}: {int(value)} {bool(result)} {x in y} {not z}")',
     'app_logger().info(f"{len(x) if x else 0} {so.name or \'-\'}")',
     'app_logger().info(f"{e.status_code} {resp.status_code}")',
-    'print(f"{TAG}: total {len(SCRIPT_NAMES)}")',
+    'TAG = "[x]"\nprint(f"{TAG}: total {len(SCRIPT_NAMES)}")',
+    'LIMITS: tuple = (1, 2)\napp_logger().info(f"{LIMITS} {n_rows - len(x)} {count | 1}")',
+    'app_logger().info(f"{query_len} {text_length} {body_size} {len(failed)}")',
+    'app_logger().info("x", extra={"ref": ref})',
     'app_logger().warning("x", exc_info=False)',
 ]
 
@@ -105,6 +134,26 @@ def test_the_detector_passes_the_safe_forms():
     for src in NEGATIVES:
         tree = ast.parse(src)
         assert allow.findings("x.py", tree) == [], src
+
+
+def test_sources_cover_every_file_but_the_declared_test_files():
+    """TASKS-493 R5: the walk misses no production file. Compared with a
+    plain filesystem walk minus the declared exemptions (any ``tests``
+    directory, ``test_*.py``, ``tests.py``)."""
+    walked = set()
+    for dp, dn, fn in os.walk(PKG):
+        for f in fn:
+            if not f.endswith(".py"):
+                continue
+            rel = os.path.relpath(os.path.join(dp, f), PKG)
+            parts = rel.split(os.sep)
+            if "tests" in parts[:-1] or f.startswith("test_") or f == "tests.py":
+                continue
+            walked.add(rel)
+    scanned = [rel for rel, _ in allow.sources(PKG)]
+    assert len(scanned) == len(set(scanned))
+    assert set(scanned) == walked
+    assert any(r.startswith("agents" + os.sep) for r in scanned)
 
 
 def test_operator_tools_exist():

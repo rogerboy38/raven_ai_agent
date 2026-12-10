@@ -37,7 +37,7 @@ class CommandRouterMixin:
 
     def execute_workflow_command(self, query: str, channel_id: str = "", confirm: bool = False) -> Optional[Dict]:
         """Parse and execute workflow commands"""
-        app_logger().info(f"[Workflow] Checking query: {len(query or '')} chars, confirm: {confirm}")
+        app_logger().info(f"[Workflow] Checking query: {len(query or '')} chars, confirm: {bool(confirm)}")  # TASKS-493 R5
 
         # BUG 89A FIX: Define query_lower at the start before it's referenced
         query_lower = query.lower()

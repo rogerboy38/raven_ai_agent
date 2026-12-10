@@ -215,7 +215,7 @@ async def launch_chrome_debug(use_chrome_channel: bool = False, headless: bool =
                 async with aiohttp.ClientSession() as session:
                     async with session.get("http://localhost:9222/json/version", timeout=aiohttp.ClientTimeout(total=2)) as response:
                         if response.status == 200:
-                            logger.info(f"[GlobalBrowser] Chrome is ready after {waited} seconds ✓")
+                            logger.info(f"[GlobalBrowser] Chrome is ready after {int(waited)} seconds ✓")  # TASKS-493 R5
                             chrome_ready = True
                             break
             except (aiohttp.ClientError, asyncio.TimeoutError):
@@ -223,7 +223,7 @@ async def launch_chrome_debug(use_chrome_channel: bool = False, headless: bool =
 
             waited += poll_interval
             await asyncio.sleep(poll_interval)
-            logger.debug(f"[GlobalBrowser] Still waiting for Chrome... ({waited}/{max_wait_time}s)")
+            logger.debug(f"[GlobalBrowser] Still waiting for Chrome... ({int(waited)}/{max_wait_time}s)")  # TASKS-493 R5
 
         if not chrome_ready:
             logger.warning(f"[GlobalBrowser] Chrome may not be ready after {max_wait_time} seconds, proceeding anyway...")

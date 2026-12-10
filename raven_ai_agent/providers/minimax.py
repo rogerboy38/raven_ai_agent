@@ -101,7 +101,7 @@ class MiniMaxProvider(LLMProvider):
         if configured:
             app_logger().warning(
                 f"[MiniMax] the configured model ({len(configured)} chars) is retired or unknown; "
-                f"using {self.DEFAULT_MODEL}"
+                "using the default model"  # TASKS-493 R5
             )
         return self.DEFAULT_MODEL
     

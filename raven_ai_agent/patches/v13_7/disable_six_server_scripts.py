@@ -70,11 +70,15 @@ def execute():
                     frappe.db.set_value("Scheduled Job Type", job, "stopped", 1)
             state = "disabled"
         counts[state] += 1
-        print(f"{TAG}: {name}: {state}")
+        # TASKS-493 R5: the state word from literals only
+        print(
+            f"{TAG}: {name}: "
+            + ("missing" if state == "missing" else "already disabled" if state == "already disabled" else "disabled")
+        )
     if counts["disabled"]:
         frappe.client_cache.delete_value(SERVER_SCRIPT_MAP_KEY)
     print(
-        f"{TAG}: total {len(SCRIPT_NAMES)}: disabled {counts['disabled']}, "
-        f"already disabled {counts['already disabled']}, missing {counts['missing']}"
+        f"{TAG}: total {len(SCRIPT_NAMES)}: disabled {int(counts['disabled'])}, "
+        f"already disabled {int(counts['already disabled'])}, missing {int(counts['missing'])}"
     )
     return counts

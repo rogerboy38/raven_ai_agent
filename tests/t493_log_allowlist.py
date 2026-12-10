@@ -27,9 +27,10 @@ expression is SAFE when it is built only from:
    raise);
 3. the class name of anything: ``type(x).__name__``, ``x.__class__.__name__``,
    ``<anything>.__name__``, ``__name__``;
-4. comparisons, ``not``, ``in``/``is`` tests (a flag), and arithmetic other
-   than ``+`` and ``*`` (``-``, ``/``, ``//``, unary minus) whatever the
-   operands: those raise on text;
+4. comparisons, ``not``, ``in``/``is`` tests (a flag), and ``/``, ``//``,
+   ``**``, ``<<``, ``>>``, unary minus whatever the operands (those raise on
+   text and on collections); ``-``, ``|``, ``&``, ``^`` only when BOTH
+   operands are SAFE (TASKS-493 R5: on sets they keep the elements);
 5. a name, an attribute, a ``.get("key")``/``["key"]`` or a
    ``getattr(x, "key", <SAFE default>)`` whose final
    identifier is in ``SAFE_IDS`` or ends with one of ``SAFE_SUFFIXES``:
@@ -38,8 +39,16 @@ expression is SAFE when it is built only from:
    codes, weights, dates, ports, server file paths (``_path``: made by code or
    the site's config, never a request), code labels (``_prefix``,
    ``_strategy``); plus names starting ``is_``/``has_``/``should_``/
-   ``needs_``/``use_`` (flags) or ``n_``/``num_``/``len_``/``total_`` (counts), and ALL_CAPS
-   module constants (set in code, never from a request);
+   ``needs_``/``use_`` (flags) or ``n_``/``num_``/``len_``/``total_`` (counts).
+   TASKS-493 R5: an identifier containing one of ``DENY_PARTS`` (secrets,
+   source code, free text) is safe only by ``SAFE_IDS``, a count suffix
+   (``COUNT_SUFFIXES``) or a prefix rule, never by another suffix; the generic
+   result words (failed, missing, expected, actual, created, updated, fixed,
+   event, intent, action, field, ...) are not in ``SAFE_IDS``: such values
+   are logged only through ``len()`` or a count;
+5b. an ALL_CAPS NAME (not an attribute) only when every binding of it in the
+   module is a module-level assignment of a literal (``ast.literal_eval``
+   accepts it): a constant set in code. A local or an attribute is not;
 6. calls to ``time.time()``, ``time.monotonic()``, ``time.perf_counter()``,
    ``frappe.utils.now()``/``now_datetime()``;
 7. compositions of SAFE parts: f-strings (and their format specs), ``+``,
@@ -50,6 +59,13 @@ expression is SAFE when it is built only from:
    ``set``/``min``/``max``/``sum``
    of SAFE arguments, ``.lower()``/``.upper()``/``.strip()``/``.title()``/
    ``.keys()`` on a SAFE receiver, slicing of a SAFE value.
+
+The ``extra=`` and ``msg=`` keyword values of a logger call (and ``sep=`` of
+``print``) are checked as arguments are.
+
+``sources`` walks every ``.py`` file of the package except the declared test
+files: anything under a ``tests`` directory, and files named ``test_*.py``
+or ``tests.py``.
 
 Anything else is a finding. ``WAIVED`` holds the explicit per-line waivers
 (``"path:line": reason``); it is empty.
@@ -68,37 +84,51 @@ SAFE_IDS = {
     "message_name", "channel_id", "channel", "request_id", "job_id", "ref", "refs",
     "error_ref", "trace_id", "folio", "so_name", "si_name", "dn_name", "qtn_name",
     "bom_name", "wo_name", "po_name", "pe_name", "doc_name", "item_code",
-    "batch_no", "batch_id", "serial_no", "fieldname", "fieldnames", "field",
+    "batch_no", "batch_id", "serial_no", "fieldname", "fieldnames",
     "quotation_name", "golden_number", "room", "year", "dt", "event_name",
-    "source_name", "already disabled", "job_name", "script_name",
+    "source_name", "job_name", "script_name",
     # the user id
-    "user", "owner", "session_user", "modified_by", "sender",
+    "user", "owner", "session_user", "modified_by",
     # route, status and label words
-    "status", "status_code", "http_status", "docstatus", "route", "intent",
-    "action", "stage", "state", "mode", "level", "kind", "method", "method_name",
-    "event", "event_type", "message_type", "source_agent", "target_agent",
-    "agent", "agent_name", "skill", "skill_name", "skill_id", "handler",
+    "status", "status_code", "http_status", "docstatus", "route",
+    "stage", "mode", "level", "method", "method_name",
+    "event_type", "message_type", "source_agent", "target_agent",
+    "agent", "agent_name", "skill", "skill_name", "skill_id",
     "bot", "bot_name", "provider", "provider_name", "model", "model_name",
     "cause", "success", "ok", "enabled", "confidence", "tier", "phase",
     "module", "job_name", "queue", "lang", "language", "fmt", "scheme",
     # counts, sizes, durations
     "count", "total", "attempt", "attempts", "retries", "max_retries", "size",
     "length", "duration", "elapsed", "latency", "latency_ms", "timeout",
-    "budget", "deadline", "wait", "delay", "seconds", "ms", "i", "n", "k",
-    "page", "limit", "offset", "port", "pid", "remaining", "left", "score",
-    "similarity", "threshold", "tokens", "usage", "fixed", "created",
-    "updated", "skipped", "failed", "deleted", "processed", "inserted",
-    "consolidated", "stopped", "disabled", "already", "missing", "confirm",
-    "recent", "iterations", "max_iterations", "autonomy", "autonomy_level",
-    "suggested_autonomy", "currency", "expected", "actual", "waited",
+    "budget", "deadline", "delay", "seconds", "ms", "i", "n", "k",
+    "page", "limit", "offset", "port", "pid", "remaining", "score",
+    "similarity", "threshold",
+    "iterations", "max_iterations", "autonomy", "autonomy_level",
+    "suggested_autonomy", "currency",
 }
+# TASKS-493 R5: no identifier holding one of these is safe, whatever rule
+# would pass it (``source_code``, ``auth_code``, ``session_id``, ...).
+DENY_PARTS = (
+    "secret", "token", "password", "passwd", "api_key", "apikey", "auth", "otp",
+    "verification", "session", "cookie", "csrf", "signature",
+    "source_code", "html", "body", "text", "content", "query", "prompt",
+    "message", "description", "address", "email", "phone",
+)
 SAFE_SUFFIXES = (
     "_id", "_ids", "_count", "_len", "_length", "_ms", "_s", "_sec", "_secs",
     "_seconds", "_status", "_code", "_doctype", "_idx", "_ref", "_total",
     "_size", "_num", "_n", "_attempts", "_retries", "_elapsed", "_latency",
-    "_flag", "_enabled", "_ok", "_mode", "_field", "_currency", "_weight",
-    "_created", "_skipped", "_time", "_wait", "_serial", "_path", "_prefix",
+    "_flag", "_enabled", "_ok", "_mode", "_currency", "_weight",
+    "_time", "_serial", "_path", "_prefix",
     "_minutes", "_port", "_strategy", "_provider", "_model", "_date",
+)
+# Suffixes of a number (a count, a size, a duration): safe whatever the stem
+# (``query_len``, ``body_size``); the other SAFE_SUFFIXES only without a
+# DENY_PARTS stem (``source_code``, ``auth_code``, ``session_id`` are not).
+COUNT_SUFFIXES = (
+    "_count", "_len", "_length", "_ms", "_s", "_sec", "_secs", "_seconds", "_idx",
+    "_total", "_size", "_num", "_n", "_attempts", "_retries", "_elapsed", "_latency",
+    "_minutes",
 )
 SAFE_FUNCS = {"len", "bool", "isinstance", "callable", "hasattr", "id", "int", "float", "round", "abs"}
 WRAP_FUNCS = {"str", "repr", "sorted", "list", "tuple",
@@ -130,13 +160,60 @@ SAFE_PREFIXES = ("n_", "num_", "len_", "total_", "use_", "is_", "has_", "should_
 
 
 def safe_id(ident):
-    """An id, a flag, a count or a module constant (ALL_CAPS: set in code)."""
-    return (
-        ident in SAFE_IDS
-        or ident.endswith(SAFE_SUFFIXES)
-        or ident.startswith(SAFE_PREFIXES)
-        or (ident.isupper() and not ident.startswith("_") and len(ident) > 1)
+    """An id, a flag or a count, by name (no ALL_CAPS rule: see
+    ``module_constants``)."""
+    if ident in SAFE_IDS or ident.endswith(COUNT_SUFFIXES) or ident.startswith(SAFE_PREFIXES):
+        return True
+    low = ident.lower()
+    if any(part in low for part in DENY_PARTS):
+        return False
+    return ident.endswith(SAFE_SUFFIXES)
+
+
+def _is_literal(value):
+    try:
+        ast.literal_eval(value)
+    except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
+        return False
+    return True
+
+
+def module_constants(tree):
+    """TASKS-493 R5: the ALL_CAPS names every binding of which, in this
+    module, is a module-level assignment of a literal."""
+    literal = {}
+    for node in getattr(tree, "body", []):
+        if isinstance(node, ast.Assign) and _is_literal(node.value):
+            for t in node.targets:
+                if isinstance(t, ast.Name):
+                    literal[t.id] = literal.get(t.id, 0) + 1
+        elif isinstance(node, ast.AnnAssign) and node.value is not None and _is_literal(node.value):
+            if isinstance(node.target, ast.Name):
+                literal[node.target.id] = literal.get(node.target.id, 0) + 1
+    bindings = {}
+    for node in ast.walk(tree):
+        names = []
+        if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            names = [node.id]
+        elif isinstance(node, ast.arg):
+            names = [node.arg]
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            names = [(a.asname or a.name).split(".")[0] for a in node.names]
+        elif isinstance(node, ast.ExceptHandler) and node.name:
+            names = [node.name]
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names = [node.name]
+        elif isinstance(node, (ast.Global, ast.Nonlocal)):
+            names = [n for n in node.names]  # counted: a function rebinding it
+        for n in names:
+            bindings[n] = bindings.get(n, 0) + 1
+    return frozenset(
+        n for n, k in literal.items()
+        if n.isupper() and not n.startswith("_") and len(n) > 1 and bindings.get(n) == k
     )
+
+
+_CONSTS = frozenset()  # the module constants of the tree ``findings`` scans
 
 
 def is_safe(e):
@@ -163,15 +240,15 @@ def is_safe(e):
     if isinstance(e, ast.UnaryOp):
         return isinstance(e.op, (ast.Not, ast.USub, ast.UAdd)) or is_safe(e.operand)
     if isinstance(e, ast.BinOp):
-        if isinstance(e.op, (ast.Add, ast.Mod, ast.Mult)):
-            return is_safe(e.left) and is_safe(e.right)
-        return True  # -, /, //, **, bit ops raise on text
+        if isinstance(e.op, (ast.Add, ast.Mod, ast.Mult, ast.Sub, ast.BitOr, ast.BitAnd, ast.BitXor)):
+            return is_safe(e.left) and is_safe(e.right)  # R5: set - set keeps the elements
+        return True  # /, //, **, <<, >> raise on text and on collections
     if isinstance(e, ast.BoolOp):
         return all(is_safe(v) for v in e.values)
     if isinstance(e, ast.IfExp):
         return is_safe(e.body) and is_safe(e.orelse)
     if isinstance(e, ast.Name):
-        return e.id == "__name__" or safe_id(e.id)
+        return e.id == "__name__" or safe_id(e.id) or e.id in _CONSTS
     if isinstance(e, ast.Attribute):
         return e.attr == "__name__" or safe_id(e.attr)
     if isinstance(e, ast.Subscript):
@@ -243,6 +320,8 @@ def classify(node):
 
 
 def findings(rel, tree):
+    global _CONSTS
+    _CONSTS = module_constants(tree)
     out = []
     for node in ast.walk(tree):
         kind = classify(node)
@@ -273,11 +352,16 @@ def findings(rel, tree):
     return out
 
 
+def is_test_file(name):
+    """The declared exemption by file name: ``test_*.py`` and ``tests.py``."""
+    return name.startswith("test_") or name == "tests.py"
+
+
 def sources(pkg):
     for dp, dn, fn in os.walk(pkg):
         dn[:] = sorted(d for d in dn if d not in ("tests", "__pycache__"))
         for f in sorted(fn):
-            if f.endswith(".py") and not f.startswith("test"):
+            if f.endswith(".py") and not is_test_file(f):
                 p = os.path.join(dp, f)
                 with open(p, encoding="utf-8") as fh:
                     yield os.path.relpath(p, pkg), ast.parse(fh.read(), p)
