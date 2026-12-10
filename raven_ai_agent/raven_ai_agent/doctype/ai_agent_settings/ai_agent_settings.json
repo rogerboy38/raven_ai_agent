@@ -9,7 +9,9 @@
   "default_provider",
   "fallback_provider",
   "cb_provider",
+  "sb_openai",
   "openai_api_key",
+  "cb_openai",
   "model",
   "sb_deepseek",
   "deepseek_api_key",
@@ -68,7 +70,7 @@
   {
    "fieldname": "sb_api",
    "fieldtype": "Section Break",
-   "label": "Provider Configuration"
+   "label": "Provider Choice"
   },
   {
    "default": "OpenAI",
@@ -90,9 +92,19 @@
    "fieldtype": "Column Break"
   },
   {
+   "fieldname": "sb_openai",
+   "fieldtype": "Section Break",
+   "label": "OpenAI Configuration"
+  },
+  {
    "fieldname": "openai_api_key",
    "fieldtype": "Password",
-   "label": "OpenAI API Key"
+   "label": "OpenAI API Key",
+   "description": "Only a OpenAI key goes here; each provider has its own field. / Aquí va solo una clave de OpenAI; cada proveedor tiene su propio campo."
+  },
+  {
+   "fieldname": "cb_openai",
+   "fieldtype": "Column Break"
   },
   {
    "default": "gpt-4o-mini",
@@ -110,7 +122,8 @@
   {
    "fieldname": "deepseek_api_key",
    "fieldtype": "Password",
-   "label": "DeepSeek API Key"
+   "label": "DeepSeek API Key",
+   "description": "Only a DeepSeek key goes here; each provider has its own field. / Aquí va solo una clave de DeepSeek; cada proveedor tiene su propio campo."
   },
   {
    "default": "deepseek-chat",
@@ -127,7 +140,7 @@
    "default": "0",
    "fieldname": "deepseek_use_reasoning",
    "fieldtype": "Check",
-   "label": "Use Reasoning Mode",
+   "label": "DeepSeek Reasoning Mode",
    "description": "Enable chain-of-thought for complex queries"
   },
   {
@@ -139,7 +152,8 @@
   {
    "fieldname": "claude_api_key",
    "fieldtype": "Password",
-   "label": "Claude API Key"
+   "label": "Claude API Key",
+   "description": "Only a Claude key goes here; each provider has its own field. / Aquí va solo una clave de Claude; cada proveedor tiene su propio campo."
   },
   {
    "default": "claude-3-5-sonnet-20241022",
@@ -157,7 +171,8 @@
   {
    "fieldname": "minimax_api_key",
    "fieldtype": "Password",
-   "label": "MiniMax API Key"
+   "label": "MiniMax API Key",
+   "description": "Only a MiniMax key goes here; each provider has its own field. / Aquí va solo una clave de MiniMax; cada proveedor tiene su propio campo."
   },
   {
    "fieldname": "minimax_group_id",
@@ -380,7 +395,7 @@
  ],
  "issingle": 1,
  "links": [],
- "modified": "2026-12-10 10:05:00.000000",
+ "modified": "2026-12-10 10:08:00.000000",
  "modified_by": "Administrator",
  "module": "Raven AI Agent",
  "name": "AI Agent Settings",
