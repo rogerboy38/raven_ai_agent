@@ -112,8 +112,11 @@ class LoggedProvider:
     def _model(self, model):
         return model or getattr(self._inner, "default_model", None)
 
-    def _guarded(self, fn, model, kwargs):
+    def _guarded(self, fn, model, kwargs, need_room=False):
         try:
+            if need_room:
+                # TASKS-493 A8: a fallback starts only with the floor left
+                retry.require_room()
             out = fn(**kwargs)
             if out is None:
                 raise TypeError("the provider returned no answer")
@@ -233,8 +236,18 @@ class FallbackProvider(LoggedProvider):
                 raise
         try:
             # The fallback asks for its own model: ``model`` named the default's.
-            return fallback.chat(
-                messages, temperature=temperature, max_tokens=max_tokens, stream=stream
+            # TASKS-493 A8: and only with MIN_ATTEMPT_BUDGET left (one row).
+            return fallback._guarded(
+                fallback._inner.chat,
+                None,
+                dict(
+                    messages=messages,
+                    model=None,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                    stream=stream,
+                ),
+                need_room=True,
             )
         except Exception as exc:
             self._count_exhausted(exc)
@@ -334,6 +347,8 @@ def call_llm(
             )
             continue
         try:
+            if index > 0:
+                retry.require_room()  # TASKS-493 A8: the fallback's floor
             answer = invoke(provider, name, model, messages, max_tokens, temperature)
         except Exception as exc:
             if not getattr(exc, "_raven_error_ref", None):

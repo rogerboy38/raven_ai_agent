@@ -30,6 +30,25 @@ RELAY_READ_TIMEOUT = 60.0  # TASKS-490 A5: it had none
 RELAY_PROVIDER = "openai relay"
 RELAY_FAILED = {"status": "failed", "reason": "AI provider error"}
 
+
+def relay_retryable(exc) -> bool:
+    """TASKS-493 A8: what the relay's ``requests`` path retries.
+
+    ``retry.is_retryable`` without any TLS failure. requests raises a TLS
+    handshake failure and a TLS failure after the connection opened in the
+    same shape (``SSLError`` <- ``MaxRetryError`` <- urllib3 ``SSLError``
+    <- ``ssl.SSLError``), so neither is retried here. A failure after open
+    (``ProtocolError`` / reset under ``ConnectionError``,
+    ``ChunkedEncodingError``) is already not retried by ``is_retryable``;
+    connect failures (DNS, refused, unreachable, connect timeout) and
+    timeouts still are. Reads classes only."""
+    if any(
+        "SSLError" in {c.__name__ for c in type(e).__mro__}
+        for e in retry.chain(exc)
+    ):
+        return False
+    return retry.is_retryable(exc)
+
 # TASKS-473b (ruling of 7 Dec, relay honest refusal): a body the relay cannot
 # read as a JSON object with a prompt (bytes that parse_json leaves unparsed,
 # invalid JSON, not an object, no prompt) is refused with HTTP 400 and this
@@ -282,7 +301,7 @@ def handler():
     try:
         # TASKS-490 A5: connection failures and timeouts retried by the one
         # helper (no progress line: not a chat path); an HTTP answer is not.
-        response = retry.call(_post)
+        response = retry.call(_post, retryable=relay_retryable)  # TASKS-493 A8
     except Exception as exc:
         _log_relay_failure(exc, ref)
         return _relay_failed(ref)

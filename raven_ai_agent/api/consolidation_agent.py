@@ -108,9 +108,17 @@ class ConsolidationAgent:
             by_user[u].append(mem)
 
         total_insights = 0
+        done = mem_done = 0
 
         # Process each user
         for user_id, user_memories in by_user.items():
+            if not retry.has_room():
+                # TASKS-493 A8: the web call's budget is spent: stop here,
+                # with one row for the users not reached (none of their
+                # notes is read or sent).
+                return _budget_spent(done, len(by_user) - done, mem_done, total_insights)
+            done += 1
+            mem_done += len(user_memories)
             self.user = user_id
             try:
                 insights = self._consolidate_user_memories(user_memories)
@@ -295,6 +303,29 @@ Focus on:
             "consolidated": 1
         })
         doc.insert(ignore_permissions=True)
+
+
+BUDGET_SPENT_TITLE = "Consolidation stopped: budget spent"
+
+
+def _budget_spent(done: int, left: int, memories: int, insights: int) -> dict:
+    """TASKS-493 A8: one Error Log row (counts and the ref only) and the
+    answer of a run stopped by its budget."""
+    from raven_ai_agent.api import ai_settings, error_rows
+
+    ref = ai_settings.new_ref()
+    error_rows.log_error(
+        title=f"{BUDGET_SPENT_TITLE} (ref {ref})",
+        message=f"ref: {ref}\nusers processed: {done}\nusers not reached: {left}",
+    )
+    return {
+        "status": "budget_spent",
+        "ref": ref,
+        "users_processed": done,
+        "users_not_reached": left,
+        "memories_processed": memories,
+        "insights_generated": insights,
+    }
 
 
 def run_consolidation_job():

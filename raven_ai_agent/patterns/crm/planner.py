@@ -27,32 +27,14 @@ without requiring an LLM call. They are also useful as a smoke-test floor
 for plan execution integration tests.
 
 ────────────────────────────────────────────────────────────────────────────────
-v0.2 UPGRADE PATH (LangGraph Plan-and-Execute)
+LLM PLANNING (TASKS-493 A8)
 ────────────────────────────────────────────────────────────────────────────────
 
-Replace `Planner._llm_plan()` with a LangGraph chain. Sketch:
-
-    from langchain_openai import ChatOpenAI
-    from langchain_core.prompts import ChatPromptTemplate
-    from pydantic import BaseModel, Field
-
-    class LGPlan(BaseModel):
-        steps: list[Step] = Field(description="ordered steps to execute")
-
-    planner_chain = (
-        ChatPromptTemplate.from_messages([
-            ("system", "Decompose CRM goals into Step objects ..."),
-            ("user", "{goal}\\n\\nContext: {context}"),
-        ])
-        | ChatOpenAI(model="gpt-4o").with_structured_output(LGPlan)
-    )
-
-    def _llm_plan(self, goal, context):
-        return planner_chain.invoke({"goal": goal, "context": context}).steps
-
-The public `Planner.plan()` signature does NOT change. Callers don't update.
-
-See: https://langchain-ai.github.io/langgraph/tutorials/plan-and-execute/plan-and-execute/
+There is no LLM client in this module. A planner that asks a model must do it
+through ``raven_ai_agent.api.llm_call.call_llm`` (the providers as set in AI
+Agent Settings, every request through ``api/retry.py``), never through a
+client of its own. (The LangChain ``ChatOpenAI`` sketch that stood here was
+removed: it named a client outside the retry helper.)
 
 ────────────────────────────────────────────────────────────────────────────────
 v0.3 UPGRADE PATH (LLMCompiler parallel DAG)
@@ -67,8 +49,6 @@ See: https://arxiv.org/pdf/2312.04511.pdf (Kim et al., 2023)
 ────────────────────────────────────────────────────────────────────────────────
 REFERENCES
 ────────────────────────────────────────────────────────────────────────────────
-- LangGraph Plan-and-Execute tutorial
-  https://langchain-ai.github.io/langgraph/tutorials/plan-and-execute/plan-and-execute/
 - ReAct (Yao et al., ICLR 2023): https://arxiv.org/abs/2210.03629
 - LLMCompiler (Kim et al., 2023): https://arxiv.org/pdf/2312.04511.pdf
 - Reflexion (Shinn et al., NeurIPS 2023): https://arxiv.org/abs/2303.11366

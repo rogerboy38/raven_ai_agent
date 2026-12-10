@@ -54,6 +54,17 @@ its own. The per-attempt timeouts bound each phase (connect, then each
 read of the socket); they are not a wall-clock cap on an attempt: a
 server that keeps sending bytes slowly can hold one attempt past the read
 timeout. The episode's deadline bounds when the next attempt may start.
+
+TASKS-493 A8: no attempt starts once the episode's deadline has passed
+(a later ``call`` in a spent episode raises ``BudgetSpent`` at once), and a
+fallback provider is asked only with ``MIN_ATTEMPT_BUDGET`` left
+(``require_room``). A name lookup runs before the connect timeout starts and
+is not bounded by it; the budget is set so that the worst case stays under
+the web limit (``LOOKUP_ALLOWANCE``): the last attempt starts before the
+deadline and ends by deadline + its lookup + its connect, i.e. at most
+REQUEST_BUDGET + LOOKUP_ALLOWANCE + CONNECT_TIMEOUT = 105 s < 120 s.
+``call(..., retryable=)`` lets a caller narrow what is retried (the relay:
+no TLS failure, see ``openai_webhook.relay_retryable``).
 """
 
 import contextlib
@@ -71,6 +82,10 @@ MIN_ATTEMPT_BUDGET = 15.0
 REQUEST_BUDGET = 90.0
 JOB_BUDGET = 240.0
 SETTINGS_FIELD = "provider_retries"
+# TASKS-493 A8: the slow name lookup the worst-case bound allows for (a
+# resolver that times out once: 5 s x 2 tries); Frappe's web limit is 120 s.
+LOOKUP_ALLOWANCE = 10.0
+WEB_LIMIT = 120.0
 
 PROGRESS_TEXT = "Retrying {k} of {n}… / Reintentando {k} de {n}…"
 
@@ -189,6 +204,10 @@ def is_retryable(exc) -> bool:
             return True
     # an SDK connection error with nothing decisive behind it
     return any("APIConnectionError" in _names(e) for e in links)
+
+
+class BudgetSpent(TimeoutError):
+    """TASKS-493 A8: the episode has no room left for this attempt."""
 
 
 # TASKS-490 A6: the cause word of an Error Log row, a closed list. Chosen
@@ -377,6 +396,20 @@ def current_episode():
     return _EPISODE.get()
 
 
+def has_room(floor=MIN_ATTEMPT_BUDGET) -> bool:
+    """TASKS-493 A8: True when no episode is open or the open one has at
+    least ``floor`` seconds left."""
+    ep = _EPISODE.get()
+    return ep is None or ep.remaining() >= floor
+
+
+def require_room(floor=MIN_ATTEMPT_BUDGET) -> None:
+    """TASKS-493 A8: raise ``BudgetSpent`` unless ``has_room(floor)``; asked
+    before a fallback provider's first attempt."""
+    if not has_room(floor):
+        raise BudgetSpent("no room left in the episode")
+
+
 def episode_attempts() -> int:
     ep = _EPISODE.get()
     return ep.attempts if ep is not None else 0
@@ -390,10 +423,15 @@ def _tag(exc, attempts, retryable):
         pass
 
 
-def call(fn, settings=None, retries=None):
+def call(fn, settings=None, retries=None, retryable=None):
     """``fn(attempt)`` until it answers, retrying only ``is_retryable``
     failures, within the episode's budget. The exception that ends it is
-    re-raised carrying ``_raven_attempts`` (this call's attempt count)."""
+    re-raised carrying ``_raven_attempts`` (this call's attempt count).
+
+    TASKS-493 A8: ``retryable(exc)``, when given, replaces ``is_retryable``
+    (the relay narrows it); in an episode whose deadline has passed no
+    attempt starts (``BudgetSpent``)."""
+    retryable_of = retryable or is_retryable
     if retries is None:
         retries = (
             retries_from((settings or {}).get(SETTINGS_FIELD))
@@ -401,6 +439,10 @@ def call(fn, settings=None, retries=None):
             else site_retries()
         )
     with episode() as ep:
+        if ep.attempts and ep.remaining() <= 0:
+            spent = BudgetSpent("the episode's deadline has passed")
+            _tag(spent, 0, False)
+            raise spent
         number = 0
         while True:
             number += 1
@@ -410,7 +452,7 @@ def call(fn, settings=None, retries=None):
             try:
                 return fn(attempt)
             except Exception as exc:
-                retryable = is_retryable(exc)
+                retryable = bool(retryable_of(exc))
                 if not retryable or number > retries:
                     _tag(exc, number, retryable)
                     raise
