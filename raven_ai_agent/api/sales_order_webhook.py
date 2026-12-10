@@ -30,6 +30,7 @@ from raven_ai_agent.api.x_signature import x_signature_ok  # TASKS-490 A4: moved
 
 WEBHOOK_NOT_CONFIGURED = {"status": "refused", "reason": "webhook not configured"}
 WEBHOOK_UNSIGNED = {"status": "refused", "reason": "invalid signature"}
+WEBHOOK_NOT_AN_OBJECT = {"status": "refused", "reason": "body is not a JSON object"}
 
 
 def _so_webhook_secret():
@@ -61,8 +62,15 @@ def handler():
         return refused
     payload = frappe.request.get_data(as_text=True)
 
-    # 2. Process payload
-    data = frappe.parse_json(payload)
+    # 2. Process payload. TASKS-490 A9 (485 m4): a body that is not a JSON
+    # object (bad JSON, a list, a string, null...) is 400 with no row, like
+    # the other refusals; before, it raised (500 and an Error Log row).
+    try:
+        data = frappe.parse_json(payload)
+    except ValueError:
+        data = None
+    if not isinstance(data, dict):
+        return _relay._refuse(400, WEBHOOK_NOT_AN_OBJECT)
     
     if data.get('event') == 'sales_order_submit':
         so_name = data.get('name')
