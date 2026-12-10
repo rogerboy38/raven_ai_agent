@@ -516,6 +516,8 @@ def create_bom_from_tds(tds_name: str, template_bom_name: str = None) -> Dict:
 def validate_bom_creator(bom_creator_name: str) -> Dict:
     """API: Validate BOM Creator"""
     agent_role.require_agent_role()
+    # TASKS-490 A9 (VM3 479 m2): missing and refused answer alike
+    agent_role.require_read("BOM Creator", bom_creator_name)
     agent = BOMCreatorAgent()
     return agent.validate_bom_creator(bom_creator_name)
 
@@ -523,6 +525,9 @@ def validate_bom_creator(bom_creator_name: str) -> Dict:
 def submit_bom_creator(bom_creator_name: str) -> Dict:
     """Whitelisted entry (TASKS-475c ruling 3): the role first, then the body."""
     agent_role.require_agent_role()
+    # TASKS-490 A9 (VM3 479 m2): submit permission on that one document
+    # (the body submits with ignore_permissions); missing answers alike.
+    agent_role.require_submit("BOM Creator", bom_creator_name)
     return submit_bom_creator_internal(bom_creator_name)
 
 

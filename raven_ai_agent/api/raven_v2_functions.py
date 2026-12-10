@@ -140,15 +140,15 @@ def get_document_details(doctype: str, name: str) -> str:
         JSON string with document data
     """
     agent_role.require_agent_role()
+    # TASKS-490 A9 (VM3 479 m2): a missing document and a refused one get
+    # the same answer (agent_role.may), before the document is loaded.
+    if not (isinstance(doctype, str) and doctype) or not agent_role.may(doctype, name, "read"):
+        return json.dumps({
+            "success": False,
+            "error": agent_role.READ_REFUSAL.format(doctype=doctype),
+        })
     try:
         doc = frappe.get_doc(doctype, name)
-        
-        # Check permission
-        if not frappe.has_permission(doctype, "read", doc=doc):
-            return json.dumps({
-                "success": False,
-                "error": "Permission denied"
-            })
         
         site = frappe.local.site
         
@@ -160,11 +160,6 @@ def get_document_details(doctype: str, name: str) -> str:
             "link": f"https://{site}/app/{frappe.scrub(doctype)}/{name}"
         }, default=str)
         
-    except frappe.DoesNotExistError:
-        return json.dumps({
-            "success": False,
-            "error": f"{doctype} '{name}' not found"
-        })
     except Exception as e:
         return json.dumps({
             "success": False,
@@ -175,6 +170,39 @@ def get_document_details(doctype: str, name: str) -> str:
 # ============================================================================
 # WORKFLOW OPERATIONS - Raven v2 Functions
 # ============================================================================
+
+# TASKS-490 A9 (VM3 479 m2): what execute_workflow's actions do to the
+# document the caller names.
+_WORKFLOW_NEEDS = {
+    "submit_quotation": ("Quotation", "submit"),
+    "create_sales_order": ("Quotation", "read"),
+    "submit_sales_order": ("Sales Order", "submit"),
+    "create_work_orders": ("Sales Order", "read"),
+    "create_delivery_note": ("Sales Order", "read"),
+}
+
+
+def _workflow_refusal(action, document_name):
+    """None when the caller may act on ``document_name``; else the one
+    refusal sentence (the same for a missing document)."""
+    if not (isinstance(document_name, str) and document_name):
+        return agent_role.READ_REFUSAL.format(doctype="document")
+    if action == "workflow_status":
+        if document_name.startswith("SAL-QTN"):
+            doctype = "Quotation"
+        elif document_name.startswith("SAL-ORD"):
+            doctype = "Sales Order"
+        else:
+            return None  # no document is looked up by this name
+        needs = (doctype, "read")
+    else:
+        needs = _WORKFLOW_NEEDS[action]
+    doctype, ptype = needs
+    if agent_role.may(doctype, document_name, ptype):
+        return None
+    template = agent_role.SUBMIT_REFUSAL if ptype == "submit" else agent_role.READ_REFUSAL
+    return template.format(doctype=doctype)
+
 
 @frappe.whitelist()
 def execute_workflow(action: str, document_name: str, **kwargs) -> str:
@@ -215,6 +243,13 @@ def execute_workflow(action: str, document_name: str, **kwargs) -> str:
                 "error": f"Unknown action: {action}",
                 "available_actions": list(action_map.keys())
             })
+
+        # TASKS-490 A9 (VM3 479 m2): the document the caller names, checked
+        # with agent_role.may before the action reads it; missing and
+        # refused answer alike.
+        refusal = _workflow_refusal(action, document_name)
+        if refusal:
+            return json.dumps({"success": False, "error": refusal})
         
         result = action_map[action]()
         return json.dumps(result, default=str)
@@ -296,6 +331,12 @@ def submit_bom_creator(bom_creator_name: str) -> str:
         JSON with submission result and created BOMs
     """
     agent_role.require_agent_role()
+    # TASKS-490 A9 (VM3 479 m2): missing and refused answer alike
+    if not agent_role.may("BOM Creator", bom_creator_name, "submit"):
+        return json.dumps({
+            "success": False,
+            "error": agent_role.SUBMIT_REFUSAL.format(doctype="BOM Creator"),
+        })
     try:
         from raven_ai_agent.agents.bom_creator_agent import submit_bom_creator as submit_func
         

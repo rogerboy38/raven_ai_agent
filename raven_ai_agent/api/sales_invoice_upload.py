@@ -25,12 +25,10 @@ def upload_pedimento(sales_invoice_name: str, file_url: str = None, file_content
         dict with success status, drive_file_name, message
     """
     agent_role.require_agent_role()
-    # Validate Sales Invoice
-    if not sales_invoice_name:
-        frappe.throw(_("Sales Invoice name is required"))
-    
-    if not frappe.db.exists("Sales Invoice", sales_invoice_name):
-        frappe.throw(_("Sales Invoice {0} not found").format(sales_invoice_name))
+    # TASKS-490 A9 (VM3 479 m2): write permission on that one Sales Invoice (the
+    # upload links the file to it); an empty, missing or refused name gets
+    # the same 403.
+    agent_role.require_write("Sales Invoice", sales_invoice_name)
     
     sales_invoice = frappe.get_doc("Sales Invoice", sales_invoice_name)
     

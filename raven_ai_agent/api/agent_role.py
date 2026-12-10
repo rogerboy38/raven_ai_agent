@@ -82,6 +82,11 @@ EXTRACTION_REFUSAL = (
     "You may not run a purchase order extraction for this Sales Order. / "
     "No puede ejecutar una extracción de orden de compra para esta orden de venta."
 )
+# TASKS-490 A9 (VM3 479 m2): submitting a document named by the caller.
+SUBMIT_REFUSAL = (
+    "You do not have permission to submit this {doctype}. / "
+    "No tiene permiso para validar este documento ({doctype})."
+)
 REFUSAL_TITLE = "Not permitted / No permitido"
 # TASKS-475e ruling 1: the one reply a chat author without the role gets.
 CHAT_REFUSAL = (
@@ -230,6 +235,14 @@ def require_write(doctype: str, name, refusal: str = None) -> None:
     (TASKS-475d ruling 2; see ``may``)."""
     if not may(doctype, name, "write"):
         refuse(refusal or WRITE_REFUSAL.format(doctype=doctype))
+
+
+def require_submit(doctype: str, name, refusal: str = None) -> None:
+    """Refuse (403) a caller without submit permission on that one document
+    (TASKS-490 A9, VM3 479 m2; see ``may``): a missing document gets the
+    same answer."""
+    if not may(doctype, name, "submit"):
+        refuse(refusal or SUBMIT_REFUSAL.format(doctype=doctype))
 
 
 def is_attached_to(file_name, doctype: str, name) -> bool:

@@ -34,6 +34,9 @@ def fix_invoice_debit_to(invoice_name, new_debit_to):
     # Permission check
     if not frappe.has_permission("Sales Invoice", "write"):
         frappe.throw("You don't have permission to modify Sales Invoices")
+    # TASKS-490 A9 (VM3 479 m2): write permission on that one invoice; a
+    # missing one gets the same 403.
+    agent_role.require_write("Sales Invoice", invoice_name)
     
     # Validate invoice exists and is submitted
     si = frappe.db.get_value(
@@ -61,7 +64,9 @@ def fix_invoice_debit_to(invoice_name, new_debit_to):
         ['name', 'is_group', 'account_type', 'account_currency'],
         as_dict=True
     )
-    if not acct:
+    # TASKS-490 A9 (VM3 479 m2): an account the caller may not read answers
+    # like a missing one.
+    if not acct or not agent_role.may("Account", new_debit_to, "read"):
         return {"success": False, "error": f"Account '{new_debit_to}' not found"}
     if acct.is_group:
         return {"success": False, "error": f"Account '{new_debit_to}' is a Group account — must be a Ledger"}
@@ -116,6 +121,8 @@ def repost_invoice_gl(invoice_name):
     agent_role.require_system_or_accounts_manager()  # TASKS-475d ruling (a)
     if not frappe.has_permission("Sales Invoice", "write"):
         frappe.throw("You don't have permission to modify Sales Invoices")
+    # TASKS-490 A9 (VM3 479 m2): as fix_invoice_debit_to
+    agent_role.require_write("Sales Invoice", invoice_name)
     
     si = frappe.get_doc('Sales Invoice', invoice_name)
     if si.docstatus != 1:

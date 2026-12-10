@@ -25,12 +25,10 @@ def upload_customer_po(sales_order_name: str, file_url: str = None, file_content
         dict with success status, drive_file_name, message
     """
     agent_role.require_agent_role()
-    # Validate Sales Order
-    if not sales_order_name:
-        frappe.throw(_("Sales Order name is required"))
-    
-    if not frappe.db.exists("Sales Order", sales_order_name):
-        frappe.throw(_("Sales Order {0} not found").format(sales_order_name))
+    # TASKS-490 A9 (VM3 479 m2): write permission on that one Sales Order (the
+    # upload links the file to it); an empty, missing or refused name gets
+    # the same 403.
+    agent_role.require_write("Sales Order", sales_order_name)
     
     sales_order = frappe.get_doc("Sales Order", sales_order_name)
     
