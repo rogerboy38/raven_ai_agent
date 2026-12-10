@@ -187,6 +187,25 @@ def test_create_needs_create_permission(fk, fn_name, args):
     assert fk._t493_writes.mock_calls == []
 
 
+@pytest.mark.parametrize(
+    "method,args",
+    [
+        ("create_bom_from_template", ["ITEM-OK", "BC-OK"]),
+        ("create_bom_from_tds", ["TDS-OK", "BC-OK"]),
+        ("create_bom_for_batch", ["BATCH-OK", None]),
+    ],
+)
+def test_the_back_door_agent_needs_create_permission(fk, method, args):
+    """handle_bom_request's agent checks create as the direct entries do."""
+    _, bc = _fns()
+    fk._t493_state["create"] = False
+    fk._t493_writes.reset_mock()
+    with pytest.raises(fk.PermissionError) as info:
+        getattr(bc._CheckedBOMCreatorAgent(), method)(*args)
+    assert "permission to create" in str(info.value)
+    assert fk._t493_writes.mock_calls == []
+
+
 def test_work_order_insert_runs_under_the_callers_permissions(fk):
     bh, _ = _fns()
     bom = MagicMock(docstatus=1, item="ITEM-OK", quantity=1, company="C")

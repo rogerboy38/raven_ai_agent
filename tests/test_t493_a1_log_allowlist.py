@@ -51,6 +51,7 @@ POSITIVES = [
     'app_logger().error("failed: %s", exc)',
     'app_logger().info("x {}".format(query))',
     'logger.info(f"{query[:50]}")',
+    'app_logger().info(f"row: {row[key]}")',  # a key that is not a constant
     'logging.getLogger(__name__).info(text)',
     'logging.info(msg)',
     'self.logger.debug(f"{doc.content}")',

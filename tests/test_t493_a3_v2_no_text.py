@@ -148,3 +148,23 @@ def test_settings_unreadable_row_has_field_and_class(fm, monkeypatch):
     assert row["error_text"] == (
         "length: -\nexception: AISettingsUnavailable\nfield: default_provider\nref: req493"
     )
+
+
+def test_the_hook_does_not_hand_the_text_to_dispatch():
+    """api/agent.py calls pipeline_v2.dispatch with the message name only."""
+    import ast
+    import os
+
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "raven_ai_agent", "api", "agent.py")
+    with open(path, encoding="utf-8") as fh:
+        tree = ast.parse(fh.read())
+    calls = [
+        n
+        for n in ast.walk(tree)
+        if isinstance(n, ast.Call) and ast.unparse(n.func).endswith("pipeline_v2.dispatch")
+    ]
+    assert calls, "no dispatch call found"
+    for call in calls:
+        keywords = {k.arg for k in call.keywords}
+        assert "query" not in keywords and len(call.args) == 0
+        assert {"message_name", "channel_id"} <= keywords
