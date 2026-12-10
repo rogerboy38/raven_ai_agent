@@ -199,9 +199,16 @@ def _first_sight(webhook_id):
 
 
 def _relay_switched_off():
+    """RELAY_OFF (503) unless ``enabled`` reads 1. TASKS-490 A9 (VM3 479 m1):
+    a guest call writes no row, so a switch that cannot be read is off with
+    no settings row (``job_may_run`` wrote one per call)."""
     from raven_ai_agent.api import ai_settings
 
-    if ai_settings.job_may_run():
+    try:
+        on = ai_settings.is_enabled()
+    except ai_settings.AISettingsUnavailable:
+        on = False
+    if on:
         return None
     frappe.local.response["http_status_code"] = 503
     return dict(RELAY_OFF)

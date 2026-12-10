@@ -64,9 +64,7 @@ def fm(monkeypatch):
         MagicMock(return_value=MagicMock(webhook_secret=std.WHSEC)),
         raising=False,
     )
-    monkeypatch.setattr(
-        frappe, "get_request_header", headers, raising=False
-    )
+    monkeypatch.setattr(frappe, "get_request_header", headers, raising=False)
     monkeypatch.setattr(frappe, "cache", std.FakeCache(), raising=False)
     # A parse_json that reads BYTES. Frappe 16.17.5's parses only str, so on a
     # real request the relay refuses the body with 400 before any of the
@@ -112,16 +110,16 @@ class TestRelayObeysTheSwitch:
         assert not fm.get_doc.called, "the relay key was read while off"
         assert not fm.log_error.called
 
-    def test_unreadable_switch_is_refused_with_one_row(self, fm, relay):
+    def test_unreadable_switch_is_refused_with_no_row(self, fm, relay):
+        # TASKS-490 A9 (VM3 479 m1): a guest call writes no settings row
+        # (before: one row per call, through job_may_run).
         mod, post = relay
         fm._t473_state["raise"] = True
         out = mod.handler()
-        assert out["status"] == "refused" and not post.called
-        assert len(fm.log_error.call_args_list) == 1
-        assert (
-            "AI Agent Settings could not be read"
-            in fm.log_error.call_args.kwargs["title"]
-        )
+        assert out == {"status": "refused", "reason": "AI agent switched off"}
+        assert fm.local.response["http_status_code"] == 503
+        assert not post.called and not fm.request.get_data.called
+        assert not fm.log_error.called
 
     def test_on_relays_once_to_the_unchanged_base_url(self, fm, relay):
         mod, post = relay
