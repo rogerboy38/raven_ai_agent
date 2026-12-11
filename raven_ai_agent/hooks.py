@@ -45,35 +45,12 @@ doc_events = {
 }
 
 # App lifecycle hooks
-def post_install():
-    """Create custom fields after app install"""
-    print("[raven_ai_agent] Running post_install...")
-    from raven_ai_agent.api.custom_fields import create_po_extraction_fields, create_pedimento_fields
-    create_po_extraction_fields()
-    create_pedimento_fields()
-    print("[raven_ai_agent] post_install complete.")
-
-def app_install():
-    """Create custom fields on app install"""
-    print("[raven_ai_agent] Running app_install...")
-    from raven_ai_agent.api.custom_fields import create_po_extraction_fields, create_pedimento_fields
-    create_po_extraction_fields()
-    create_pedimento_fields()
-    print("[raven_ai_agent] app_install complete.")
-
-def after_install(app=None):
-    """Create custom fields after app is installed (runs for each site)"""
-    print("[raven_ai_agent] Running after_install...")
-    from raven_ai_agent.api.custom_fields import create_po_extraction_fields, create_pedimento_fields
-    create_po_extraction_fields()
-    create_pedimento_fields()
-    print("[raven_ai_agent] after_install complete.")
-
-def app_uninstall():
-    """Clean up custom fields on app uninstall"""
-    from raven_ai_agent.api.custom_fields import delete_po_extraction_fields, delete_pedimento_fields
-    delete_po_extraction_fields()
-    delete_pedimento_fields()
+# TASKS-501 A5: one install hook, named as a string. Frappe's hook loader
+# skips functions defined here (``_load_app_hooks._is_valid_hook``), so the
+# old ``after_install``, ``post_install``, ``app_install`` and
+# ``app_uninstall`` functions never ran; they are removed (the PO and
+# pedimento Custom Fields they would have made are not created by install).
+after_install = ["raven_ai_agent.install.after_install"]
 
 # Scheduler
 scheduler_events = {
