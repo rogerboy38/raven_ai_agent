@@ -28,6 +28,18 @@ from raven_ai_agent.skills.bom_agent import family as family_mod
 from raven_ai_agent.skills.bom_agent import golden
 from raven_ai_agent.skills.framework import SkillBase
 
+# TASKS-501 F2: what the amb_w_tds pipeline writes when confirmed, said in
+# its plan, and the one sentence when a right it needs is missing.
+PIPELINE_WRITES = (
+    "⚠️ Confirming runs the AI-BOM pipeline: it creates the missing Items and creates "
+    "and SUBMITS the BOMs (submitted, not drafts). / Al confirmar, el pipeline crea los "
+    "artículos que faltan y crea y VALIDA (submit) las listas de materiales."
+)
+PIPELINE_REFUSAL = (
+    "You may not run the AI-BOM pipeline: it needs read on the TDS and create on Item, "
+    "create and submit on BOM, create on BOM Creator. / No puede ejecutar el pipeline "
+    "AI-BOM: requiere leer la TDS y crear Item, crear y validar BOM, crear BOM Creator."
+)
 FMIX_RE = re.compile(r"\b(FMIX-[\w-]+)\b", re.IGNORECASE)
 BOM_ID_RE = re.compile(r"\b(BOM-[\w./-]+)\b", re.IGNORECASE)
 
@@ -142,9 +154,15 @@ class BOMAgentSkill(SkillBase):
             fn = None
 
         if fn is not None:
+            # TASKS-501 F2: the amb_w_tds pipeline, run for real, inserts Items
+            # and inserts AND SUBMITS BOMs with permissions ignored on its side;
+            # so before the pipeline call the author must hold read on the TDS
+            # the request names (dry run included) and, for the real run,
+            # create on Item, create and submit on BOM and create on BOM
+            # Creator; else one refusal sentence, whichever is missing.
+            self._require_pipeline_rights(request_text, writes=not dry_run)
             if not dry_run:
-                # TASKS-501 A2/A4: the create right first, then a confirmed command
-                chat_guard.require("BOM Creator", "create")
+                # TASKS-501 A2/A4: the rights first, then a confirmed command
                 chat_guard.gate(True, "bom_creator_from_tds", {}, request_text, "")
             try:
                 result = fn(request_text=request_text, dry_run=dry_run)
@@ -154,8 +172,9 @@ class BOMAgentSkill(SkillBase):
             if dry_run:
                 body += ("\n\n🔍 _Dry run — nothing was created. / Simulación; "
                          f"no se creó nada._ Execute with `@ai !{request_text}`")
+                body += "\n\n" + PIPELINE_WRITES
                 # TASKS-501 A4: the same confirmation as every chat write
-                if chat_guard.may("BOM Creator", "create") and chat_guard.store(
+                if self._pipeline_rights_held(request_text, writes=True) and chat_guard.store(
                         "bom_creator_from_tds", {"request": request_text}, request_text):
                     body += "\n\n" + chat_guard.CONFIRM_HINT.format(minutes=chat_guard.PENDING_TTL // 60)
                 return self._reply(body)
@@ -469,6 +488,25 @@ class BOMAgentSkill(SkillBase):
             "simularla. No se guardó nada.")
 
     # ---- v2: verification, repair, lots, help, DoD -------------------- #
+    @staticmethod
+    def _pipeline_rights_held(request_text: str, writes: bool) -> bool:
+        """TASKS-501 F2: read on the TDS the request names; with ``writes``,
+        also every right the amb_w_tds pipeline's writes need."""
+        m = re.search(r"(?:from\s+)?tds\s+(.+)$", request_text or "", re.IGNORECASE)
+        needed = []
+        if m:
+            needed.append(("TDS Product Specification", "read", m.group(1).strip().strip("'\"")))
+        if writes:
+            needed += [("BOM Creator", "create", None), ("Item", "create", None),
+                       ("BOM", "create", None), ("BOM", "submit", None)]
+        return all(chat_guard.may(dt, pt, doc) for dt, pt, doc in needed)
+
+    @classmethod
+    def _require_pipeline_rights(cls, request_text: str, writes: bool) -> None:
+        """Any right missing answers the same sentence (TASKS-501 F2)."""
+        if not cls._pipeline_rights_held(request_text, writes):
+            raise chat_guard.ChatRefused(PIPELINE_REFUSAL)
+
     def _verify_created(self, result, request_text: str):
         """Row-existence check after an executed create (#79 neutralizer)."""
         name = None
