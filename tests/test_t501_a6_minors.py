@@ -38,7 +38,7 @@ PKG = os.path.join(ROOT, "raven_ai_agent")
 # ---------------------------------------------------------------- minor 1 --
 ERROR_ROW_POSITIVES = [
     'frappe.log_error(message=frappe.get_traceback(), title="x")',
-    'frappe.log_error(frappe.get_traceback())',
+    "frappe.log_error(frappe.get_traceback())",
     'error_rows.log_error(title=f"not found: {query}")',
     'error_rows.log_error(title="x", message=f"Sales Order {supplier_name} not found")',
     'log_error(f"{text}")',
@@ -69,13 +69,20 @@ def test_an_error_log_row_of_safe_forms_passes(src):
 
 
 def test_error_log_calls_are_classified():
-    for src in ('frappe.log_error("x")', 'error_rows.log_error(title="x")', 'log_error("x")'):
+    for src in (
+        'frappe.log_error("x")',
+        'error_rows.log_error(title="x")',
+        'log_error("x")',
+    ):
         call = ast.parse(src).body[0].value
         assert allow.classify(call) == "error_row", src
 
 
 def test_the_waived_lines_are_the_bug_reporters_error_rows():
-    assert set(allow.WAIVED) == {"bug_reporter/collector.py:194", "bug_reporter/tasks.py:340"}
+    assert set(allow.WAIVED) == {
+        "bug_reporter/collector.py:194",
+        "bug_reporter/tasks.py:340",
+    }
     for where in allow.WAIVED:
         rel, line = where.rsplit(":", 1)
         src = open(os.path.join(PKG, rel), encoding="utf-8").read().splitlines()
@@ -109,8 +116,11 @@ def test_log_id_keeps_the_series_and_numbers_only(name, shape):
 
 
 def test_the_scanners_log_line_carries_the_name_shape_only():
-    src = open(os.path.join(PKG, "skills", "data_quality_scanner", "skill.py"), encoding="utf-8").read()
-    lines = [l for l in src.splitlines() if "Extracted doc_name" in l]
+    src = open(
+        os.path.join(PKG, "skills", "data_quality_scanner", "skill.py"),
+        encoding="utf-8",
+    ).read()
+    lines = [line for line in src.splitlines() if "Extracted doc_name" in line]
     assert len(lines) == 1 and "log_id(doc_name)" in lines[0]
 
 
@@ -136,7 +146,10 @@ def _qtn_regex():
         ("submit quotation QTN-00752", "QTN-00752"),
         ("submit quotation QTN-ANY-WORDS-A-USER-TYPES", None),
         ("submit quotation SAL-QTN-WORDS-TYPED-HERE", None),
-        ("submit quotation SAL-QTN-2024-00783-WORDS", "SAL-QTN-2024-00783"),  # the words stay out
+        (
+            "submit quotation SAL-QTN-2024-00783-WORDS",
+            "SAL-QTN-2024-00783",
+        ),  # the words stay out
     ],
 )
 def test_the_routers_quotation_name_has_its_real_shape(text, found):
@@ -155,13 +168,18 @@ def test_handle_webhook_decides_through_compare_digest(fw, monkeypatch):  # noqa
     fw._r5["headers"]["X-Signature"] = good
     spy = MagicMock(side_effect=hmac.compare_digest)
     monkeypatch.setattr(x_signature.hmac, "compare_digest", spy)
-    assert raven_webhook_handler.handle_webhook() == {"success": True, "message": "Webhook processed"}
+    assert raven_webhook_handler.handle_webhook() == {
+        "success": True,
+        "message": "Webhook processed",
+    }
     assert spy.call_count == 1
     given, computed = spy.call_args[0]
     assert given == good.encode() and computed == good.encode()
 
     # the compare alone decides: a valid signature refused by it is a 401
-    monkeypatch.setattr(x_signature.hmac, "compare_digest", MagicMock(return_value=False))
+    monkeypatch.setattr(
+        x_signature.hmac, "compare_digest", MagicMock(return_value=False)
+    )
     assert raven_webhook_handler.handle_webhook() == UNSIGNED
     assert fw.local.response["http_status_code"] == 401
 
@@ -169,13 +187,16 @@ def test_handle_webhook_decides_through_compare_digest(fw, monkeypatch):  # noqa
 def test_x_signature_has_no_plain_equality():
     src = open(os.path.join(PKG, "api", "x_signature.py"), encoding="utf-8").read()
     fn = next(
-        n for n in ast.walk(ast.parse(src)) if isinstance(n, ast.FunctionDef) and n.name == "x_signature_ok"
+        n
+        for n in ast.walk(ast.parse(src))
+        if isinstance(n, ast.FunctionDef) and n.name == "x_signature_ok"
     )
     for node in ast.walk(fn):
         if isinstance(node, ast.Compare):
-            assert not any(isinstance(op, (ast.Eq, ast.NotEq, ast.Is, ast.IsNot)) for op in node.ops), (
-                ast.unparse(node)
-            )
+            assert not any(
+                isinstance(op, (ast.Eq, ast.NotEq, ast.Is, ast.IsNot))
+                for op in node.ops
+            ), ast.unparse(node)
 
 
 # ---------------------------------------------------------------- minor 5 --
@@ -214,14 +235,23 @@ def test_the_error_row_of_budget_spent_says_budget(monkeypatch):
 
     rows = MagicMock()
     monkeypatch.setattr(error_rows, "log_error", rows)
-    status = llm_call.log_provider_error("minimax", "m", retry.BudgetSpent("x"), "ref501")
+    status = llm_call.log_provider_error(
+        "minimax", "m", retry.BudgetSpent("x"), "ref501"
+    )
     assert status == "budget spent"
     msg = rows.call_args.kwargs["message"]
-    assert "status: budget spent" in msg and "cause: budget" in msg and "timeout" not in msg
+    assert (
+        "status: budget spent" in msg
+        and "cause: budget" in msg
+        and "timeout" not in msg
+    )
 
 
 # ---------------------------------------------------------------- minor 4 --
-ADDR = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.0.2.%d" % i, 443)) for i in range(1, 5)]
+ADDR = [
+    (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.0.2.%d" % i, 443))
+    for i in range(1, 5)
+]
 
 
 def test_a_lookup_that_answers_late_is_cut_at_our_timeout():
@@ -267,7 +297,9 @@ def test_the_bound_applies_inside_an_episode_only(monkeypatch):
 
     plain = MagicMock(return_value=ADDR)
     monkeypatch.setattr(retry, "_PLAIN_GETADDRINFO", plain)
-    assert retry.bounded_getaddrinfo("provider.invalid", 443) == ADDR  # outside: unchanged
+    assert (
+        retry.bounded_getaddrinfo("provider.invalid", 443) == ADDR
+    )  # outside: unchanged
     with retry.episode(budget=50):
         assert retry.bounded_getaddrinfo("provider.invalid", 443) == ADDR[:2]
     assert plain.call_count == 2
@@ -301,20 +333,34 @@ def test_call_installs_the_bound(monkeypatch):
 def test_the_worst_case_is_under_the_web_limit_with_three_name_servers():
     from raven_ai_agent.api import retry
 
-    resolver_alone = retry.RESOLVER_TIMEOUT * retry.RESOLVER_ATTEMPTS * retry.RESOLVER_SERVERS
+    resolver_alone = (
+        retry.RESOLVER_TIMEOUT * retry.RESOLVER_ATTEMPTS * retry.RESOLVER_SERVERS
+    )
     assert resolver_alone == 30.0 and retry.RESOLVER_SERVERS == 3
     assert retry.LOOKUP_TIMEOUT < resolver_alone
-    worst = retry.REQUEST_BUDGET + retry.LOOKUP_TIMEOUT + (retry.MAX_ADDRESSES + 1) * retry.CONNECT_TIMEOUT
+    worst = (
+        retry.REQUEST_BUDGET
+        + retry.LOOKUP_TIMEOUT
+        + (retry.MAX_ADDRESSES + 1) * retry.CONNECT_TIMEOUT
+    )
     assert worst == retry.WORST_CASE == 115.0 < retry.WEB_LIMIT == 120.0
-    without = retry.REQUEST_BUDGET + resolver_alone + (retry.MAX_ADDRESSES + 1) * retry.CONNECT_TIMEOUT
+    without = (
+        retry.REQUEST_BUDGET
+        + resolver_alone
+        + (retry.MAX_ADDRESSES + 1) * retry.CONNECT_TIMEOUT
+    )
     assert without > retry.WEB_LIMIT
     doc = retry.__doc__
-    assert "115 s" in doc and "name lookup" in doc and "addresses" in doc and "TLS" in doc
+    assert (
+        "115 s" in doc and "name lookup" in doc and "addresses" in doc and "TLS" in doc
+    )
 
 
 # ---------------------------------------------------------------- note 2 --
 def test_the_operator_tools_comment_says_what_imports_them():
-    src = open(os.path.join(ROOT, "tests", "t493_log_allowlist.py"), encoding="utf-8").read()
+    src = open(
+        os.path.join(ROOT, "tests", "t493_log_allowlist.py"), encoding="utf-8"
+    ).read()
     assert "not imported by any other module of the package" not in src
     init = open(os.path.join(PKG, "cli", "__init__.py"), encoding="utf-8").read()
     imported = {

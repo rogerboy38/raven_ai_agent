@@ -40,7 +40,10 @@ def test_rest_create_bom_for_batch_checks_the_packaging_item_itself(fk, monkeypa
     assert body.call_count == 1
 
 
-def test_checked_agent_create_bom_for_batch_checks_the_packaging_item_itself(fk, monkeypatch):  # noqa: F811
+def test_checked_agent_create_bom_for_batch_checks_the_packaging_item_itself(
+    fk,  # noqa: F811
+    monkeypatch,
+):
     bc = _bc()
     parent = MagicMock(name="BOMCreatorAgent.create_bom_for_batch")
     monkeypatch.setattr(bc.BOMCreatorAgent, "create_bom_for_batch", parent)
@@ -52,7 +55,10 @@ def test_checked_agent_create_bom_for_batch_checks_the_packaging_item_itself(fk,
     assert parent.call_count == 1
 
 
-def test_checked_agent_create_bom_from_tds_checks_the_named_template_itself(fk, monkeypatch):  # noqa: F811
+def test_checked_agent_create_bom_from_tds_checks_the_named_template_itself(
+    fk,  # noqa: F811
+    monkeypatch,
+):
     bc = _bc()
     parent = MagicMock(name="BOMCreatorAgent.create_bom_from_tds")
     monkeypatch.setattr(bc.BOMCreatorAgent, "create_bom_from_tds", parent)
