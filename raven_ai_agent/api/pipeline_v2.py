@@ -230,11 +230,13 @@ def process_command(
         # TASKS-501 A4: the command runs in its author's chat scope (route
         # "v2:<bot>"); a bare confirmation replays only this author's pending
         # command of this channel and route, else says there is none.
+        # TASKS-501 G4: the scope names the message, so a plan is stored
+        # only while it is still the author's latest message here.
         route = f"v2:{bot_name or '-'}"
         with retry.episode(
             budget=retry.JOB_BUDGET,
             progress=retry.ChatProgress(channel_id, lambda: _get_reply_bot_doc(bot_name)),
-        ), chat_guard.chat_scope(user, channel_id, route, bot=bot_name):
+        ), chat_guard.chat_scope(user, channel_id, route, bot=bot_name, message=message_name):
             routed = query
             pending = None
             if chat_guard.is_bare_confirm(_without_mentions(query)):

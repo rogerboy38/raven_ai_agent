@@ -51,6 +51,9 @@ PENDING_TTL = 600
 CONFIRM_PREFIX = "!"
 CONFIRM_WORDS = ("confirm", "confirmar")
 _PENDING_KEY = "raven_chat_pending:{user}:{channel}"
+# TASKS-501 G4: the author's latest message in a channel, set by the Raven
+# Message hook before anything else runs
+_LAST_KEY = "raven_chat_last:{user}:{channel}"
 
 CANCEL_REFUSAL = (
     "You do not have permission to cancel this {doctype}. / "
@@ -77,6 +80,12 @@ NOTHING_TO_CONFIRM = (
     "Nothing to confirm: no command of yours is waiting here. / "
     "No hay nada que confirmar: no tiene ningún comando pendiente aquí."
 )
+SUPERSEDED = (
+    "Nothing has been changed, and this plan was not kept: you sent another "
+    "message here after this command. Send the command again to plan it. / "
+    "No se cambió nada y este plan no se guardó: envió otro mensaje aquí "
+    "después de este comando. Envíe el comando de nuevo para planearlo."
+)
 CONFIRM_HINT = (
     "Nothing has been changed yet. To go ahead, answer `confirm` (or send the "
     "command again starting with `!`) within {minutes} minutes. / "
@@ -97,23 +106,26 @@ class ChatRefused(Exception):
 
 
 class ChatScope:
-    __slots__ = ("user", "channel", "route", "bot", "confirmed")
+    __slots__ = ("user", "channel", "route", "bot", "confirmed", "message", "superseded")
 
-    def __init__(self, user, channel, route, bot=None):
+    def __init__(self, user, channel, route, bot=None, message=None):
         self.user = user
         self.channel = channel or ""
         self.route = route or ""
         self.bot = bot
         self.confirmed = False
+        self.message = message  # TASKS-501 G4: the Raven Message being run
+        self.superseded = False
 
 
 _scope = contextvars.ContextVar("raven_chat_scope", default=None)
 
 
 @contextlib.contextmanager
-def chat_scope(user, channel, route, bot=None):
-    """Run a chat command as ``user`` (the message's author)."""
-    token = _scope.set(ChatScope(user, channel, route, bot))
+def chat_scope(user, channel, route, bot=None, message=None):
+    """Run a chat command as ``user`` (the message's author). ``message`` is
+    the Raven Message that carries the command, when there is one (G4)."""
+    token = _scope.set(ChatScope(user, channel, route, bot, message))
     try:
         yield _scope.get()
     finally:
@@ -253,13 +265,58 @@ def store(command: str, args: dict, canonical: str) -> bool:
         "canonical": canonical,
         "user": scope.user,
         "channel": scope.channel,
+        "message": scope.message,
         "expires": time.time() + PENDING_TTL,
     }
+    key = _key(scope.user, scope.channel)
     try:
-        _cache().set_value(_key(scope.user, scope.channel), json.dumps(entry), expires_in_sec=PENDING_TTL)
+        if _superseded(scope):
+            scope.superseded = True
+            return False
+        _cache().set_value(key, json.dumps(entry), expires_in_sec=PENDING_TTL)
+        # TASKS-501 G4: checked again after the write. A later message whose
+        # hook ran before the write is seen here (the hook notes the message
+        # before it drops); one whose hook runs after the write drops it.
+        if _superseded(scope):
+            _forget_if_ours(key, scope.message)
+            scope.superseded = True
+            return False
         return True
     except Exception:
         return False
+
+
+def note_message(user, channel, message_name) -> None:
+    """The Raven Message hook, before anything else: ``message_name`` is now
+    this author's latest message in this channel (TASKS-501 G4)."""
+    if user and message_name:
+        try:
+            _cache().set_value(_LAST_KEY.format(user=user, channel=channel or ""), message_name,
+                               expires_in_sec=PENDING_TTL)
+        except Exception:
+            pass
+
+
+def _superseded(scope) -> bool:
+    """True when the scope runs a Raven Message and the author has sent a
+    later one in this channel (TASKS-501 G4: a queued V2 job must not store
+    a plan after the author's next message has gone by)."""
+    if not scope.message:
+        return False
+    last = _cache().get_value(_LAST_KEY.format(user=scope.user, channel=scope.channel))
+    if isinstance(last, bytes):
+        last = last.decode()
+    return bool(last) and last != scope.message
+
+
+def _forget_if_ours(key, message) -> None:
+    try:
+        raw = _cache().get_value(key)
+        entry = json.loads(raw) if isinstance(raw, (str, bytes)) else None
+    except Exception:
+        entry = None
+    if isinstance(entry, dict) and entry.get("message") == message:
+        _forget(key)
 
 
 def take(user, channel, route):
@@ -340,7 +397,8 @@ def gate(confirmed: bool, command: str, args: dict, canonical: str, plan: str):
     if confirmed:
         scope.confirmed = True
         return None
-    store(command, args, canonical)
+    if not store(command, args, canonical) and scope.superseded:
+        return f"{plan}\n\n{SUPERSEDED}"  # TASKS-501 G4
     return f"{plan}\n\n{CONFIRM_HINT.format(minutes=PENDING_TTL // 60)}"
 
 

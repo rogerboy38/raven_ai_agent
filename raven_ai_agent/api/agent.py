@@ -645,6 +645,9 @@ def handle_raven_message_internal(doc=None, method=None):
         # TASKS-501 F3: a confirmation must be the author's NEXT message in
         # this channel: any other message of theirs here (to an agent or not)
         # drops their pending command before anything else runs.
+        # TASKS-501 G4: first this message is noted as the author's latest
+        # here, so a V2 job of an earlier message stores no plan after it.
+        chat_guard.note_message(doc.owner, doc.channel_id, doc.name)
         if not chat_guard.is_bare_confirm(chat_guard.without_mentions(_ai_query(plain_text))):
             chat_guard.drop(doc.owner, doc.channel_id)
 
@@ -1011,7 +1014,9 @@ def handle_raven_message_internal(doc=None, method=None):
         # bot that replies (@ai and @iot both reply as iot_sensor_bot), so
         # "@iot confirm" cannot confirm a plan queued by "@ai …".
         route = typed_route(plain_text)
-        scope = chat_guard.chat_scope(user, doc.channel_id, route, bot=bot_name)
+        # TASKS-501 G4: the scope names the message (a plan is stored only
+        # while it is still the author's latest message in this channel).
+        scope = chat_guard.chat_scope(user, doc.channel_id, route, bot=bot_name, message=doc.name)
         result = None
         if chat_guard.is_bare_confirm(query):
             pending = chat_guard.take(user, doc.channel_id, route)
@@ -1020,7 +1025,7 @@ def handle_raven_message_internal(doc=None, method=None):
             else:
                 bot_name = pending.get("bot")
                 query = chat_guard.CONFIRM_PREFIX + pending["canonical"]
-                scope = chat_guard.chat_scope(user, doc.channel_id, route, bot=bot_name)
+                scope = chat_guard.chat_scope(user, doc.channel_id, route, bot=bot_name, message=doc.name)
         try:
             episode.enter_context(scope)
 
