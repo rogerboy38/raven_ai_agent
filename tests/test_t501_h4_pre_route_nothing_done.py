@@ -43,8 +43,9 @@ def test_the_scanner_switched_off_after_the_plan_answers_nothing_done(pre, monke
     monkeypatch.setattr(framework, "disabled_skill_codes", lambda: {framework.norm_skill_code("data-quality-scanner")})
     before = len(pre.chat.sent)
     pre.chat.say("@ai confirm")
-    assert inserted[-1] == _cg().NOTHING_DONE and ACTED == []
-    assert pre.main == [] and len(pre.chat.sent) == before
+    # TASKS-501 I1: posted by the @ai reply bot, exactly once
+    assert pre.chat.sent[before:] == [_cg().NOTHING_DONE] and ACTED == []
+    assert pre.main == [] and inserted == []
 
 
 def test_a_skill_that_raises_on_the_confirmation_answers_nothing_done(pre, monkeypatch):  # noqa: F811
@@ -59,8 +60,9 @@ def test_a_skill_that_raises_on_the_confirmation_answers_nothing_done(pre, monke
     monkeypatch.setattr(router.SkillRouter, "route", boom)
     before = len(pre.chat.sent)
     pre.chat.say("@ai confirm")
-    assert inserted[-1] == _cg().NOTHING_DONE and ACTED == []
-    assert pre.main == [] and len(pre.chat.sent) == before
+    # TASKS-501 I1: posted by the @ai reply bot, exactly once
+    assert pre.chat.sent[before:] == [_cg().NOTHING_DONE] and ACTED == []
+    assert pre.main == [] and inserted == []
 
 
 def test_nothing_done_is_bilingual():

@@ -496,6 +496,33 @@ def _answering_bot(bot_name):
     return bot
 
 
+def _post_pre_reply(channel_id: str, text: str, bot_name=None) -> None:
+    """TASKS-501 I1: a reply of the @ai pre-processor, posted as the main V1
+    path posts one: through the answering Raven Bot (``bot.send_message``),
+    else as a Raven Message that names that bot (a bot message with no bot
+    makes Raven raise "Raven User None not found" after saving the row).
+    A failed post is logged (class only) and changes nothing else: the
+    caller has already decided what happened and ends the message."""
+    try:
+        bot = _answering_bot(bot_name)
+        if bot:
+            bot.send_message(channel_id=channel_id, text=text, markdown=True)
+            return
+        default_bot = _REPLY_BOT.get(bot_name, bot_name) if bot_name else "iot_sensor_bot"
+        reply_doc = frappe.get_doc({
+            "doctype": "Raven Message",
+            "channel_id": channel_id,
+            "text": text,
+            "message_type": "Text",
+            "is_bot_message": 1,
+            "bot": default_bot,
+        })
+        reply_doc.insert(ignore_permissions=True)
+        publish_message_created_event(reply_doc, channel_id)
+    except Exception as exc:
+        app_logger().warning(f"[AI Agent] pre-processor reply not posted: {type(exc).__name__}")
+
+
 def _raven_bot(name: str):
     """The Raven Bot ``name``, or None when it cannot be read.
 
@@ -751,22 +778,21 @@ def handle_raven_message_internal(doc=None, method=None):
             # T141: COA validation -> coa_validator skill (before DQS grabs "validate")
             if _pre_route == "pre:coa" or (_pre_route is None and (
                     re.search(r"coa[-\s]?\d{2}[-\s]?\d{3,4}", q_lower) or "validate coa" in q_lower or "validar coa" in q_lower)):
+                # TASKS-501 I1: only the skill call is caught. Once the skill
+                # answered, its reply is posted by the @ai reply bot and the
+                # message ends here, whatever the post does.
+                _coa = None
                 try:
                     from raven_ai_agent.skills.router import SkillRouter
                     # TASKS-501 H3: the scope names the message (G4 supersede)
                     with chat_guard.chat_scope(doc.owner, doc.channel_id, "pre:coa", message=doc.name):
                         _coa = SkillRouter().route(query)
-                    if _coa and _coa.get("handled"):
-                        frappe.get_doc({
-                            "doctype": "Raven Message",
-                            "channel_id": doc.channel_id,
-                            "text": _coa.get("response", "Validation complete."),
-                            "message_type": "Text",
-                            "is_bot_message": 1
-                        }).insert(ignore_permissions=True)
-                        return
-                except Exception:
-                    pass
+                except Exception as exc:
+                    app_logger().warning(f"[AI Agent] pre:coa skill failed: {type(exc).__name__}")
+                    _coa = None
+                if _coa and _coa.get("handled"):
+                    _post_pre_reply(doc.channel_id, _coa.get("response", "Validation complete."), reply_bot)
+                    return
             scanner_keywords = ["scan", "validate", "pre-flight", "preflight", "repair", "solve"]
             # TASKS-501 A2: the BOM agent's repair command is not a scan
             _bom_repair = re.search(r"\b(?:bom\s+repair|repair\s+wo|reparar\s+(?:wo|orden))\b", q_lower)
@@ -783,38 +809,25 @@ def handle_raven_message_internal(doc=None, method=None):
             )
             if not _dqs_off and (_pre_route == "pre:dqs" or (_pre_route is None and any(trigger_regex(kw).search(query) for kw in scanner_keywords)
                                             and not _bom_repair and not _migration)):
-                try:
+                scanner_result = None
+                try:  # TASKS-501 I1: only the skill call is caught
                     from raven_ai_agent.skills.data_quality_scanner.skill import DataQualityScannerSkill
                     scanner = DataQualityScannerSkill()
                     with chat_guard.chat_scope(doc.owner, doc.channel_id, "pre:dqs", message=doc.name):  # H3
                         scanner_result = scanner.handle(query, {"channel_id": doc.channel_id})
-                    
-                    if scanner_result and scanner_result.get("handled"):
-                        response_text = scanner_result.get("response", "Scan complete.")
-                        reply_doc = frappe.get_doc({
-                            "doctype": "Raven Message",
-                            "channel_id": doc.channel_id,
-                            "text": response_text,
-                            "message_type": "Text",
-                            "is_bot_message": 1
-                        })
-                        reply_doc.insert(ignore_permissions=True)
-                        return
-                except Exception:
-                    # Continue with normal routing if scanner fails
-                    pass
+                except Exception as exc:
+                    app_logger().warning(f"[AI Agent] pre:dqs skill failed: {type(exc).__name__}")
+                    scanner_result = None
+                if scanner_result and scanner_result.get("handled"):
+                    _post_pre_reply(doc.channel_id, scanner_result.get("response", "Scan complete."), reply_bot)
+                    return
             # TASKS-501 H4: a confirmation taken for a pre-processor plan
             # whose skill did not handle it (switched off since, or it
             # failed) is answered "nothing done" and never reaches the main
             # router.
+            # TASKS-501 I1: only when the skill did not run or did not answer
             if _pre_route is not None:
-                frappe.get_doc({
-                    "doctype": "Raven Message",
-                    "channel_id": doc.channel_id,
-                    "text": chat_guard.NOTHING_DONE,
-                    "message_type": "Text",
-                    "is_bot_message": 1
-                }).insert(ignore_permissions=True)
+                _post_pre_reply(doc.channel_id, chat_guard.NOTHING_DONE, reply_bot)
                 return
         # ==================== END PRE-PROCESSOR ====================
 
