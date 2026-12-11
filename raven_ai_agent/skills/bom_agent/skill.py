@@ -585,6 +585,13 @@ class BOMAgentSkill(SkillBase):
                 f"**{candidate or '(none)'}**; nothing changed. Ask for the plan again. / "
                 f"El plan indicaba la LdM {asked}, pero la candidata ahora es "
                 f"{candidate or '(ninguna)'}; no se cambió nada. Pida el plan de nuevo.")
+        if asked and asked != candidate:
+            # TASKS-501 G6: the plan says the BOM typed is not the one it uses
+            lines.append(
+                f"- ⚠️ You named BOM **{asked}**; it is not the candidate for {wo_name} (the item's "
+                f"active submitted BOM), so this plan does not use it. / Indicó la LdM {asked}; no es "
+                f"la candidata para {wo_name} (la LdM activa y validada del artículo), así que este "
+                f"plan no la usa.")
         if candidate and chat_guard.may("BOM", "read", candidate):
             lines.append(f"- Candidate replacement: active submitted BOM **{candidate}** ✔")
             plan = chat_guard.gate(
