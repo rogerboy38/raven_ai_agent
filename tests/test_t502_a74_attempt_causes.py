@@ -50,7 +50,10 @@ def test_the_attempt_number_counts_in_the_episode():
 
     with route_trace.trace() as t, _fast_episode():
         with pytest.raises(TimeoutError):
-            retry.call(lambda a: (_ for _ in ()).throw(TimeoutError("x")), settings={retry.SETTINGS_FIELD: 0})
+            retry.call(
+                lambda a: (_ for _ in ()).throw(TimeoutError("x")),
+                settings={retry.SETTINGS_FIELD: 0},
+            )
         with pytest.raises(socket.gaierror):
             retry.call(bad, settings={retry.SETTINGS_FIELD: 0})
     assert t.failed == [(1, "timeout"), (2, "dns")]
@@ -67,7 +70,14 @@ def test_outside_a_trace_nothing_is_kept():
 
 @pytest.mark.parametrize(
     "value,kept",
-    [("minimax", "minimax"), ("OpenAI", "openai"), ("a b", ""), ("x" * 65, ""), (None, ""), ("é", "")],
+    [
+        ("minimax", "minimax"),
+        ("OpenAI", "openai"),
+        ("a b", ""),
+        ("x" * 65, ""),
+        (None, ""),
+        ("é", ""),
+    ],
 )
 def test_only_words_set_in_code_are_kept(value, kept):
     from raven_ai_agent.api import route_trace
@@ -121,7 +131,11 @@ def _route_through_a_provider(fail_first=True, decline=None):
         if decline:
             route_trace.note_declined(decline)
         provider = llm_call.LoggedProvider(Stub(), "minimax", ref="req493")
-        return {"success": True, "response": provider.chat([{"role": "user", "content": query}]), "stage": "llm"}
+        return {
+            "success": True,
+            "response": provider.chat([{"role": "user", "content": query}]),
+            "stage": "llm",
+        }
 
     return route
 
@@ -129,8 +143,16 @@ def _route_through_a_provider(fail_first=True, decline=None):
 def _run(fm, route):  # noqa: F811
     from raven_ai_agent.api import pipeline_v2, retry
 
-    args = dict(request_id="req493", message_name="MSG-1", channel_id="ch-1", user="agent-user-493")
-    with patch("raven_ai_agent.api.dispatcher.route", route), patch.object(retry, "JOB_BUDGET", 60):
+    args = dict(
+        request_id="req493",
+        message_name="MSG-1",
+        channel_id="ch-1",
+        user="agent-user-493",
+    )
+    with (
+        patch("raven_ai_agent.api.dispatcher.route", route),
+        patch.object(retry, "JOB_BUDGET", 60),
+    ):
         pipeline_v2.process_command(**args)
 
 
@@ -151,9 +173,13 @@ def test_the_v2_row_has_the_cause_the_provider_and_the_calls(fm, monkeypatch):  
 def test_a_v2_row_with_no_provider_call_is_unchanged(fm):  # noqa: F811
     from raven_ai_agent.api import pipeline_v2
 
-    route = MagicMock(return_value={"success": True, "response": "ok", "stage": "skill"})
+    route = MagicMock(
+        return_value={"success": True, "response": "ok", "stage": "skill"}
+    )
     with patch("raven_ai_agent.api.dispatcher.route", route):
-        pipeline_v2.process_command(request_id="req493", message_name="MSG-1", channel_id="ch-1", user="u")
+        pipeline_v2.process_command(
+            request_id="req493", message_name="MSG-1", channel_id="ch-1", user="u"
+        )
     [row] = _audits(fm)
     assert row["error_text"] == f"length: {len(MARK)}\nref: req493"
 
@@ -178,5 +204,8 @@ def test_a_failed_v2_row_keeps_its_class_then_the_trace(fm, monkeypatch):  # noq
 def test_audit_text_takes_the_trace_lines():
     from raven_ai_agent.api import pipeline_v2
 
-    assert pipeline_v2.audit_text(3, None, "r", trace_lines=["calls: 1"]) == "length: 3\nref: r\ncalls: 1"
+    assert (
+        pipeline_v2.audit_text(3, None, "r", trace_lines=["calls: 1"])
+        == "length: 3\nref: r\ncalls: 1"
+    )
     assert pipeline_v2.audit_text(3, None, "r") == "length: 3\nref: r"
