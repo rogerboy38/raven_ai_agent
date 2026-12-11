@@ -340,7 +340,8 @@ class RnDAgent:
                     "item_name": item.item_name,
                     "item_group": item.item_group,
                     "uom": item.stock_uom,
-                    "stock_qty": stock_qty if bin_readable else "not readable by you / sin permiso de lectura"
+                    "stock_qty": stock_qty if bin_readable else "not readable by you / sin permiso de lectura",
+                    "stock_readable": bin_readable,  # TASKS-501 J2
                 })
             
             return {"success": True, "count": len(result), "ingredients": result}
@@ -516,7 +517,11 @@ class RnDAgent:
                     return f"No ingredients found matching '{query}'"
                 lines = [f"## Ingredients ({result['count']} found)\n"]
                 for ing in result["ingredients"]:
-                    stock_info = f"Stock: {ing['stock_qty']} {ing['uom']}" if ing['stock_qty'] else "No stock"
+                    # TASKS-501 J2: a stock the author may not read has no unit
+                    if ing.get("stock_readable") is False:
+                        stock_info = f"Stock: {ing['stock_qty']}"
+                    else:
+                        stock_info = f"Stock: {ing['stock_qty']} {ing['uom']}" if ing['stock_qty'] else "No stock"
                     lines.append(f"• {ing['link']} | {ing['item_name']} | {stock_info}")
                 return "\n".join(lines)
             return f"❌ Error: {result['error']}"
