@@ -156,6 +156,48 @@ def crm_job_may_run() -> bool:
         return False
 
 
+# TASKS-501 A3 (VM3 major 3; the owner's ruling 3 on REPLY-493): every CRM
+# entry (the 18 whitelisted tools, the CRM chat skill and the other readers
+# of Lead, Opportunity, Contact and Communication) answers this one sentence
+# and writes no row unless ``enabled`` and ``crm_hooks_enabled`` are both 1.
+CRM_AGENT_OFF_REPLY = "CRM agent is off. / El agente CRM está apagado."
+CRM_AGENT_OFF = "CRM_AGENT_OFF"
+
+
+def crm_enabled() -> bool:
+    """True only when ``enabled`` and ``crm_hooks_enabled`` are both 1
+    (``enabled`` first; off leaves the second unread). Raises
+    ``AISettingsUnavailable`` when a value cannot be read: never "on"."""
+    return is_enabled() and _read_check(CRM_HOOKS_FIELD)
+
+
+def crm_switched_off():
+    """None when the CRM agent may run; else what a CRM tool returns.
+
+    Off: ``{"ok": False, "error": CRM_AGENT_OFF_REPLY, "code":
+    "CRM_AGENT_OFF"}``, nothing written. A switch that cannot be read: E.4,
+    one Error Log row and the bilingual settings sentence with its ref."""
+    try:
+        if crm_enabled():
+            return None
+    except AISettingsUnavailable as exc:
+        ref = report_settings_failure(exc)
+        return {
+            "ok": False,
+            "error": settings_unreadable_reply(ref),
+            "code": "AI_SETTINGS_UNREADABLE",
+            "error_ref": ref,
+        }
+    return {"ok": False, "error": CRM_AGENT_OFF_REPLY, "code": CRM_AGENT_OFF}
+
+
+def crm_off_sentence():
+    """None when the CRM agent may run; else the sentence a chat path
+    answers (the off sentence, or the settings sentence with its ref)."""
+    off = crm_switched_off()
+    return None if off is None else off["error"]
+
+
 def daily_summary_may_run() -> bool:
     """TASKS-473b (a): the daily summary job runs only when ``enabled`` is 1
     AND ``daily_summary_enabled`` is 1.

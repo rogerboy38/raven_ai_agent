@@ -388,6 +388,12 @@ class SalesMixin:
         
         # Show Opportunities
         if "show opportunit" in query_lower or "list opportunit" in query_lower or "oportunidades" in query_lower:
+            # TASKS-501 A3: the CRM agent's switches (enabled and crm_hooks_enabled)
+            from raven_ai_agent.api import ai_settings
+
+            crm_off = ai_settings.crm_off_sentence()
+            if crm_off:
+                return {"success": True, "message": crm_off}
             try:
                 opportunities = frappe.get_list("Opportunity",
                     filters={"status": ["not in", ["Lost", "Closed"]]},
@@ -412,6 +418,12 @@ class SalesMixin:
         
         # Create Opportunity
         if "create opportunit" in query_lower or "crear oportunidad" in query_lower:
+            # TASKS-501 A3: the CRM agent's switches (enabled and crm_hooks_enabled)
+            from raven_ai_agent.api import ai_settings
+
+            crm_off = ai_settings.crm_off_sentence()
+            if crm_off:
+                return {"success": True, "message": crm_off}
             customer_match = re.search(r'(?:for|para)\s+["\']?(.+?)["\']?\s*$', query, re.IGNORECASE)
             if customer_match:
                 customer_name = customer_match.group(1).strip()

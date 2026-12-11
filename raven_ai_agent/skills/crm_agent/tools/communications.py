@@ -7,6 +7,7 @@ from __future__ import annotations
 from typing import Dict, Optional
 import frappe
 from raven_ai_agent.api import agent_role
+from raven_ai_agent.api import ai_settings
 
 
 @frappe.whitelist()
@@ -21,6 +22,9 @@ def log_communication(
     recipients: Optional[str] = None,
 ) -> Dict:
     agent_role.require_agent_role()
+    off = ai_settings.crm_switched_off()  # TASKS-501 A3: both switches
+    if off:
+        return off
     # TASKS-490 review 6: read on the document named as the reference,
     # missing and refused alike
     if reference_doctype or reference_name:
@@ -57,6 +61,9 @@ def send_email(
 ) -> Dict:
     """Send an email via Frappe's mailer + log a Communication."""
     agent_role.require_agent_role()
+    off = ai_settings.crm_switched_off()  # TASKS-501 A3: both switches
+    if off:
+        return off
     # TASKS-490 review 6: read on the document named as the reference,
     # missing and refused alike
     if reference_doctype or reference_name:

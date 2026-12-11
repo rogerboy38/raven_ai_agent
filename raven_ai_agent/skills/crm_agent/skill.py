@@ -13,7 +13,7 @@ import re
 from typing import Dict, Optional, List, Tuple
 
 import frappe
-from raven_ai_agent.api import error_rows
+from raven_ai_agent.api import agent_role, ai_settings, error_rows
 from raven_ai_agent.skills.framework import SkillBase
 
 
@@ -129,13 +129,31 @@ class CRMAgentSkill(SkillBase):
             if not callable(handler):
                 continue
 
+            # TASKS-501 A3: a CRM command answers only with both switches on
+            # (``enabled`` and ``crm_hooks_enabled``); off, the one sentence
+            # and nothing read or written.
+            off = ai_settings.crm_off_sentence()
+            if off:
+                return {
+                    "handled": True,
+                    "response": off,
+                    "confidence": 0.85,
+                    "skill": self.name,
+                    "intent": intent_id,
+                }
+
             try:
                 result = handler(query=q, match=m, context=context)
             except Exception as e:
-                error_rows.log_error(title=f"[crm-agent.skill] {intent_id} failed")
+                ref = ai_settings.new_ref()
+                error_rows.log_error(
+                    title=f"[crm-agent.skill] {intent_id} failed",
+                    message=f"ref: {ref}\n{error_rows.safe_trace(e)}",
+                )
+                # TASKS-501 A3: the class and the ref, never the text
                 return {
                     "handled": True,
-                    "response": f"⚠️ CRM error ({intent_id}): {e}",
+                    "response": f"⚠️ CRM error ({intent_id}, {type(e).__name__}, ref `{ref}`).",
                     "confidence": 0.6,
                 }
 
@@ -162,7 +180,9 @@ class CRMAgentSkill(SkillBase):
             PipelineSummarizerAgent,
         )
         agent = PipelineSummarizerAgent(parent=self.agent, context=context)
-        digest = agent.run_now()
+        # TASKS-501 A3: from chat, the author's own reads (get_list), answered
+        # to the author only; the digest channel gets the scheduled digest
+        digest = agent.run_now(post=False, reader=frappe.get_list)
         return {"response": digest, "data": {"agent": "pipeline_summarizer"}}
 
     def _handle_pipeline_list(self, *, query, match, context) -> Dict:
@@ -209,6 +229,11 @@ class CRMAgentSkill(SkillBase):
         new_stage = match.group(2).strip().rstrip(".")
         # S5: strip trailing politeness words / extra clauses.
         new_stage = self._STAGE_TRAIL_RE.sub("", new_stage).strip()
+        # TASKS-501 A3: write on that Opportunity first, as the REST twin
+        # (missing and refused alike)
+        refused = agent_role.refusal("Opportunity", opp_id, "write")
+        if refused:
+            return {"response": f"⚠️ {refused}", "data": {"ok": False}}
         result = opportunities.move_stage_internal(name=opp_id, status=new_stage)
         return {
             "response": f"✅ Moved `{opp_id}` to **{new_stage}**." if result.get("ok")

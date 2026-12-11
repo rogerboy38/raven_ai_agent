@@ -7,6 +7,7 @@ when available to produce a 3-step plan grounded in the deal's history.
 from __future__ import annotations
 from typing import Dict
 import frappe
+from raven_ai_agent.api import agent_role
 from .base import CRMAgentBase
 
 __all__ = ['DealCoachAgent']
@@ -28,11 +29,14 @@ class DealCoachAgent(CRMAgentBase):
 
     def next_best_action(self, opportunity: str) -> str:
         opportunity = (opportunity or "").strip(" .,?!")
-        if not frappe.db.exists("Opportunity", opportunity):
-            return f"⚠️ Opportunity `{opportunity}` not found."
+        # TASKS-501 A3: the author's read on that Opportunity first; missing
+        # and refused give the same sentence. Its Communications through
+        # get_list (the author's permissions).
+        if not agent_role.may("Opportunity", opportunity, "read"):
+            return f"⚠️ Opportunity `{opportunity}` not found or not readable."
 
         opp = frappe.get_doc("Opportunity", opportunity)
-        comms = frappe.get_all(
+        comms = frappe.get_list(
             "Communication",
             filters={"reference_doctype": "Opportunity", "reference_name": opportunity},
             fields=["communication_date", "sent_or_received", "subject", "content"],

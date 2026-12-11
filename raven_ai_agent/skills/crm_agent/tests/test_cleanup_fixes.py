@@ -135,6 +135,14 @@ class TestDealCoachWithoutPreposition(unittest.TestCase):
 class TestStageMovePolitenessStrip(unittest.TestCase):
     """S5: 'move CRM-OPP-001 to Quotation please' resolves cleanly."""
 
+    def setUp(self):
+        # TASKS-501 A3: the CRM switches on and the author may write
+        for target in ("raven_ai_agent.api.ai_settings.crm_off_sentence",
+                       "raven_ai_agent.api.agent_role.refusal"):
+            p = patch(target, return_value=None)
+            p.start()
+            self.addCleanup(p.stop)
+
     def _make_skill(self):
         from raven_ai_agent.skills.crm_agent.skill import CRMAgentSkill
         return CRMAgentSkill()

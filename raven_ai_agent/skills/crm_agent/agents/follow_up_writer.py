@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import Dict, Optional
 
 import frappe
+from raven_ai_agent.api import agent_role
 from .base import CRMAgentBase
 
 __all__ = ['FollowUpWriterAgent']
@@ -39,7 +40,7 @@ class FollowUpWriterAgent(CRMAgentBase):
 
         doctype, name = self._resolve_target(target)
         if not doctype:
-            return f"⚠️ Could not find `{target}` as Opportunity or Lead."
+            return f"⚠️ Could not find `{target}` as an Opportunity or Lead you may read."
 
         record = frappe.get_doc(doctype, name)
         history = self._load_history(doctype, name)
@@ -75,20 +76,18 @@ class FollowUpWriterAgent(CRMAgentBase):
     # ------------------------------------------------------------------
     @staticmethod
     def _resolve_target(token: str):
+        """TASKS-501 A3: the exact name of an Opportunity or Lead the author
+        may read; missing and refused alike. No ``like`` match: the user's
+        text is never a pattern."""
         token = token.strip(" .,?!")
         for dt in ("Opportunity", "Lead"):
-            if frappe.db.exists(dt, token):
+            if agent_role.may(dt, token, "read"):
                 return dt, token
-        # Case-insensitive fallback
-        for dt in ("Opportunity", "Lead"):
-            row = frappe.db.get_value(dt, {"name": ["like", token]}, "name")
-            if row:
-                return dt, row
         return None, None
 
     @staticmethod
     def _load_history(doctype: str, name: str, limit: int = 8) -> str:
-        rows = frappe.get_all(
+        rows = frappe.get_list(  # TASKS-501 A3: the author's permissions
             "Communication",
             filters={"reference_doctype": doctype, "reference_name": name},
             fields=["communication_date", "sent_or_received", "sender",

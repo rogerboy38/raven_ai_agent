@@ -19,15 +19,21 @@ __all__ = ['PipelineSummarizerAgent', 'run_daily_digest']
 class PipelineSummarizerAgent(CRMAgentBase):
     agent_name = "pipeline_summarizer"
 
-    def run_now(self) -> str:
-        snapshot = self._snapshot()
+    def run_now(self, post: bool = True, reader=None) -> str:
+        """The digest text. The scheduled job reads with ``frappe.get_all``
+        and posts to the digest channel. TASKS-501 A3: the chat command
+        passes ``reader=frappe.get_list`` (the author's DocPerm and user
+        permissions) and ``post=False`` (the answer goes to the author only)."""
+        snapshot = self._snapshot(reader or frappe.get_all)
         text = self._render(snapshot)
-        self._post_to_channel(text)
+        if post:
+            self._post_to_channel(text)
         return text
 
     # ------------------------------------------------------------------
-    def _snapshot(self) -> Dict:
-        open_opps = frappe.get_all(
+    def _snapshot(self, reader=None) -> Dict:
+        reader = reader or frappe.get_all
+        open_opps = reader(
             "Opportunity",
             filters={"status": ["in", ["Open", "Quotation", "Replied"]]},
             fields=["name", "party_name", "status", "opportunity_amount",
@@ -35,7 +41,7 @@ class PipelineSummarizerAgent(CRMAgentBase):
                     "opportunity_owner", "probability"],
             limit=200,
         )
-        moved = frappe.get_all(
+        moved = reader(
             "Opportunity",
             filters={"modified": [">=", add_days(nowdate(), -1)]},
             fields=["name", "status", "party_name", "opportunity_amount"],
@@ -45,7 +51,7 @@ class PipelineSummarizerAgent(CRMAgentBase):
             o for o in open_opps
             if o.get("modified") and str(o["modified"])[:10] < add_days(nowdate(), -7)
         ]
-        won = frappe.get_all(
+        won = reader(
             "Opportunity",
             filters={"status": "Converted",
                      "modified": [">=", add_days(nowdate(), -1)]},

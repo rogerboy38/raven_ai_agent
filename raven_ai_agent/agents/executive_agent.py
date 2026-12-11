@@ -11,6 +11,7 @@ Data Source: Frappe Insights (raven_ai_agent_sales_kpi workbook)
 """
 
 import frappe
+from raven_ai_agent.api import ai_settings  # TASKS-501 A3
 from raven_ai_agent.api.app_log import app_logger  # TASKS-490 A1
 import json
 from datetime import datetime, timedelta
@@ -458,19 +459,34 @@ class ExecutiveInsightsAgent:
     # Bird Views (Department Focus)
     # ─────────────────────────────────────────────────────────────────
     
+    @staticmethod
+    def _crm_pipeline() -> List[Dict]:
+        """TASKS-501 A3: open Opportunities per status, counted and summed
+        from the ones the author may read (``frappe.get_list``)."""
+        rows = frappe.get_list(
+            "Opportunity",
+            filters={"status": ["not in", ["Lost", "Closed"]]},
+            fields=["status", "opportunity_amount"],
+            limit_page_length=0,
+        )
+        by = {}
+        for r in rows or []:
+            st = by.setdefault(r.get("status"), {"status": r.get("status"), "count": 0, "value": 0.0})
+            st["count"] += 1
+            st["value"] += float(r.get("opportunity_amount") or 0)
+        return list(by.values())
+
     def _bird_view_sales(self) -> str:
         """Sales department focus"""
         try:
             today = datetime.now()
             month_start = today.replace(day=1)
             
-            # Pipeline from Insights or SQL fallback
-            pipeline = self._query_insights("pipeline_summary")
-            if not pipeline:
-                pipeline = self._query_direct("""
-                    SELECT status, COUNT(*) as count, COALESCE(SUM(opportunity_amount), 0) as value
-                    FROM `tabOpportunity` WHERE status NOT IN ('Lost', 'Closed') GROUP BY status
-                """)
+            # TASKS-501 A3: the Opportunity pipeline only with the CRM agent
+            # on (both switches), and only the Opportunities the author may
+            # read (get_list); off, the one sentence in its place
+            crm_off = ai_settings.crm_off_sentence()
+            pipeline = [] if crm_off else self._crm_pipeline()
             
             # Quotations
             quotes = self._query_direct("""
@@ -515,6 +531,8 @@ class ExecutiveInsightsAgent:
                 emoji = "🟢" if status == "Converted" else "🔵" if status == "Open" else "🟡"
                 msg += f"| {emoji} {status} | {cnt} | ${val:,.0f} | {pct:.1f}% |\n"
             msg += f"| **Total** | **{sum(get_count(p) for p in pipeline)}** | **${pipeline_total:,.0f}** | - |\n"
+            if crm_off:
+                msg += f"\n{crm_off}\n"
             
             msg += f"""
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━

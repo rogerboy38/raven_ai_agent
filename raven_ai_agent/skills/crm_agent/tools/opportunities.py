@@ -8,7 +8,9 @@ from typing import Dict, List, Optional
 
 import frappe
 from raven_ai_agent.api import agent_role
+from raven_ai_agent.api import ai_settings
 from raven_ai_agent.api import error_rows
+from raven_ai_agent.skills.crm_agent.tools.limits import capped
 
 
 # Static fallback list — used when the Opportunity DocType meta isn't available
@@ -78,6 +80,9 @@ def create_opportunity(
 ) -> Dict:
     """Whitelisted entry (TASKS-475c ruling 3): the role first, then the body."""
     agent_role.require_agent_role()
+    off = ai_settings.crm_switched_off()  # TASKS-501 A3: both switches
+    if off:
+        return off
     return create_opportunity_internal(party_name, opportunity_from, customer_name, currency, opportunity_amount, expected_closing, source)
 
 
@@ -120,6 +125,9 @@ def create_opportunity_internal(
 def move_stage(name: str, status: str) -> Dict:
     """Whitelisted entry (TASKS-475c ruling 3): the role first, then the body."""
     agent_role.require_agent_role()
+    off = ai_settings.crm_switched_off()  # TASKS-501 A3: both switches
+    if off:
+        return off
     agent_role.require_write("Opportunity", name)  # TASKS-490 review 6
     return move_stage_internal(name, status)
 
@@ -162,6 +170,9 @@ def set_amount(name: str, amount: float, currency: Optional[str] = None) -> Dict
     from assuming the lack of flag is load-bearing.
     """
     agent_role.require_agent_role()
+    off = ai_settings.crm_switched_off()  # TASKS-501 A3: both switches
+    if off:
+        return off
     refused = agent_role.refusal("Opportunity", name, "write")  # TASKS-490 review 6
     if refused:
         return {"ok": False, "error": refused}
@@ -180,6 +191,9 @@ def set_amount(name: str, amount: float, currency: Optional[str] = None) -> Dict
 def list_open_opportunities(limit: int = 20, owner: Optional[str] = None) -> List[Dict]:
     """Whitelisted entry (TASKS-475c ruling 3): the role first, then the body."""
     agent_role.require_agent_role()
+    off = ai_settings.crm_switched_off()  # TASKS-501 A3: both switches
+    if off:
+        return off
     return list_open_opportunities_internal(limit, owner)
 
 
@@ -187,14 +201,16 @@ def list_open_opportunities_internal(limit: int = 20, owner: Optional[str] = Non
     filters = {"status": ["in", ["Open", "Quotation", "Replied"]]}
     if owner:
         filters["opportunity_owner"] = owner
-    return frappe.get_all(
+    # TASKS-501 A3: the caller's DocPerm and user permissions (get_list),
+    # at most LIMIT_CAP rows
+    return frappe.get_list(
         "Opportunity",
         filters=filters,
         fields=["name", "party_name", "customer_name", "status",
                 "opportunity_amount", "currency", "expected_closing",
                 "opportunity_owner", "modified"],
         order_by="modified desc",
-        limit=limit,
+        limit=capped(limit),
     )
 
 
@@ -202,18 +218,31 @@ def list_open_opportunities_internal(limit: int = 20, owner: Optional[str] = Non
 def forecast(period_days: int = 30) -> Dict:
     """Sum of opportunity_amount * probability for opps closing within N days."""
     agent_role.require_agent_role()
+    off = ai_settings.crm_switched_off()  # TASKS-501 A3: both switches
+    if off:
+        return off
     from frappe.utils import nowdate, add_days
-    rows = frappe.db.sql(
-        """
-        SELECT currency,
-               SUM(opportunity_amount) AS total,
-               SUM(opportunity_amount * IFNULL(probability,50) / 100) AS weighted
-        FROM `tabOpportunity`
-        WHERE status IN ('Open','Quotation','Replied')
-          AND expected_closing BETWEEN %(start)s AND %(end)s
-        GROUP BY currency
-        """,
-        {"start": nowdate(), "end": add_days(nowdate(), period_days)},
-        as_dict=True,
+    try:
+        period_days = max(0, min(int(period_days), 3660))
+    except (TypeError, ValueError):
+        period_days = 30
+    # TASKS-501 A3: only the Opportunities the caller may read (get_list:
+    # DocPerm and user permissions), summed here, as the SQL summed them
+    rows = frappe.get_list(
+        "Opportunity",
+        filters={
+            "status": ["in", ["Open", "Quotation", "Replied"]],
+            "expected_closing": ["between", [nowdate(), add_days(nowdate(), period_days)]],
+        },
+        fields=["currency", "opportunity_amount", "probability"],
+        limit_page_length=0,
     )
-    return {"ok": True, "period_days": period_days, "by_currency": rows}
+    sums = {}
+    for r in rows:
+        amount = float(r.get("opportunity_amount") or 0)
+        prob = r.get("probability")
+        prob = 50 if prob is None else float(prob)
+        cur = sums.setdefault(r.get("currency"), {"currency": r.get("currency"), "total": 0.0, "weighted": 0.0})
+        cur["total"] += amount
+        cur["weighted"] += amount * prob / 100
+    return {"ok": True, "period_days": period_days, "by_currency": list(sums.values())}

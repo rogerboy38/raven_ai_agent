@@ -71,6 +71,10 @@ class SkillHandleTests(unittest.TestCase):
     """handle() should dispatch and return a SkillBase response dict."""
 
     def setUp(self):
+        # TASKS-501 A3: the CRM switches on
+        p = patch("raven_ai_agent.api.ai_settings.crm_off_sentence", return_value=None)
+        p.start()
+        self.addCleanup(p.stop)
         self.skill = CRMAgentSkill()
 
     def test_help_intent_is_handled_directly(self):

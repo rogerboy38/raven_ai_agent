@@ -166,6 +166,10 @@ class TestFindOrCreateContact:
             return doc
 
         monkeypatch.setattr(frappe, "get_doc", get_doc, raising=False)
+        from raven_ai_agent.api import ai_settings
+
+        # TASKS-501 A3: the CRM switches on
+        monkeypatch.setattr(ai_settings, "crm_switched_off", lambda: None)
         return roles, created
 
     def test_a_readable_contact_is_returned(self, fc):

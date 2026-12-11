@@ -8,7 +8,9 @@ from typing import Dict, List, Optional
 
 import frappe
 from raven_ai_agent.api import agent_role
+from raven_ai_agent.api import ai_settings
 from raven_ai_agent.api import error_rows
+from raven_ai_agent.skills.crm_agent.tools.limits import capped
 
 
 @frappe.whitelist()
@@ -24,6 +26,9 @@ def create_lead(
 ) -> Dict:
     """Whitelisted entry (TASKS-475c ruling 3): the role first, then the body."""
     agent_role.require_agent_role()
+    off = ai_settings.crm_switched_off()  # TASKS-501 A3: both switches
+    if off:
+        return off
     return create_lead_internal(lead_name, company_name, email_id, mobile_no, source, notes, status, territory)
 
 
@@ -61,6 +66,9 @@ def create_lead_internal(
 def update_lead(name: str, **fields) -> Dict:
     """Whitelisted entry (TASKS-475c ruling 3): the role first, then the body."""
     agent_role.require_agent_role()
+    off = ai_settings.crm_switched_off()  # TASKS-501 A3: both switches
+    if off:
+        return off
     agent_role.require_write("Lead", name)  # TASKS-490 review 6
     return update_lead_internal(name, **fields)
 
@@ -83,6 +91,9 @@ def update_lead_internal(name: str, **fields) -> Dict:
 def qualify_lead(name: str, qualification_status: str = "Qualified") -> Dict:
     """Mark a lead qualified/disqualified."""
     agent_role.require_agent_role()
+    off = ai_settings.crm_switched_off()  # TASKS-501 A3: both switches
+    if off:
+        return off
     refused = agent_role.refusal("Lead", name, "write")  # TASKS-490 review 6
     if refused:
         return {"ok": False, "error": refused}
@@ -99,6 +110,9 @@ def convert_lead_to_opportunity(
 ) -> Dict:
     """Create an Opportunity linked to the given Lead."""
     agent_role.require_agent_role()
+    off = ai_settings.crm_switched_off()  # TASKS-501 A3: both switches
+    if off:
+        return off
     refused = agent_role.refusal("Lead", name, "read")  # TASKS-490 review 6
     if refused:
         return {"ok": False, "error": refused}
@@ -129,6 +143,9 @@ def list_leads(
 ) -> List[Dict]:
     """List leads with optional filters."""
     agent_role.require_agent_role()
+    off = ai_settings.crm_switched_off()  # TASKS-501 A3: both switches
+    if off:
+        return off
     filters = {}
     if status:
         filters["status"] = status
@@ -139,12 +156,14 @@ def list_leads(
             ["company_name", "like", f"%{search}%"],
             ["email_id", "like", f"%{search}%"],
         ]
-    return frappe.get_all(
+    # TASKS-501 A3: the caller's DocPerm and user permissions (get_list),
+    # at most LIMIT_CAP rows
+    return frappe.get_list(
         "Lead",
         filters=filters,
         or_filters=or_filters,
         fields=["name", "lead_name", "company_name", "email_id",
                 "status", "qualification_status", "creation"],
         order_by="creation desc",
-        limit=limit,
+        limit=capped(limit),
     )

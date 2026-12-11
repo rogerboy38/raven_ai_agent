@@ -362,8 +362,8 @@ class Planner:
 # below provides that surface for backward compatibility while the Planner
 # class remains the canonical entry point.
 #
-# Behaviour: try to call the configured LLM via raven_ai_agent.providers; if
-# unavailable, fall back to a rule-based stub. Returns a markdown string —
+# Behaviour (TASKS-501 A3): no provider is asked; a ``goal`` gets the
+# rule-based stub, anything else "". Returns a markdown string —
 # NOT a Plan object — because deal_coach embeds the result directly in a
 # Raven channel message.
 #
@@ -387,9 +387,9 @@ def plan(
     Parameters
     ----------
     system : str
-        System prompt for the LLM (deal_coach style).
+        Accepted and not used (TASKS-501 A3: no provider is asked).
     user : str
-        User prompt with the actual planning input.
+        Accepted and not used.
     steps : int
         Target number of plan steps. Default 3.
     goal : str | None
@@ -404,38 +404,12 @@ def plan(
         Markdown-formatted plan, suitable for embedding in a Raven channel
         message. Empty string if all paths fail.
     """
-    # Path 1: LLM-backed plan via configured provider
-    if system or user:
-        try:
-            from raven_ai_agent.providers import openai_provider  # type: ignore
-            import frappe
-            settings = frappe.get_single("AI Agent Settings")
-            choice = (getattr(settings, "default_provider", "OpenAI") or "OpenAI").lower()
-            # Lazy import for each provider to avoid hard dependency
-            provider_cls = openai_provider.OpenAIProvider
-            if choice == "claude":
-                from raven_ai_agent.providers import claude  # type: ignore
-                provider_cls = claude.ClaudeProvider
-            elif choice == "deepseek":
-                from raven_ai_agent.providers import deepseek  # type: ignore
-                provider_cls = deepseek.DeepSeekProvider
-            elif choice == "minimax":
-                from raven_ai_agent.providers import minimax  # type: ignore
-                provider_cls = minimax.MiniMaxProvider
-
-            provider = provider_cls()
-            prompt_suffix = f"\n\nProvide exactly {steps} steps as a numbered markdown list."
-            result = provider.complete(
-                system=system,
-                user=(user or "") + prompt_suffix,
-                temperature=0.3,
-            )
-            if result:
-                return result.strip()
-        except Exception:
-            # Fall through to rule-based path
-            pass
-
+    # TASKS-501 A3 (VM3 minor 6): no provider path. The old "Path 1" built a
+    # provider class with no settings and called a ``complete`` method no
+    # provider has, so it failed on a TypeError that was swallowed: dead only
+    # by accident. It is removed, as ``CRMAgentBase.llm``'s was (TASKS-493
+    # R1): the CRM agents ask no provider until the owner reviews them.
+    # ``system`` and ``user`` are accepted and not used.
     # Path 2: rule-based stub from the Planner class
     if goal:
         structured = Planner().plan(goal, context or {})

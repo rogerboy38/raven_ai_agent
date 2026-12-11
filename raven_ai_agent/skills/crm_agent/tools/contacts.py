@@ -6,6 +6,8 @@ from __future__ import annotations
 from typing import Dict, List, Optional
 import frappe
 from raven_ai_agent.api import agent_role
+from raven_ai_agent.api import ai_settings
+from raven_ai_agent.skills.crm_agent.tools.limits import capped
 
 
 @frappe.whitelist()
@@ -21,6 +23,9 @@ def find_or_create_contact(
     TASKS-493 A10: a Contact found is returned only when the caller may read
     it; otherwise the read refusal, and nothing is created or written."""
     agent_role.require_agent_role()
+    off = ai_settings.crm_switched_off()  # TASKS-501 A3: both switches
+    if off:
+        return off
     if email:
         match = frappe.db.get_value(
             "Contact Email", {"email_id": email}, "parent"
@@ -63,6 +68,9 @@ def _found(name) -> Dict:
 def enrich_contact(name: str, **fields) -> Dict:
     """Patch a Contact with enrichment data (designation, company, etc.)."""
     agent_role.require_agent_role()
+    off = ai_settings.crm_switched_off()  # TASKS-501 A3: both switches
+    if off:
+        return off
     refused = agent_role.refusal("Contact", name, "write")  # TASKS-490 review 6
     if refused:
         return {"ok": False, "error": refused}
@@ -82,16 +90,31 @@ def enrich_contact(name: str, **fields) -> Dict:
 def find_duplicates(limit: int = 50) -> List[Dict]:
     """Naive duplicate detection by email."""
     agent_role.require_agent_role()
-    return frappe.db.sql(
+    off = ai_settings.crm_switched_off()  # TASKS-501 A3: both switches
+    if off:
+        return off
+    rows = frappe.db.sql(
         """
         SELECT email_id, COUNT(*) AS dup_count,
-               GROUP_CONCAT(parent) AS contacts
+               GROUP_CONCAT(parent SEPARATOR '\n') AS contacts
         FROM `tabContact Email`
         GROUP BY email_id
         HAVING dup_count > 1
         ORDER BY dup_count DESC
         LIMIT %(limit)s
         """,
-        {"limit": limit},
+        {"limit": capped(limit, default=50)},
         as_dict=True,
     )
+    # TASKS-501 A3: only the Contacts the caller may read; an address is
+    # shown only when at least two of its Contacts are readable (one alone
+    # is no duplicate the caller can see, and naming the address would tell
+    # of a Contact they may not read)
+    out = []
+    for row in rows or []:
+        names = [n for n in (row.get("contacts") or "").split("\n") if n]
+        readable = sorted({n for n in names if agent_role.may("Contact", n, "read")})
+        if len(readable) > 1:
+            out.append({"email_id": row.get("email_id"), "dup_count": len(readable),
+                        "contacts": ",".join(readable)})
+    return out

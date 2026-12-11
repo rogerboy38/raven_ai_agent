@@ -14,6 +14,7 @@ from typing import Dict, Optional
 
 import frappe
 from raven_ai_agent.api import error_rows
+from raven_ai_agent.api import agent_role
 from .base import CRMAgentBase
 
 __all__ = ['LeadEnricherAgent', 'enrich_async', 'on_lead_after_insert']
@@ -33,10 +34,14 @@ class LeadEnricherAgent(CRMAgentBase):
 
     def enrich(self, lead: str) -> Dict:
         """Enrich a Lead by name. Returns {summary, applied, fields}."""
+        # TASKS-501 A3: the read right on that Lead first (missing and
+        # refused alike). In the queued job the user is the one who queued it.
+        if not agent_role.may("Lead", lead, "read"):
+            return {"summary": f"⚠️ Lead `{lead}` not found or not readable.", "applied": False}
         try:
             doc = frappe.get_doc("Lead", lead)
         except frappe.DoesNotExistError:
-            return {"summary": f"⚠️ Lead `{lead}` not found.", "applied": False}
+            return {"summary": f"⚠️ Lead `{lead}` not found or not readable.", "applied": False}
 
         # --- Build context for the LLM --------------------------------------
         seed = {

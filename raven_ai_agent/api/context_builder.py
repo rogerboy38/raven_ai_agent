@@ -14,6 +14,22 @@ from typing import Dict, List
 from bs4 import BeautifulSoup
 
 
+# TASKS-501 A3: the CRM doctypes this context reads only with the CRM agent on
+CRM_DOCTYPES = ("Lead", "Opportunity", "Contact", "Communication")
+
+
+def _crm_on() -> bool:
+    """Both switches on (``ai_settings.crm_enabled``); a switch that cannot be
+    read is off here (the agent's own E.4 row is written where the message
+    is routed, not once per doctype)."""
+    from raven_ai_agent.api import ai_settings
+
+    try:
+        return ai_settings.crm_enabled()
+    except ai_settings.AISettingsUnavailable:
+        return False
+
+
 class ContextMixin:
     """
     Mixin that adds ERPNext context building and web search to the agent.
@@ -60,6 +76,10 @@ class ContextMixin:
 
     def query_doctype_with_permissions(self, doctype: str, query: str, limit: int = 10) -> List[Dict]:
         """Query a doctype if user has permissions"""
+        # TASKS-501 A3: Lead, Opportunity and Contact only with the CRM agent
+        # on (both switches); off or unreadable, nothing is read
+        if doctype in CRM_DOCTYPES and not _crm_on():
+            return []
         try:
             # Check if user has read permission
             if not frappe.has_permission(doctype, "read"):
