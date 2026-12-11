@@ -235,3 +235,14 @@ def test_bom_details_ask_read_on_the_bom_or_creator(rnd, monkeypatch):
     assert out == "🚫 " + _cg().sentence("BOM", "read")
     rnd.allow("BOM", "read", "BOM-0302-001")
     assert "SECRET-RM" in _rnd()._get_bom_or_creator("BOM-0302-001")
+
+
+def test_the_preflight_skips_an_unreadable_order_behind_a_readable_invoice(pay):
+    for dt, name in (("Customer", "CUST-1"), ("Sales Invoice", SI)):
+        pay.allow(dt, "read", name)
+    pay.allow("Customer", "write", "CUST-1")
+    pay.allow("Payment Entry", "write", PE)
+    pe = pay.frappe.get_doc("Payment Entry", PE)
+    out = _pa()._ensure_customer_address_and_contact(pe)
+    assert "ADDR-SO" not in str(out) and ("Sales Order", SO) not in pay.loaded
+    assert "ADDR-SI" in str(out["fixed"])
