@@ -29,6 +29,13 @@ Do not invent specific employee counts — use buckets: '1-10','11-50','51-200',
 """
 
 
+# TASKS-501 F14: missing and unreadable answer one bilingual sentence
+NOT_READABLE = (
+    "⚠️ Lead `{name}` not found or not readable. / "
+    "Lead `{name}` no encontrado o sin permiso de lectura."
+)
+
+
 class LeadEnricherAgent(CRMAgentBase):
     agent_name = "lead_enricher"
 
@@ -37,11 +44,11 @@ class LeadEnricherAgent(CRMAgentBase):
         # TASKS-501 A3: the read right on that Lead first (missing and
         # refused alike). In the queued job the user is the one who queued it.
         if not agent_role.may("Lead", lead, "read"):
-            return {"summary": f"⚠️ Lead `{lead}` not found or not readable.", "applied": False}
+            return {"summary": NOT_READABLE.format(name=lead), "applied": False}
         try:
             doc = frappe.get_doc("Lead", lead)
         except frappe.DoesNotExistError:
-            return {"summary": f"⚠️ Lead `{lead}` not found or not readable.", "applied": False}
+            return {"summary": NOT_READABLE.format(name=lead), "applied": False}
 
         # --- Build context for the LLM --------------------------------------
         seed = {

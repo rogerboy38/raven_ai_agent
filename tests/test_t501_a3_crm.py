@@ -336,7 +336,8 @@ def test_the_lead_enricher_checks_read(crm, monkeypatch):
     monkeypatch.setattr(LeadEnricherAgent, "_load_autonomy", lambda self: 1)
     out = LeadEnricherAgent().enrich("LEAD-HIDDEN")
     assert out == {
-        "summary": "⚠️ Lead `LEAD-HIDDEN` not found or not readable.",
+        "summary": "⚠️ Lead `LEAD-HIDDEN` not found or not readable. / "
+        "Lead `LEAD-HIDDEN` no encontrado o sin permiso de lectura.",
         "applied": False,
     }
     assert not crm.touched.called

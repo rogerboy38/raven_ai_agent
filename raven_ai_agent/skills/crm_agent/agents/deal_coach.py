@@ -24,6 +24,13 @@ Match the language of the recent communications (English/Spanish).
 """
 
 
+# TASKS-501 F14: missing and unreadable answer one bilingual sentence
+NOT_READABLE = (
+    "⚠️ Opportunity `{name}` not found or not readable. / "
+    "Oportunidad `{name}` no encontrada o sin permiso de lectura."
+)
+
+
 class DealCoachAgent(CRMAgentBase):
     agent_name = "deal_coach"
 
@@ -33,7 +40,7 @@ class DealCoachAgent(CRMAgentBase):
         # and refused give the same sentence. Its Communications through
         # get_list (the author's permissions).
         if not agent_role.may("Opportunity", opportunity, "read"):
-            return f"⚠️ Opportunity `{opportunity}` not found or not readable."
+            return NOT_READABLE.format(name=opportunity)
 
         opp = frappe.get_doc("Opportunity", opportunity)
         comms = frappe.get_list(
