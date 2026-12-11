@@ -15,6 +15,17 @@ from .base import CRMAgentBase
 
 __all__ = ['FollowUpWriterAgent']
 
+# TASKS-501 G10: the answers shown to the author, in English and Spanish;
+# missing and unreadable give the same sentence.
+NEED_TARGET = (
+    "⚠️ I need an Opportunity or Lead id. Try: `draft follow-up for Opp-0042`. / "
+    "Necesito el id de una Oportunidad o Prospecto. Pruebe: `draft follow-up for Opp-0042`."
+)
+NOT_READABLE = (
+    "⚠️ Could not find `{target}` as an Opportunity or Lead you may read. / "
+    "No se encontró `{target}` como Oportunidad o Prospecto que pueda leer."
+)
+
 
 SYSTEM_PROMPT = """You are a senior B2B account manager.
 Write a concise, personalized follow-up email (or WhatsApp if requested).
@@ -36,11 +47,11 @@ class FollowUpWriterAgent(CRMAgentBase):
     def draft(self, target: str = "", query: str = "", channel: str = "email") -> str:
         target = (target or "").strip()
         if not target:
-            return "⚠️ I need an Opportunity or Lead id. Try: `draft follow-up for Opp-0042`."
+            return NEED_TARGET
 
         doctype, name = self._resolve_target(target)
         if not doctype:
-            return f"⚠️ Could not find `{target}` as an Opportunity or Lead you may read."
+            return NOT_READABLE.format(target=target)
 
         record = frappe.get_doc(doctype, name)
         history = self._load_history(doctype, name)
