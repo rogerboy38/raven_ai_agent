@@ -89,9 +89,10 @@ NOTHING_DONE = (
 )
 SUPERSEDED = (
     "Nothing has been changed, and this plan was not kept: you sent another "
-    "message here after this command. Send the command again to plan it. / "
-    "No se cambió nada y este plan no se guardó: envió otro mensaje aquí "
-    "después de este comando. Envíe el comando de nuevo para planearlo."
+    "message here after this command, or it waited too long to run. Send the "
+    "command again to plan it. / No se cambió nada y este plan no se guardó: "
+    "envió otro mensaje aquí después de este comando, o esperó demasiado para "
+    "ejecutarse. Envíe el comando de nuevo para planearlo."
 )
 CONFIRM_HINT = (
     "Nothing has been changed yet. To go ahead, answer `confirm` (or send the "
@@ -316,13 +317,17 @@ def note_message(user, channel, message_name) -> None:
 def _superseded(scope) -> bool:
     """True when the scope runs a Raven Message and the author has sent a
     later one in this channel (TASKS-501 G4: a queued V2 job must not store
-    a plan after the author's next message has gone by)."""
+    a plan after the author's next message has gone by).
+
+    TASKS-501 H5: fail closed. With no note at all (it expired after
+    PENDING_TTL, or was never written) the scope's message cannot be shown
+    to be the latest, so the plan is not kept."""
     if not scope.message:
         return False
     last = _cache().get_value(_LAST_KEY.format(user=scope.user, channel=scope.channel))
     if isinstance(last, bytes):
         last = last.decode()
-    return bool(last) and last != scope.message
+    return not last or last != scope.message
 
 
 def _forget_if_ours(key, message) -> None:

@@ -122,8 +122,14 @@ def v2(w, monkeypatch):
 
     monkeypatch.setattr(dispatcher, "route", route)
 
+    names = iter(range(1, 1000))
+
     def say(text, bot="iot_sensor_bot"):
-        pipeline_v2.process_command(request_id="R", message_name="M", channel_id="CH-1", query=text,
+        # TASKS-501 H5: as the Raven hook does, each message (its own name)
+        # is noted as the author's latest before its job runs
+        name = f"M-{next(names)}"
+        _cg().note_message(AUTHOR, "CH-1", name)
+        pipeline_v2.process_command(request_id="R", message_name=name, channel_id="CH-1", query=text,
                                     user=AUTHOR, bot_name=bot)
         return replies[-1]
 
