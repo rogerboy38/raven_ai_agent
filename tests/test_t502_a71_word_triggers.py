@@ -14,7 +14,6 @@ DB-free; no provider, no socket.
 """
 
 import os
-import sys
 import types
 from unittest.mock import MagicMock
 
@@ -150,8 +149,14 @@ def test_the_rule_on_one_trigger_word(fw):
 
     s = S()
     assert s.can_handle("stock of item 0302") == (False, 0.0)  # one word, a document
-    assert s.can_handle("stock movements of item 0302") == (True, fw.TRIGGER_SCORE)  # two words
-    assert s.can_handle("kardex 12 of item 0302") == (True, fw.PATTERN_SCORE)  # a pattern
+    assert s.can_handle("stock movements of item 0302") == (
+        True,
+        fw.TRIGGER_SCORE,
+    )  # two words
+    assert s.can_handle("kardex 12 of item 0302") == (
+        True,
+        fw.PATTERN_SCORE,
+    )  # a pattern
     assert s.can_handle("movement today") == (True, fw.TRIGGER_SCORE)  # no document
     assert s.can_handle("stock today") == (False, 0.0)  # "stock" itself names stock
 
@@ -197,14 +202,19 @@ def test_a_declining_skill_leaves_offered_declined(fw, monkeypatch):
     router = fw.SkillRouter.__new__(fw.SkillRouter)
     router.registry = reg
     router._skill_instances = {}
-    router._learner = types.SimpleNamespace(get_confidence_boost=lambda q, n: 0.0, record=lambda *a, **k: None)
+    router._learner = types.SimpleNamespace(
+        get_confidence_boost=lambda q, n: 0.0, record=lambda *a, **k: None
+    )
     router.declined = []
     monkeypatch.setattr(router, "_get_or_create_skill", lambda n: classes[n]())
     with route_trace.trace() as t:
         assert router.route("zebra crossing") is None
         lines = route_trace.lines(t)
     assert sorted(router.declined) == ["boom-501", "decl-501"]
-    assert sorted(lines) == ["offered: boom-501, declined", "offered: decl-501, declined"]
+    assert sorted(lines) == [
+        "offered: boom-501, declined",
+        "offered: decl-501, declined",
+    ]
     assert "secret" not in "\n".join(lines) and "zebra" not in "\n".join(lines)
 
 
@@ -230,8 +240,15 @@ def test_the_v1_router_uses_the_same_rules(fw, skills, monkeypatch):
     r.skills = {s.name: s for s in skills.values()}
     called = []
     for s in r.skills.values():
-        monkeypatch.setattr(s, "handle", lambda q, c=None, _n=s.name: called.append(_n) or {"handled": True})
-    assert r.route(OWNER) is None or called[-1] not in ("iot_motion", "iot_sensor_manager")
+        monkeypatch.setattr(
+            s,
+            "handle",
+            lambda q, c=None, _n=s.name: called.append(_n) or {"handled": True},
+        )
+    assert r.route(OWNER) is None or called[-1] not in (
+        "iot_motion",
+        "iot_sensor_manager",
+    )
     assert not r.can_handle("lots near expiry, detected yesterday")
     assert v1._score(skills["iot_motion"], "any motion in L1") > 0
     assert v1._score(skills["iot_motion"], "stock movements of item 0302") == 0
