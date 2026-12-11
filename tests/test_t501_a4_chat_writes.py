@@ -371,7 +371,7 @@ def test_run_plans_then_acts_on_the_prefix(w, monkeypatch):
     out = chat(agent.process_command, f"run {SO} skip 1,2")
     assert "Plan" in out and not m["run_full_cycle"].called and pending(w)
     chat(agent.process_command, f"!run {SO} skip 1,2")
-    m["run_full_cycle"].assert_called_once_with(SO, mfg_bom=None, sales_bom=None, skip_steps=[1, 2])
+    m["run_full_cycle"].assert_called_once_with(SO, mfg_bom=None, sales_bom=None, skip_steps=[1, 2], lot=None)
 
 
 def test_run_without_a_step_right_is_refused(w, monkeypatch):

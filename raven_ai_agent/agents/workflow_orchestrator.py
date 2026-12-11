@@ -55,7 +55,7 @@ class WorkflowOrchestrator:
     # ========== FULL CYCLE EXECUTION ==========
 
     def run_full_cycle(self, so_name: str, mfg_bom: str = None,
-                       sales_bom: str = None, skip_steps: List[int] = None) -> Dict:
+                       sales_bom: str = None, skip_steps: List[int] = None, lot: str = None) -> Dict:
         """Execute the complete 8-step workflow for a Sales Order.
         
         This is the master function that chains all steps. It validates
@@ -94,6 +94,14 @@ class WorkflowOrchestrator:
         item_code = item.item_code
         qty = item.qty
 
+        # TASKS-501 F8: by chat, a lot-tracked item is finished only into a
+        # named, existing lot of that item: refused here, before step 1, so
+        # no Work Order is made and no stock moves before the refusal.
+        try:
+            self._require_cycle_lot(item_code, skip_steps, lot)
+        except chat_guard.ChatRefused as refused:
+            return {"success": False, "error": str(refused), "message": str(refused)}
+
         # Resolve BOMs
         if not sales_bom:
             sales_bom = frappe.db.get_value("BOM",
@@ -116,7 +124,7 @@ class WorkflowOrchestrator:
 
         # ---- Step 2: Stock Entry (Manufacture) ----
         if 2 not in skip_steps and pipeline_state.get("mfg_wo"):
-            step_result = self._step_2_manufacture(pipeline_state["mfg_wo"])
+            step_result = self._step_2_manufacture(pipeline_state["mfg_wo"], lot=lot)
             results.append(step_result)
             if not step_result["success"]:
                 pipeline_state["errors"].append(step_result)
@@ -148,7 +156,7 @@ class WorkflowOrchestrator:
 
         # ---- Step 5: Stock Entry (Manufacture for Sales) ----
         if 5 not in skip_steps and pipeline_state.get("sales_wo"):
-            step_result = self._step_5_manufacture_sales(pipeline_state["sales_wo"])
+            step_result = self._step_5_manufacture_sales(pipeline_state["sales_wo"], lot=lot)
             results.append(step_result)
             if not step_result["success"]:
                 pipeline_state["errors"].append(step_result)
@@ -191,6 +199,22 @@ class WorkflowOrchestrator:
 
         return self._build_pipeline_response(results, pipeline_state)
 
+    @staticmethod
+    def _require_cycle_lot(item_code, skip_steps, lot) -> None:
+        """TASKS-501 F8: in chat, when a manufacture step (2 or 5) runs and the
+        item is lot-tracked, the lot must be named and be an existing lot of
+        that item the author may read; else ChatRefused (LOT_NEEDED or the lot
+        sentences). Outside chat nothing changes."""
+        if chat_guard.current() is None:
+            return
+        if not ({2, 5} - set(skip_steps or [])):
+            return
+        if not frappe.db.get_value("Item", item_code, "has_batch_no"):
+            return
+        if not lot:
+            raise chat_guard.ChatRefused(chat_guard.LOT_NEEDED)
+        chat_guard.require_lot(lot, item_code)
+
     # ========== INDIVIDUAL STEP IMPLEMENTATIONS ==========
 
     def _step_1_create_mfg_wo(self, item_code, qty, mfg_bom, so) -> Dict:
@@ -213,7 +237,7 @@ class WorkflowOrchestrator:
         except Exception as e:
             return {"step": 1, "success": False, "error": str(e)}
 
-    def _step_2_manufacture(self, wo_name) -> Dict:
+    def _step_2_manufacture(self, wo_name, lot: str = None) -> Dict:
         """Step 2: Submit WO + Material Transfer + Manufacture"""
         try:
             from raven_ai_agent.agents.manufacturing_agent import ManufacturingAgent
@@ -230,8 +254,8 @@ class WorkflowOrchestrator:
             transfer_result = mfg.create_material_transfer(wo_name)
             # Transfer might already be done — that's OK
 
-            # Create manufacture stock entry
-            result = mfg.create_stock_entry_manufacture(wo_name)
+            # Create manufacture stock entry (TASKS-501 F8: into the named lot)
+            result = mfg.create_stock_entry_manufacture(wo_name, lot=lot)
             result["step"] = 2
             return result
         except Exception as e:
@@ -279,7 +303,7 @@ class WorkflowOrchestrator:
         except Exception as e:
             return {"step": 4, "success": False, "error": str(e)}
 
-    def _step_5_manufacture_sales(self, wo_name) -> Dict:
+    def _step_5_manufacture_sales(self, wo_name, lot: str = None) -> Dict:
         """Step 5: Submit + Manufacture for sales WO (labeling)"""
         try:
             from raven_ai_agent.agents.manufacturing_agent import ManufacturingAgent
@@ -287,7 +311,7 @@ class WorkflowOrchestrator:
 
             submit_result = mfg.submit_work_order(wo_name)
             transfer_result = mfg.create_material_transfer(wo_name)
-            result = mfg.create_stock_entry_manufacture(wo_name)
+            result = mfg.create_stock_entry_manufacture(wo_name, lot=lot)
             result["step"] = 5
             return result
         except Exception as e:
@@ -709,9 +733,10 @@ class WorkflowOrchestrator:
 
     # ========== MAIN COMMAND HANDLER ==========
 
-    _SO = r"(?P<so>(?:SO-|SAL-ORD-)\S+(?: (?!mfg|sales|skip|dry|--dry)\S+)*?)"
+    _SO = r"(?P<so>(?:SO-|SAL-ORD-)\S+(?: (?!mfg|sales|skip|dry|--dry|lot\b|lote\b)\S+)*?)"
     _OPTS = (r"(?: mfg[_-]?bom (?P<mfg>BOM-\S+))?(?: sales[_-]?bom (?P<sales>BOM-\S+))?"
-             r"(?: skip \[?(?P<skip>\d(?:[, ]+\d)*)\]?)?")
+             r"(?: skip \[?(?P<skip>\d(?:[, ]+\d)*)\]?)?"
+             r"(?: (?:lot|lote) (?P<lot>\S+))?")  # TASKS-501 F8
     WRITE_GRAMMAR = (
         ("dry_run", r"dry run " + _SO + _OPTS),
         ("run", r"run(?: full cycle| pipeline)? " + _SO + _OPTS + r"(?P<dry> --dry-run| dry run)?"),
@@ -770,6 +795,15 @@ class WorkflowOrchestrator:
         for bom in (mfg, sales):
             if bom:
                 chat_guard.require("BOM", "read", bom)
+        lot = m.group("lot")
+        # TASKS-501 F8: a lot-tracked item needs its lot named, checked at the
+        # plan, before any step runs (no Work Order, no stock moved first)
+        try:
+            so_items = frappe.get_doc("Sales Order", so).items or []
+        except frappe.DoesNotExistError:
+            raise chat_guard.ChatRefused(chat_guard.sentence("Sales Order", "read"))
+        if so_items:
+            self._require_cycle_lot(so_items[0].item_code, skip, lot)
         plan = (f"Plan for Sales Order {so} (the full chain, in order) / Plan para la orden de venta {so}:\n"
                 + "\n".join(f"  {n}. {self.STEP_TEXT[n]}" for n in steps)
                 + "\n" + chat_guard.STAMPING_NOTE)
@@ -778,10 +812,12 @@ class WorkflowOrchestrator:
             return plan + ("\nDry run: nothing was done. / Simulación: no se hizo nada.")
         rights = [(dt, pt, None) for n in steps for dt, pt in self.STEP_RIGHTS[n]]
         canonical = f"run {so}" + (f" mfg-bom {mfg}" if mfg else "") + (
-            f" sales-bom {sales}" if sales else "") + (f" skip {','.join(map(str, skip))}" if skip else "")
+            f" sales-bom {sales}" if sales else "") + (f" skip {','.join(map(str, skip))}" if skip else "") + (
+            f" lot {lot}" if lot else "")
         return chat_guard.run(
-            confirmed, "run", {"so": so, "mfg": mfg, "sales": sales, "skip": skip}, canonical, plan, rights,
-            lambda: text(self.run_full_cycle(so, mfg_bom=mfg, sales_bom=sales, skip_steps=skip or None)))
+            confirmed, "run", {"so": so, "mfg": mfg, "sales": sales, "skip": skip, "lot": lot}, canonical, plan,
+            rights,
+            lambda: text(self.run_full_cycle(so, mfg_bom=mfg, sales_bom=sales, skip_steps=skip or None, lot=lot)))
 
     @chat_guard.refusing
     def process_command(self, message: str) -> str:

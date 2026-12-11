@@ -205,7 +205,7 @@ class TestWorkflowOrchestrator(unittest.TestCase):
             orchestrator = WorkflowOrchestrator()
             result = orchestrator.process_command("@workflow run SO-001")
 
-            mock_run.assert_called_once_with("SO-001", mfg_bom=None, sales_bom=None, skip_steps=None)
+            mock_run.assert_called_once_with("SO-001", mfg_bom=None, sales_bom=None, skip_steps=None, lot=None)
             self.assertIn("completed", result)
 
     @pytest.mark.xfail(
