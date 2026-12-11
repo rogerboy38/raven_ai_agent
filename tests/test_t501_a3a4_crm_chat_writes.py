@@ -159,3 +159,20 @@ def test_outside_chat_the_writers_ask_nothing_new(w, monkeypatch):
     monkeypatch.setattr(chat_guard, "guard", spy)
     assert leads.create_lead_internal(lead_name="Someone Invented")["ok"] is True
     assert not spy.called
+
+
+@pytest.mark.parametrize(
+    "text,doctype",
+    [
+        ("move OPP-0001 to Lost", "Opportunity"),
+        ("new lead Someone Invented at Firm Invented", "Lead"),
+        ("new opportunity Deal for Customer Invented", "Opportunity"),
+    ],
+)
+def test_no_plan_is_shown_or_kept_without_the_right(w, text, doctype):
+    """The right is asked before the plan: an author who may not write gets
+    the refusal, not a plan, and no pending entry is kept."""
+    w.add("Opportunity", "OPP-0001", status="Open")
+    out = _chat(text)
+    assert out["response"].startswith("🚫 ") and doctype in out["response"]
+    assert _pending(w) is None and w.writes == []
