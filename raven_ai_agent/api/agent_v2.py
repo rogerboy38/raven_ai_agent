@@ -555,8 +555,13 @@ class RaymondLucyAgentV2:
 
 # API Endpoints
 
-# TASKS-501 F1: the chat channel and route of the two whitelisted V2 entries
+# TASKS-501 F1: the chat channel of the two whitelisted V2 entries; G3: each
+# entry has its own route, so a plan made through one is confirmed only
+# through that one (both share the channel, so any other message of the
+# caller on either entry drops the plan).
 API_V2 = "api-v2"
+API_V2_PROCESS = "api-v2:process"
+API_V2_SKILL = "api-v2:skill"
 
 @frappe.whitelist()
 @retry.one_episode  # TASKS-490 review 4
@@ -584,10 +589,10 @@ def process_message_v2(message: str, conversation_history: str = None, provider:
 
     # TASKS-501 F1: a command given here is a chat command of the caller, as
     # on V1 ``process_message``: the same rights, grammar and confirmation
-    # (channel and route "api-v2"; a bare confirmation replays the caller's
-    # pending command of this route, and only that).
-    with chat_guard.chat_scope(user, API_V2, API_V2):
-        message, _pending, reply = chat_guard.entry(user, API_V2, API_V2, message)
+    # (channel "api-v2", route "api-v2:process" (G3); a bare confirmation
+    # replays the caller's pending command of this route, and only that).
+    with chat_guard.chat_scope(user, API_V2, API_V2_PROCESS):
+        message, _pending, reply = chat_guard.entry(user, API_V2, API_V2_PROCESS, message)
         if reply is not None:
             return {"success": True, "response": reply}
         return agent.process_query(message, history)
@@ -679,8 +684,8 @@ def route_to_skill(query: str) -> Dict:
         return ai_settings.unreadable_api_response(exc)
 
     # TASKS-501 F1: the caller's chat scope, as process_message_v2.
-    with chat_guard.chat_scope(user, API_V2, API_V2):
-        query, _pending, reply = chat_guard.entry(user, API_V2, API_V2, query)
+    with chat_guard.chat_scope(user, API_V2, API_V2_SKILL):
+        query, _pending, reply = chat_guard.entry(user, API_V2, API_V2_SKILL, query)
         if reply is not None:
             return {"success": True, "response": reply}
         result = agent.skill_router.route(query, context={"user": user})
