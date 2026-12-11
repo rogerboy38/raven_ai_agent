@@ -491,6 +491,16 @@ class TestSplits:
             # agent_role check)
             [entry_fn] = [n for n in defs[entry]]
             body = _body_after_docstring(entry_fn)
+            # TASKS-501 A3: a CRM tool then reads both switches and answers
+            # the off sentence (``off = ai_settings.crm_switched_off()`` and
+            # ``if off: return off``) before handing over
+            body = [
+                stmt
+                for stmt in body
+                if not ast.unparse(stmt).startswith(
+                    ("off = ai_settings.crm_switched_off()", "if off:\n    return off")
+                )
+            ]
             assert len(body) >= 2, entry
             for stmt in body[:-1]:
                 assert isinstance(stmt, ast.Expr), entry
@@ -735,6 +745,8 @@ class TestRoleHoldersPass:
         # TASKS-490 review 6: move_stage also asks write on the named
         # Opportunity; this caller may write it
         monkeypatch.setattr(opp.agent_role, "may", lambda *a: True)
+        # TASKS-501 A3: the CRM switches on
+        monkeypatch.setattr(opp.ai_settings, "crm_switched_off", lambda: None)
         r = opp.move_stage("OPP-1", "Wibble")
         assert r["ok"] is False and "Unknown status" in r["error"]
 
@@ -828,6 +840,8 @@ class TestInternalCallersWithoutTheRole:
             "list_open_opportunities_internal",
             lambda **kw: seen.append(kw) or [],
         )
+        # TASKS-501 A3: the CRM switches on
+        monkeypatch.setattr(skill_mod.ai_settings, "crm_off_sentence", lambda: None)
         out = skill_mod.CRMAgentSkill().handle("show pipeline")
         assert out["intent"] == "pipeline_list" and seen == [{"limit": 20}]
         assert "get_roles" not in reads
