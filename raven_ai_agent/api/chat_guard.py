@@ -288,6 +288,25 @@ def _forget(key):
         pass
 
 
+def without_mentions(text) -> str:
+    """The text without its leading @mentions (as ``fullmatch`` reads it)."""
+    return re.sub(r"^(?:@[\w-]+\s+)+", "", (text or "").strip())
+
+
+def entry(user, channel, route, message):
+    """At a chat entry, before routing (TASKS-501 F1). Returns
+    ``(message, pending, reply)``: a bare confirmation becomes the pending
+    command of this author, channel and route (with the prefix), or, with
+    none, ``reply`` is ``NOTHING_TO_CONFIRM``; any other message is routed
+    unchanged."""
+    if is_bare_confirm(without_mentions(message)):
+        pending = take(user, channel, route)
+        if pending is None:
+            return None, None, NOTHING_TO_CONFIRM
+        return CONFIRM_PREFIX + pending["canonical"], pending, None
+    return message, None, None
+
+
 def gate(confirmed: bool, command: str, args: dict, canonical: str, plan: str):
     """Before a command writes. Returns None when it may go ahead (outside
     chat, or confirmed: the scope is marked confirmed), else the reply to

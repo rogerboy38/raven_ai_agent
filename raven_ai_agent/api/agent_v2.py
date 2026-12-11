@@ -5,6 +5,7 @@ and auto-learning skill system.
 """
 
 from raven_ai_agent.api import reply_labels  # TASKS-502 A7.3
+from raven_ai_agent.api import chat_guard  # TASKS-501 F1
 import frappe
 from raven_ai_agent.api import agent_role
 from raven_ai_agent.api.app_log import app_logger  # TASKS-475e ruling 6
@@ -554,6 +555,9 @@ class RaymondLucyAgentV2:
 
 # API Endpoints
 
+# TASKS-501 F1: the chat channel and route of the two whitelisted V2 entries
+API_V2 = "api-v2"
+
 @frappe.whitelist()
 @retry.one_episode  # TASKS-490 review 4
 def process_message_v2(message: str, conversation_history: str = None, provider: str = None) -> Dict:
@@ -577,8 +581,16 @@ def process_message_v2(message: str, conversation_history: str = None, provider:
         return ai_settings.unreadable_api_response(exc)
     
     history = json.loads(conversation_history) if conversation_history else []
-    
-    return agent.process_query(message, history)
+
+    # TASKS-501 F1: a command given here is a chat command of the caller, as
+    # on V1 ``process_message``: the same rights, grammar and confirmation
+    # (channel and route "api-v2"; a bare confirmation replays the caller's
+    # pending command of this route, and only that).
+    with chat_guard.chat_scope(user, API_V2, API_V2):
+        message, _pending, reply = chat_guard.entry(user, API_V2, API_V2, message)
+        if reply is not None:
+            return {"success": True, "response": reply}
+        return agent.process_query(message, history)
 
 
 @frappe.whitelist()
@@ -666,7 +678,12 @@ def route_to_skill(query: str) -> Dict:
     except ai_settings.AISettingsUnavailable as exc:  # TASKS-472 E.4
         return ai_settings.unreadable_api_response(exc)
 
-    result = agent.skill_router.route(query, context={"user": user})
+    # TASKS-501 F1: the caller's chat scope, as process_message_v2.
+    with chat_guard.chat_scope(user, API_V2, API_V2):
+        query, _pending, reply = chat_guard.entry(user, API_V2, API_V2, query)
+        if reply is not None:
+            return {"success": True, "response": reply}
+        result = agent.skill_router.route(query, context={"user": user})
     
     if result and result.get("handled"):
         return {
