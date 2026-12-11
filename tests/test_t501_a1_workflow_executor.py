@@ -420,3 +420,14 @@ def test_a_failing_permission_check_is_a_refusal(w):
         chat_guard.require("Quotation", "read", QTN)
     assert str(e.value) == _sentence("read", "Quotation")
     assert chat_guard.may("Quotation", "read", "") is False
+
+
+def test_a_truthy_non_true_permission_answer_is_no_right(w, monkeypatch):
+    # TASKS-501 mutation follow-up: only ``True`` from has_permission grants
+    import frappe
+    from unittest.mock import MagicMock
+
+    from raven_ai_agent.api import chat_guard
+
+    monkeypatch.setattr(frappe, "has_permission", MagicMock(return_value=MagicMock()), raising=False)
+    assert chat_guard.may("Sales Order", "read", "SO-1") is False

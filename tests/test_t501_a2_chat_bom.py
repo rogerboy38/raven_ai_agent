@@ -220,3 +220,24 @@ def test_create_bom_for_batch_checks_what_its_body_finds(w, monkeypatch, found):
         bc._CheckedBOMCreatorAgent().create_bom_for_batch("LOT-1")
     assert "HIDDEN" not in str(e.value)
     assert w.writes == []
+
+
+# ------------------------------------- mutation follow-ups (TASKS-501 A2) ----
+
+def test_fallback_needs_read_on_the_named_tds(w, monkeypatch):
+    from raven_ai_agent.agents import bom_creator_agent as bc
+
+    agent = MagicMock()
+    monkeypatch.setattr(bc, "_CheckedBOMCreatorAgent", agent)
+    w.allow("BOM Creator", "create")
+    out = _in_chat(_skill().handle, "!create bom from tds TDS-1")
+    assert out["response"] == "🚫 " + _s("read", "TDS Product Specification") and agent.call_count == 0
+
+
+def test_bom_inspect_needs_read(w, monkeypatch):
+    from raven_ai_agent.api import bom_fixer
+
+    details = MagicMock(return_value={"success": True, "message": "secret rows"})
+    monkeypatch.setattr(bom_fixer, "get_bom_details", details, raising=False)
+    out = _in_chat(_skill().handle, "bom inspect BOM-0302-001")
+    assert "secret rows" not in out["response"] and details.call_count == 0

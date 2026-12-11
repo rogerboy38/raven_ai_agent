@@ -676,3 +676,40 @@ def test_the_pre_processor_runs_its_skills_inside_the_chat_scope():
     assert 'with chat_guard.chat_scope(doc.owner, doc.channel_id, "pre:coa"):' in src
     assert 'with chat_guard.chat_scope(doc.owner, doc.channel_id, "pre:dqs"):' in src
     assert r"\bscan\s+migration\b" in src
+
+
+# ------------------------------------- mutation follow-ups (TASKS-501 A4) ----
+
+@pytest.mark.parametrize("confirmed,auto_fix", [(False, False), (True, True)])
+def test_fix_bom_writes_only_when_confirmed(w, monkeypatch, confirmed, auto_fix):
+    from raven_ai_agent.api import bom_fixer
+    from raven_ai_agent.api.handlers.bom import BOMMixin
+
+    for p in ("write", "submit", "cancel", "create"):
+        w.allow("BOM", p)
+    seen = MagicMock(return_value={"label_code": "L", "label_exists": True, "boms_found": [],
+                                   "boms_fixed": [], "boms_skipped": [], "errors": []})
+    monkeypatch.setattr(bom_fixer, "check_and_fix_item", seen)
+    with _cg().chat_scope(AUTHOR, "CH-1", "bot", bot=None) as scope:
+        scope.confirmed = confirmed
+        BOMMixin()._handle_bom_commands("fix bom for 0302", "fix bom for 0302", is_confirm=confirmed)
+    seen.assert_called_once_with("0302", auto_fix=auto_fix)
+
+
+def test_payment_entry_insert_asks_create_at_the_write(w, monkeypatch):
+    from t501_fakes import fake_module
+
+    w.add("Sales Invoice", SI, docstatus=1, outstanding_amount=100, customer="CUST-1", company="C",
+          currency="MXN", conversion_rate=1)
+    w.allow("Sales Invoice", "read", SI)
+    w.db.sql.return_value = []
+    pe = MagicMock(references=[])
+    fake_module(monkeypatch, "erpnext.accounts.doctype.payment_entry.payment_entry",
+                make_payment_entry=MagicMock(return_value=pe), get_payment_entry=MagicMock(return_value=pe))
+    with _cg().chat_scope(AUTHOR, "CH-1", "bot", bot=None) as scope:
+        scope.confirmed = True
+        try:
+            _pay().create_payment_entry(SI)
+        except _cg().ChatRefused:
+            pass
+    assert not pe.insert.called
