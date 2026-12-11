@@ -14,8 +14,9 @@ import pytest
 
 from t501_fakes import AUTHOR, World
 
-ALL = [("TDS Product Specification", "read", "TDS-1"), ("BOM Creator", "create", None),
-       ("Item", "create", None), ("BOM", "create", None), ("BOM", "submit", None)]
+ALL = [("TDS Product Specification", "read", "TDS-1"), ("Item", "create", None),
+       ("Item", "write", None), ("BOM", "create", None), ("BOM", "write", None),
+       ("BOM", "submit", None)]  # TASKS-501 G1: write on Item and BOM, no BOM Creator
 
 
 @pytest.fixture()

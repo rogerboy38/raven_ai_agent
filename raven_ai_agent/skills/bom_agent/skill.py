@@ -31,14 +31,17 @@ from raven_ai_agent.skills.framework import SkillBase
 # TASKS-501 F2: what the amb_w_tds pipeline writes when confirmed, said in
 # its plan, and the one sentence when a right it needs is missing.
 PIPELINE_WRITES = (
-    "⚠️ Confirming runs the AI-BOM pipeline: it creates the missing Items and creates "
-    "and SUBMITS the BOMs (submitted, not drafts). / Al confirmar, el pipeline crea los "
-    "artículos que faltan y crea y VALIDA (submit) las listas de materiales."
+    "⚠️ Confirming runs the AI-BOM pipeline: it creates the missing Items, creates "
+    "and SUBMITS the BOMs (submitted, not drafts) and makes each new BOM its item's "
+    "default BOM (the item's other BOMs stop being default). / Al confirmar, el "
+    "pipeline crea los artículos que faltan, crea y VALIDA (submit) las listas de "
+    "materiales y hace de cada nueva lista la predeterminada de su artículo (las "
+    "demás listas del artículo dejan de serlo)."
 )
 PIPELINE_REFUSAL = (
-    "You may not run the AI-BOM pipeline: it needs read on the TDS and create on Item, "
-    "create and submit on BOM, create on BOM Creator. / No puede ejecutar el pipeline "
-    "AI-BOM: requiere leer la TDS y crear Item, crear y validar BOM, crear BOM Creator."
+    "You may not run the AI-BOM pipeline: it needs read on the TDS, create and write "
+    "on Item, create, write and submit on BOM. / No puede ejecutar el pipeline AI-BOM: "
+    "requiere leer la TDS, crear y modificar Item, crear, modificar y validar BOM."
 )
 FMIX_RE = re.compile(r"\b(FMIX-[\w-]+)\b", re.IGNORECASE)
 BOM_ID_RE = re.compile(r"\b(BOM-[\w./-]+)\b", re.IGNORECASE)
@@ -158,8 +161,8 @@ class BOMAgentSkill(SkillBase):
             # and inserts AND SUBMITS BOMs with permissions ignored on its side;
             # so before the pipeline call the author must hold read on the TDS
             # the request names (dry run included) and, for the real run,
-            # create on Item, create and submit on BOM and create on BOM
-            # Creator; else one refusal sentence, whichever is missing.
+            # create and write on Item, create, write and submit on BOM
+            # (TASKS-501 G1); else one refusal sentence, whichever is missing.
             self._require_pipeline_rights(request_text, writes=not dry_run)
             if not dry_run:
                 # TASKS-501 A2/A4: the rights first, then a confirmed command
@@ -497,8 +500,14 @@ class BOMAgentSkill(SkillBase):
         if m:
             needed.append(("TDS Product Specification", "read", m.group(1).strip().strip("'\"")))
         if writes:
-            needed += [("BOM Creator", "create", None), ("Item", "create", None),
-                       ("BOM", "create", None), ("BOM", "submit", None)]
+            # TASKS-501 G1: set_default_bom clears is_default on every BOM of
+            # the item and sets Item.default_bom, so write on Item and BOM too.
+            # The items are resolved inside the pipeline, not known before the
+            # run, so the rights are asked on the doctype. The pipeline makes
+            # no BOM Creator (the fallback path asks that create itself).
+            needed += [("Item", "create", None), ("Item", "write", None),
+                       ("BOM", "create", None), ("BOM", "write", None),
+                       ("BOM", "submit", None)]
         return all(chat_guard.may(dt, pt, doc) for dt, pt, doc in needed)
 
     @classmethod
