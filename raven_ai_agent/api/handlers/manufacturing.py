@@ -56,8 +56,17 @@ class ManufacturingMixin:
         # Show Work Orders
         if "show work order" in query_lower or "list work order" in query_lower or "mis ordenes" in query_lower:
             try:
+                # TASKS-502 A7.2 review: a Sales Order or item the message
+                # names is a filter
+                wo_filters = {"docstatus": ["<", 2]}
+                so_f = re.search(r'\b((?:SO|SAL-ORD)-[\w-]+)', query, re.IGNORECASE)
+                item_f = re.search(r'(?:item|for)\s+(?!SO-|SAL-ORD-)([A-Za-z0-9][\w.-]*\d[\w.-]*)', query, re.IGNORECASE)
+                if so_f:
+                    wo_filters["sales_order"] = ["like", f"{so_f.group(1)}%"]
+                if item_f:
+                    wo_filters["production_item"] = item_f.group(1)
                 work_orders = frappe.get_list("Work Order",
-                    filters={"docstatus": ["<", 2]},
+                    filters=wo_filters,
                     fields=["name", "production_item", "qty", "produced_qty", "status", "planned_start_date"],
                     order_by="modified desc",
                     limit=20
@@ -435,8 +444,13 @@ class ManufacturingMixin:
         # BOM Cost Report
         if "bom cost" in query_lower or "cost report" in query_lower or "costo bom" in query_lower:
             try:
+                # TASKS-502 A7.2 review: the item the message names is a filter
+                bom_item = re.search(r'(?:for|item)\s+([A-Za-z0-9][\w.-]*\d[\w.-]*)', query, re.IGNORECASE)
+                bom_filters = {"is_active": 1, "is_default": 1}
+                if bom_item:
+                    bom_filters["item"] = bom_item.group(1)
                 boms = frappe.get_list("BOM",
-                    filters={"is_active": 1, "is_default": 1},
+                    filters=bom_filters,
                     fields=["name", "item", "total_cost", "operating_cost", "raw_material_cost"],
                     limit=10
                 )
@@ -622,35 +636,23 @@ class ManufacturingMixin:
             except Exception as e:
                 return {"success": False, "error": str(e)}
         
-        # Check Stock Ledger Impact
-        if ("stock ledger" in query_lower or "stock balance" in query_lower) and ("check" in query_lower or "impact" in query_lower or "show" in query_lower):
+        # Stock Ledger (TASKS-502 A7.2): the item, the period and the
+        # warehouse the message names, with the author's read rights; a
+        # filter it cannot honour is said, and nothing is listed instead.
+        from raven_ai_agent.api import stock_ledger_chat
+        if stock_ledger_chat.is_ledger_request(query_lower):
             try:
-                warehouse = "FG to Sell Warehouse - AMB-W"
-                warehouse_match = re.search(r'warehouse[:\s]+([^\n,]+)', query, re.IGNORECASE)
-                if warehouse_match:
-                    warehouse = warehouse_match.group(1).strip()
-                
-                ledger = frappe.get_list("Stock Ledger Entry",
-                    filters={"warehouse": warehouse},
-                    fields=["item_code", "actual_qty", "qty_after_transaction", "posting_date", "voucher_no"],
-                    order_by="posting_date desc",
-                    limit=15
-                )
-                
-                if ledger:
-                    ledger_list = [f"• **{l.item_code}**\n   Qty: {l.actual_qty:+.0f} → Balance: {l.qty_after_transaction:.0f}\n   {l.voucher_no}" for l in ledger]
-                    return {
-                        "success": True,
-                        "message": f"📈 **STOCK LEDGER - {warehouse}**\n\n" + "\n\n".join(ledger_list)
-                    }
-                return {"success": True, "message": f"No stock ledger entries found for {warehouse}"}
-            except Exception as e:
-                return {"success": False, "error": str(e)}
+                return stock_ledger_chat.stock_ledger(query)
+            except chat_guard.ChatRefused as refused:
+                return {"success": False, "error": str(refused)}
         
         # List Batches
         if "list batch" in query_lower or "show batch" in query_lower:
             try:
+                # TASKS-502 A7.2 review: the item the message names is a filter
+                batch_item = re.search(r'(?:for|item|de)\s+([A-Za-z0-9][\w.-]*\d[\w.-]*)', query, re.IGNORECASE)
                 batches = frappe.get_list("Batch",
+                    filters={"item": batch_item.group(1)} if batch_item else {},
                     fields=["name", "item", "batch_qty", "expiry_date", "creation"],
                     order_by="creation desc",
                     limit=20
