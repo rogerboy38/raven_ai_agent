@@ -10,7 +10,7 @@ import datetime as dt
 
 import pytest
 
-from t501_fakes import AUTHOR, World
+from t501_fakes import World
 
 TODAY = dt.date(2026, 12, 11)
 
@@ -55,6 +55,9 @@ def test_item_and_this_month_are_applied_and_grouped_by_warehouse(w):
     assert kw["limit_page_length"] == _l().ROW_CAP + 1
     assert out["exact"] is True and out["message"].index("**WH-1**") < out["message"].index("**WH-2**")
     assert "every warehouse you may read" in out["message"]
+    # each line shows its own row (not the last row read)
+    assert "DN-1" in out["message"].split("**WH-2**")[0] and "SE-1" in out["message"].split("**WH-2**")[1]
+    assert "SE-1" not in out["message"].split("**WH-2**")[0]
 
 
 @pytest.mark.parametrize("text,frm,to", [

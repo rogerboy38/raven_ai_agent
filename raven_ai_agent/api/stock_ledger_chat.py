@@ -1,7 +1,6 @@
 """TASKS-502 A7.2: the stock ledger read by chat answers what was asked, or
 says which filter it cannot honour and lists nothing in its place."""
 
-import calendar
 import datetime as _dt
 import re
 from typing import Dict, List, Optional
@@ -11,6 +10,8 @@ import frappe
 from raven_ai_agent.api import chat_guard
 
 ROW_CAP = 50
+_FIELDS = ["item_code", "warehouse", "posting_date", "actual_qty", "qty_after_transaction",
+           "voucher_type", "voucher_no"]
 
 TRIGGER = ("stock ledger", "stock balance", "kardex", "movimientos de inventario", "libro de inventario")
 
@@ -148,8 +149,7 @@ def stock_ledger(text: str, today: Optional[_dt.date] = None) -> Dict:
     rows = frappe.get_list(
         "Stock Ledger Entry",
         filters=filters,
-        fields=["item_code", "warehouse", "posting_date", "actual_qty", "qty_after_transaction",
-                "voucher_type", "voucher_no"],
+        fields=_FIELDS,
         order_by="posting_date desc, posting_time desc, creation desc",
         limit_page_length=ROW_CAP + 1,
     ) or []
@@ -167,8 +167,8 @@ def stock_ledger(text: str, today: Optional[_dt.date] = None) -> Dict:
                 "message": "\n".join(head + ["", "No entries. / Sin movimientos."])}
     by_wh: Dict[str, list] = {}
     for r in rows:
-        g = (lambda k: r.get(k) if isinstance(r, dict) else getattr(r, k, None))
-        by_wh.setdefault(g("warehouse") or "-", []).append(g)
+        row = r if isinstance(r, dict) else {k: getattr(r, k, None) for k in _FIELDS}
+        by_wh.setdefault(row.get("warehouse") or "-", []).append(row.get)
     body = []
     for wh in sorted(by_wh):
         body.append(f"\n**{wh}**")

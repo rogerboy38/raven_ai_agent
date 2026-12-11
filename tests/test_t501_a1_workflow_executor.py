@@ -378,8 +378,6 @@ def test_pending_expires(w, monkeypatch):
 
 
 def test_pending_holds_no_message_text(w):
-    from raven_ai_agent.api import chat_guard
-
     _rights_for_so_from_qtn(w)
     _route(f"Sales   Order FROM {QTN}")
     raw = w.cache.data[f"raven_chat_pending:{AUTHOR}:CH-1"]
