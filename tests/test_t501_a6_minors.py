@@ -98,7 +98,7 @@ def test_the_package_has_no_unsafe_error_log_row():
     "name,shape",
     [
         ("SO-ANY-WORDS-A-USER-TYPES", "-"),
-        ("SO-00752-LEGOSAN", "SO-00752"),
+        ("SO-00752-ACME", "SO-00752"),
         ("SO-00752", "SO-00752"),
         ("sal-qtn-2024-00783", "SAL-QTN-2024-00783"),
         ("SAL-QTN-2024-00783-1", "SAL-QTN-2024-00783-1"),
