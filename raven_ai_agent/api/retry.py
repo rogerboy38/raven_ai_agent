@@ -60,13 +60,46 @@ attempt, whatever the clock says; after that, once the episode's deadline
 has passed, no attempt starts (a later ``call`` in a spent episode raises
 ``BudgetSpent`` at once; a retry needs ``MIN_ATTEMPT_BUDGET`` left after its
 backoff), and a fallback provider is asked only with ``MIN_ATTEMPT_BUDGET``
-left (``require_room``). A name lookup runs before the connect timeout starts and
-is not bounded by it; the budget is set so that the worst case stays under
-the web limit (``LOOKUP_ALLOWANCE``): the last attempt starts before the
-deadline and ends by deadline + its lookup + its connect, i.e. at most
-REQUEST_BUDGET + LOOKUP_ALLOWANCE + CONNECT_TIMEOUT = 105 s < 120 s.
+left (``require_room``).
 ``call(..., retryable=)`` lets a caller narrow what is retried (the relay:
 no TLS failure, see ``openai_webhook.relay_retryable``).
+
+TASKS-501 A6 (VM3 minor 4): the name lookup and the number of addresses.
+A name lookup runs before the connect timeout starts and is not bounded by
+it; the resolver's defaults (glibc: ``timeout:5``, ``attempts:2``, at most
+three name servers) let one lookup take 5 s x 2 x 3 = 30 s. And the connect
+timeout applies to EACH address the name resolves to (the standard
+library's ``create_connection``, httpx and requests all try the addresses
+one after the other). So, inside an episode, every name lookup of the
+thread goes through ``bounded_getaddrinfo`` (installed on the first
+``call``; outside an episode it is the plain lookup): it waits at most
+``LOOKUP_TIMEOUT`` for the resolver (then ``LookupTimedOut``, a
+``socket.gaierror``: cause ``dns``, retried like any lookup failure) and
+hands back at most ``MAX_ADDRESSES`` addresses. The TLS handshake runs
+under the connect timeout too (httpcore's ``start_tls`` and urllib3's
+socket both take it). The last attempt of a web request starts before the
+deadline with r seconds left; each phase is then bounded by min(5 s, r)
+and the read by r, so it ends by:
+
+=====================================  ===========  =====================
+term                                   with bound   resolver alone
+=====================================  ===========  =====================
+start of the last attempt (budget)        90 s          90 s
+name lookup                               10 s          30 s (3 x 5 s x 2)
+connect: addresses x 5 s                  10 s (2)      10 s (2), +5 s each
+TLS handshake (connect limit)              5 s           5 s
+**end, at most**                       **115 s**       135 s
+web limit (``WEB_LIMIT``)                 120 s         120 s
+=====================================  ===========  =====================
+
+i.e. REQUEST_BUDGET + LOOKUP_TIMEOUT + (MAX_ADDRESSES + 1) x CONNECT_TIMEOUT
+= 115 s < 120 s (the read phase of the last attempt is inside its r). A
+resolver thread that outlives its wait finishes on its own (a daemon
+thread); its answer is dropped.
+
+TASKS-501 A6 (VM3 minor 5): ``BudgetSpent`` is not a timeout: no provider
+was asked. Its status word is ``budget spent`` (``llm_call.classify``), its
+cause word ``budget``, and it is never retried.
 """
 
 import contextlib
@@ -74,6 +107,7 @@ import contextvars
 import errno
 import functools
 import socket
+import threading
 import time
 
 DEFAULT_RETRIES = 3
@@ -84,10 +118,17 @@ MIN_ATTEMPT_BUDGET = 15.0
 REQUEST_BUDGET = 90.0
 JOB_BUDGET = 240.0
 SETTINGS_FIELD = "provider_retries"
-# TASKS-493 A8: the slow name lookup the worst-case bound allows for (a
-# resolver that times out once: 5 s x 2 tries); Frappe's web limit is 120 s.
-LOOKUP_ALLOWANCE = 10.0
-WEB_LIMIT = 120.0
+# TASKS-501 A6 (minor 4): our own bound on one name lookup inside an
+# episode, and the addresses a connect may try (see the module docstring).
+LOOKUP_TIMEOUT = 10.0
+MAX_ADDRESSES = 2
+# TASKS-493 A8's name for the lookup term of the bound (now our own timeout).
+LOOKUP_ALLOWANCE = LOOKUP_TIMEOUT
+# The resolver's defaults (glibc resolv.conf: timeout 5 s, 2 attempts, at
+# most 3 name servers): one lookup, unbounded, takes up to 30 s.
+RESOLVER_TIMEOUT, RESOLVER_ATTEMPTS, RESOLVER_SERVERS = 5.0, 2, 3
+WEB_LIMIT = 120.0  # Frappe's web request limit (gunicorn timeout, 120 s)
+WORST_CASE = REQUEST_BUDGET + LOOKUP_TIMEOUT + (MAX_ADDRESSES + 1) * CONNECT_TIMEOUT
 
 PROGRESS_TEXT = "Retrying {k} of {n}… / Reintentando {k} de {n}…"
 
@@ -189,6 +230,8 @@ def is_retryable(exc) -> bool:
     (it fails the same way again); its cause word stays ``tls``.
     """
     links = chain(exc)
+    if any(isinstance(e, BudgetSpent) for e in links):
+        return False  # TASKS-501 A6: no provider was asked; nothing to retry
     if any(_status_code(e) is not None for e in links):
         return False  # an HTTP answer
     if any(_names(e) & _CERTIFICATE for e in links):
@@ -208,13 +251,23 @@ def is_retryable(exc) -> bool:
     return any("APIConnectionError" in _names(e) for e in links)
 
 
-class BudgetSpent(TimeoutError):
-    """TASKS-493 A8: the episode has no room left for this attempt."""
+class BudgetSpent(Exception):
+    """TASKS-493 A8: the episode has no room left for this attempt.
+
+    TASKS-501 A6 (minor 5): not a ``TimeoutError`` (no provider was asked,
+    so nothing timed out): status ``budget spent``, cause ``budget``, never
+    retried."""
+
+
+class LookupTimedOut(socket.gaierror):
+    """TASKS-501 A6 (minor 4): the resolver gave no answer within
+    ``LOOKUP_TIMEOUT``. A ``gaierror`` (EAI_AGAIN): cause ``dns``, retried."""
 
 
 # TASKS-490 A6: the cause word of an Error Log row, a closed list. Chosen
 # from exception classes and errno numbers only, never from a message.
-CAUSES = ("dns", "refused", "tls", "unreachable", "timeout", "other")
+# TASKS-501 A6: ``budget`` for ``BudgetSpent``.
+CAUSES = ("dns", "refused", "tls", "unreachable", "timeout", "budget", "other")
 # TASKS-490 review 7: urllib3's LocationParseError (a bad URL) is "other".
 _DNS = {"gaierror", "herror", "NameResolutionError"}
 _TLS = {"SSLError", "CertificateError"}
@@ -241,6 +294,8 @@ def classify_cause(exc) -> str:
     ``ConnectTimeoutError``), tls, refused, unreachable, timeout; else
     other. Reads classes and ``errno`` only."""
     links = chain(exc)
+    if any(isinstance(e, BudgetSpent) for e in links):
+        return "budget"
     names = [_names(e) for e in links]
     errnos = [
         getattr(e, "errno", None) if isinstance(e, OSError) else None for e in links
@@ -433,6 +488,57 @@ def _tag(exc, attempts, retryable):
         pass
 
 
+def bounded_lookup(real, args, kwargs, timeout=None):
+    """TASKS-501 A6: ``real(*args, **kwargs)`` (a name lookup) waited for at
+    most ``timeout`` (``LOOKUP_TIMEOUT``) seconds; at most ``MAX_ADDRESSES``
+    addresses come back. No answer in time: ``LookupTimedOut``. The lookup
+    runs in a daemon thread, which ends on its own when the resolver does."""
+    wait = LOOKUP_TIMEOUT if timeout is None else timeout
+    box = {}
+
+    def run():
+        try:
+            box["value"] = real(*args, **kwargs)
+        except BaseException as exc:  # handed to the caller below
+            box["error"] = exc
+
+    worker = threading.Thread(target=run, name="raven-ai-lookup", daemon=True)
+    worker.start()
+    worker.join(wait)
+    if worker.is_alive():
+        raise LookupTimedOut(getattr(socket, "EAI_AGAIN", -3), "name lookup timed out")
+    if "error" in box:
+        raise box["error"]
+    value = box.get("value")
+    return list(value)[:MAX_ADDRESSES] if isinstance(value, (list, tuple)) else value
+
+
+# The lookup in place when this module was imported (the standard library's,
+# or whatever a server patched in before).
+_PLAIN_GETADDRINFO = socket.getaddrinfo
+_INSTALL_LOCK = threading.Lock()
+
+
+def bounded_getaddrinfo(*args, **kwargs):
+    """``socket.getaddrinfo`` once installed: inside an episode (this
+    thread's context) the bounded lookup, else the plain one."""
+    if _EPISODE.get() is None:
+        return _PLAIN_GETADDRINFO(*args, **kwargs)
+    return bounded_lookup(_PLAIN_GETADDRINFO, args, kwargs)
+
+
+def install_lookup_bound() -> bool:
+    """Put ``bounded_getaddrinfo`` in place of ``socket.getaddrinfo`` (the
+    standard library's ``create_connection``, httpx and urllib3 look it up
+    there at call time). Only over the lookup this module found at import:
+    a lookup someone else put there since (a test's fake) is left alone.
+    Idempotent; True when the bound is in place."""
+    with _INSTALL_LOCK:
+        if socket.getaddrinfo is _PLAIN_GETADDRINFO:
+            socket.getaddrinfo = bounded_getaddrinfo
+        return socket.getaddrinfo is bounded_getaddrinfo
+
+
 def call(fn, settings=None, retries=None, retryable=None):
     """``fn(attempt)`` until it answers, retrying only ``is_retryable``
     failures, within the episode's budget. The exception that ends it is
@@ -443,6 +549,7 @@ def call(fn, settings=None, retries=None, retryable=None):
     first attempt; a later call in an episode whose deadline has passed
     starts none (``BudgetSpent``)."""
     retryable_of = retryable or is_retryable
+    install_lookup_bound()  # TASKS-501 A6 (minor 4)
     if retries is None:
         retries = (
             retries_from((settings or {}).get(SETTINGS_FIELD))

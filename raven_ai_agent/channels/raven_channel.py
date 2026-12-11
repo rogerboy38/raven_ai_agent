@@ -59,7 +59,7 @@ class RavenOrchestrator:
             except frappe.DoesNotExistError:
                 error_rows.log_error(
                     title="RavenOrchestrator",
-                    message=f"Raven channel '{self.channel_name}' not found. Please create it first.",
+                    message="The Raven channel was not found. Please create it first.",  # TASKS-501 A6: no name
                 )
                 self._initialized = False
         return self._channel
@@ -425,7 +425,7 @@ class RavenOrchestrator:
                             "user_id": member,
                         }).insert(ignore_permissions=True)
                     except Exception as e:
-                        error_rows.log_error(title="RavenOrchestrator", message=f"Failed to add member {member}\n{error_rows.safe_trace(e)}")
+                        error_rows.log_error(title="RavenOrchestrator", message=f"Failed to add a member\n{error_rows.safe_trace(e)}")  # TASKS-501 A6: no user
             
             frappe.db.commit()
             

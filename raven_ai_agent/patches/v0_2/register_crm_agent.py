@@ -4,6 +4,7 @@ Patch — register crm_agent skill + create AI Agent Settings custom fields.
 Idempotent. Safe to re-run.
 """
 import frappe
+from raven_ai_agent.api import error_rows
 from frappe.custom.doctype.custom_field.custom_field import create_custom_fields
 
 
@@ -64,10 +65,9 @@ def execute():
         print("[crm_agent] AI Agent Settings — CRM custom fields ensured.")
     except Exception as e:
         # Don't break migration; log and continue.
-        frappe.log_error(
-            title="[crm_agent] custom field creation failed",
-            message=frappe.get_traceback(),
-        )
+        # TASKS-501 A6: the class and frames only (``safe_trace``), never the
+        # exception's text
+        error_rows.log_error(title="[crm_agent] custom field creation failed")
         print(f"[crm_agent] custom field creation warning: {type(e).__name__}")
 
     # 2. Skill registry row (if the AI Skill Registry DocType exists) ------
@@ -86,10 +86,7 @@ def execute():
                                       "crm-agent", force=True, merge=False)
                     print("[crm-agent] renamed legacy 'crm_agent' → 'crm-agent'.")
                 except Exception:
-                    frappe.log_error(
-                        title="[crm-agent] registry rename failed",
-                        message=frappe.get_traceback(),
-                    )
+                    error_rows.log_error(title="[crm-agent] registry rename failed")
 
             if not frappe.db.exists("AI Skill Registry", "crm-agent"):
                 frappe.get_doc({
@@ -110,10 +107,7 @@ def execute():
     except Exception:
         # Registry row is best-effort; skill is auto-discovered from the
         # filesystem regardless.
-        frappe.log_error(
-            title="[crm-agent] skill registry write failed",
-            message=frappe.get_traceback(),
-        )
+        error_rows.log_error(title="[crm-agent] skill registry write failed")
 
     # Also back-fill any historical audit-log rows from before the rename so
     # analytics don't see two skill names. Best-effort, swallows errors.

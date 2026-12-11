@@ -39,7 +39,9 @@ class CommandRouterMixin:
     # TASKS-501 A1/A4: the workflow commands that write, as whole commands
     # (``chat_guard.fullmatch``: the command must be the whole message, words
     # separated by spaces, any case). Anything else does not write here.
-    _QTN = r"(?P<qtn>(?:SAL-)?QTN-[\w-]+)"
+    # TASKS-501 A6 (VM3 minor 1): a quotation name in its real shape (series,
+    # year, number, an amendment), never words joined after the prefix
+    _QTN = r"(?P<qtn>SAL-QTN-\d{4}-\d+(?:-\d+)?|QTN-\d+(?:-\d+)*)"
     _SO = r"(?P<so>(?:SAL-ORD-\d+-\d+|SO-\d{3,5})(?:-\S.*)?)"
     _BOM = r"(?P<bom>BOM-\S+)"
     WORKFLOW_GRAMMAR = (

@@ -15,7 +15,13 @@ A "log call" is any of:
   the exception's text);
 - a level method called with ``exc_info=`` / ``stack_info=`` set to anything
   but ``False``/``None``, and any ``.exception(`` call on a logger (both
-  attach a traceback): always a finding.
+  attach a traceback): always a finding;
+- TASKS-501 A6 (VM3 minor 1): an Error Log row: ``log_error(...)``,
+  ``error_rows.log_error(...)``, ``frappe.log_error(...)`` (any
+  ``.log_error(`` call). Every positional argument and the ``title=``,
+  ``message=``, ``reference_doctype=`` and ``reference_name=`` values must be
+  SAFE; ``safe_trace()`` (the class and frames only) is SAFE, and a
+  ``frappe.get_traceback()`` is not (it carries the exception's text).
 
 Every positional argument of a log call, and ``extra=``, must be SAFE. An
 expression is SAFE when it is built only from:
@@ -105,6 +111,9 @@ SAFE_IDS = {
     "bot", "bot_name", "provider", "provider_name", "model", "model_name",
     "cause", "success", "ok", "enabled", "confidence", "tier", "phase",
     "module", "job_name", "queue", "lang", "language", "fmt", "scheme",
+    # TASKS-501 A6: a field location set in code (AISettingsUnavailable.where),
+    # the bug fingerprint (a hash) and its severity word
+    "where", "fp", "fingerprint", "severity",
     # counts, sizes, durations
     "count", "total", "attempt", "attempts", "retries", "max_retries", "size",
     "length", "duration", "elapsed", "latency", "latency_ms", "timeout",
@@ -129,6 +138,7 @@ SAFE_SUFFIXES = (
     "_flag", "_enabled", "_ok", "_mode", "_field", "_currency", "_weight",
     "_time", "_serial", "_path", "_prefix",
     "_minutes", "_port", "_strategy", "_provider", "_model", "_date",
+    "_class",  # TASKS-501 A6: a class name (``cause_class``)
 )
 # Suffixes of a number (a count, a size, a duration): safe whatever the stem
 # (``query_len``, ``body_size``); the other SAFE_SUFFIXES only without a
@@ -145,14 +155,35 @@ SAFE_METHODS = {"lower", "upper", "strip", "title", "keys", "rstrip", "lstrip", 
 TIME_CALLS = {"time.time", "time.monotonic", "time.perf_counter", "now", "now_datetime",
               "frappe.utils.now", "frappe.utils.now_datetime", "datetime.now",
               "datetime.datetime.now"}
+# TASKS-501 A6: the keyword values of an Error Log row that are checked.
+ERROR_ROW_KEYWORDS = ("title", "message", "reference_doctype", "reference_name")
+# TASKS-501 A6: the class and frames of the exception, never its text.
+SAFE_TRACE_CALLS = {"safe_trace", "error_rows.safe_trace",
+                    # a word of the closed list ``retry.CAUSES``
+                    "classify_cause", "retry.classify_cause",
+                    # a document name cut to its series and numbers
+                    "log_id", "app_log.log_id"}
 TRACEBACK_PRINTS = {"print_exc", "print_exception", "print_stack", "print_tb", "print_last"}
 
-WAIVED = {}
+# TASKS-501 A6: the Error Log rows of the bug reporter. Their title and body
+# are built in a local from the bug row's own labels (bot and intent labels
+# set in code, the fingerprint hash, the severity word, the environment
+# label) and, for an alarm, the ticket and issue links the bug row holds;
+# no request text and no exception text reaches them (TASKS-475 G.2). The
+# detector reads no data flow, so these three calls are waived by line.
+WAIVED = {
+    "bug_reporter/collector.py:194": "labels, fingerprint, severity, class (TASKS-475 G.2)",
+    "bug_reporter/tasks.py:340": "alarm subject and body from the bug row's labels and links",
+}
 
 # Operator tools: run by hand in a terminal (``bench execute`` or ``python``),
 # printing to that terminal and to no log file. Not whitelisted, not in
-# hooks.py, not enqueued, not imported by any other module of the package
-# (``test_operator_tools_are_unreachable`` checks all four). Their output
+# hooks.py, not enqueued. TASKS-501 A6 (VM3 note 2): three of them ARE
+# imported by another module: ``cli/__init__.py`` re-exports
+# ``so_lifecycle_scenario``, ``load_test_multi_agent`` and
+# ``capture_golden_transcripts``; no module outside ``cli`` imports the
+# ``cli`` package or any of the six, so the reach is the same
+# (``test_operator_tools_are_unreachable`` checks all of this). Their output
 # (a scenario's replies, a check's error) is what they are for.
 OPERATOR_TOOLS = {
     "bug90_test.py",
@@ -273,12 +304,14 @@ def is_safe(e):
         dotted = ast.unparse(f)
         if isinstance(f, ast.Name) and f.id in SAFE_FUNCS:
             return True
-        if dotted in TIME_CALLS:
+        if dotted in TIME_CALLS or dotted in SAFE_TRACE_CALLS:
             return True
         if isinstance(f, ast.Name) and f.id == "getattr" and len(e.args) >= 2:
             key = e.args[1]
             return (isinstance(key, ast.Constant) and isinstance(key.value, str)
                     and safe_id(key.value) and all(is_safe(a) for a in e.args[2:]))
+        if isinstance(f, ast.Name) and f.id == "_" and not e.keywords:
+            return all(is_safe(a) for a in e.args)  # TASKS-501 A6: a translated SAFE text
         if isinstance(f, ast.Name) and f.id in WRAP_FUNCS:
             return all(is_safe(a) for a in e.args) and all(is_safe(k.value) for k in e.keywords)
         if isinstance(f, ast.Attribute):
@@ -313,8 +346,12 @@ def classify(node):
     f = node.func
     if isinstance(f, ast.Name) and f.id == "print":
         return "print"
+    if isinstance(f, ast.Name) and f.id == "log_error":
+        return "error_row"  # TASKS-501 A6
     if not isinstance(f, ast.Attribute):
         return None
+    if f.attr == "log_error":
+        return "error_row"  # TASKS-501 A6: error_rows.log_error, frappe.log_error
     dotted = ast.unparse(f)
     if dotted in ("sys.stderr.write", "sys.stdout.write"):
         return "stream"
@@ -354,6 +391,8 @@ def findings(rel, tree):
             args += [kw.value for kw in node.keywords if kw.arg == "sep"]
         if kind == "logger":
             args += [kw.value for kw in node.keywords if kw.arg in ("extra", "msg")]
+        if kind == "error_row":
+            args += [kw.value for kw in node.keywords if kw.arg in ERROR_ROW_KEYWORDS]
         for a in args:
             if not is_safe(a):
                 out.append(f"{where} {{{ast.unparse(a)[:80]}}}")

@@ -316,7 +316,7 @@ def _budget_spent(done: int, left: int, memories: int, insights: int) -> dict:
     ref = ai_settings.new_ref()
     error_rows.log_error(
         title=f"{BUDGET_SPENT_TITLE} (ref {ref})",
-        message=f"ref: {ref}\nusers processed: {done}\nusers not reached: {left}",
+        message=f"ref: {ref}\nusers processed: {int(done)}\nusers not reached: {int(left)}",  # TASKS-501 A6: counts
     )
     return {
         "status": "budget_spent",

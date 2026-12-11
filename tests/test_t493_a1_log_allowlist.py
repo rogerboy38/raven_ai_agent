@@ -11,7 +11,8 @@ allowlist). It walks the whole package (tests excluded) and fails on:
 - any traceback attached to a log line (``exc_info``, ``stack_info``,
   ``.exception``) or printed (``traceback.print_*``).
 
-The per-line waiver list is empty. Six operator tools (run by hand in a
+The per-line waiver list holds the bug reporter's two Error Log rows
+(TASKS-501 A6). Six operator tools (run by hand in a
 terminal, never by the web or a worker) are outside the walk; the last test
 proves they are unreachable from the app: not whitelisted, not named in
 hooks.py, not enqueued, not imported by any other module (the ``cli``
@@ -39,7 +40,9 @@ def test_every_log_route_of_the_package_is_built_from_safe_forms():
 
 
 def test_no_waiver():
-    assert allow.WAIVED == {}
+    # TASKS-501 A6: Error Log rows are now a route; the bug reporter's two
+    # rows are the only waivers (tests/test_t501_a6_minors.py pins them)
+    assert set(allow.WAIVED) == {"bug_reporter/collector.py:194", "bug_reporter/tasks.py:340"}
 
 
 POSITIVES = [

@@ -159,8 +159,10 @@ def test_the_errno_of_an_unmapped_oserror(number, word):
 def test_the_closed_list():
     from raven_ai_agent.api import retry
 
-    assert retry.CAUSES == ("dns", "refused", "tls", "unreachable", "timeout", "other")
-    assert {w for _, w in CASES.values()} == set(retry.CAUSES)
+    # TASKS-501 A6 (VM3 minor 5): "budget" for BudgetSpent (its own test:
+    # tests/test_t501_a6_minors.py)
+    assert retry.CAUSES == ("dns", "refused", "tls", "unreachable", "timeout", "budget", "other")
+    assert {w for _, w in CASES.values()} == set(retry.CAUSES) - {"budget"}
 
 
 def test_dns_wins_over_the_timeout_class_it_inherits():

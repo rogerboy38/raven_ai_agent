@@ -12,7 +12,7 @@ Uses response_formatter for consistent output formatting.
 """
 
 import frappe
-from raven_ai_agent.api.app_log import app_logger  # TASKS-490 A1
+from raven_ai_agent.api.app_log import app_logger, log_id  # TASKS-490 A1; TASKS-501 A6
 import re
 from typing import Dict, List, Optional, Any
 from datetime import datetime
@@ -106,7 +106,7 @@ class DataQualityScannerSkill(SkillBase):
             
             # Extract document name from query
             doc_name = self._extract_document_name(query)
-            app_logger().info(f"[DataQualityScanner] Extracted doc_name: {doc_name}")
+            app_logger().info(f"[DataQualityScanner] Extracted doc_name: {log_id(doc_name)}")  # TASKS-501 A6
             
             if not doc_name:
                 return {

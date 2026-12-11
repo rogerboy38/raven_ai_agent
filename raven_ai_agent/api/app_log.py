@@ -17,6 +17,7 @@ handlers, so the rule holds whoever created it first.
 """
 
 import logging
+import re
 
 import frappe
 
@@ -46,3 +47,20 @@ def app_logger(frappe_module=None):
     except Exception:
         pass
     return log
+
+
+# TASKS-501 A6 (VM3 minor 1): the real shape of a document name the app logs
+# (a series prefix and its numbers: ``SO-00752``, ``SAL-QTN-2024-00783``,
+# ``MFG-WO-00012``). A Sales Order name carries a customer suffix after its
+# number, and a name taken from a message by a loose pattern can carry any
+# words the user joined with hyphens: neither reaches a log line.
+_LOG_ID = re.compile(r"[A-Za-z]{2,}(?:-[A-Za-z]{2,})*-\d+(?:-\d+)*")
+
+
+def log_id(name) -> str:
+    """The series prefix and numbers of ``name`` (upper case), or "-" when
+    it has none: what a log line may carry of a document name."""
+    if not isinstance(name, str):
+        return "-"
+    m = _LOG_ID.match(name.strip())
+    return m.group(0).upper() if m else "-"

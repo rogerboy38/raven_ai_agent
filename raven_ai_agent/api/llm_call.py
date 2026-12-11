@@ -46,12 +46,15 @@ def attempts_of(exc) -> int:
 
 
 def classify(exc: BaseException) -> str:
-    """The status written to the row: "HTTP <n>", "timeout", "parse error" or "error"."""
+    """The status written to the row: "HTTP <n>", "budget spent", "timeout",
+    "parse error" or "error"."""
     status = getattr(exc, "status_code", None)
     if not isinstance(status, int):
         status = getattr(getattr(exc, "response", None), "status_code", None)
     if isinstance(status, int):
         return f"HTTP {status}"
+    if isinstance(exc, retry.BudgetSpent):
+        return "budget spent"  # TASKS-501 A6 (minor 5): no provider was asked
     if isinstance(exc, TimeoutError) or "Timeout" in type(exc).__name__:
         return "timeout"
     if isinstance(exc, (ValueError, KeyError, IndexError, TypeError)):
@@ -72,7 +75,7 @@ def log_provider_error(
                 f"model: {model or '-'}\n"
                 f"status: {status}\n"
                 f"ref: {ref}\n"
-                f"attempts: {attempts_of(exc)}\n"  # TASKS-490 A5
+                f"attempts: {int(attempts_of(exc))}\n"  # TASKS-490 A5
                 f"exception: {type(exc).__name__}"
                 f"\ncause: {retry.classify_cause(exc)}"  # TASKS-490 A6
             ),

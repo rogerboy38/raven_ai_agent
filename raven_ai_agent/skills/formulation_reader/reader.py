@@ -360,7 +360,7 @@ def get_batch_coa_parameters(batch_name: str) -> Optional[Dict[str, Dict[str, An
                     params = [p for p in child_data if getattr(p, 'numeric', False) or getattr(p, 'is_numeric', False)]
                     break
         except Exception as e:
-            error_rows.log_error(title="get_batch_coa_parameters", message=f"Error reading COA {coa_name}\n{error_rows.safe_trace(e)}")
+            error_rows.log_error(title="get_batch_coa_parameters", message=f"Error reading a COA\n{error_rows.safe_trace(e)}")  # TASKS-501 A6: no name
             return None
     
     return {
@@ -514,7 +514,7 @@ class FormulationReader:
         except frappe.DoesNotExistError:
             error_rows.log_error(
                 title="FormulationReader.get_tds_for_sales_order_item",
-                message=f"Sales Order {so_name} not found",
+                message="Sales Order not found",  # TASKS-501 A6: no name (VM3 minor 1)
             )
         except Exception as e:
             error_rows.log_error(
@@ -557,7 +557,7 @@ class FormulationReader:
         except frappe.DoesNotExistError:
             error_rows.log_error(
                 title="FormulationReader._get_item_tds",
-                message=f"Item {item_code} not found",
+                message="Item not found",  # TASKS-501 A6: no name (VM3 minor 1)
             )
         
         return tds_spec
@@ -619,7 +619,7 @@ class FormulationReader:
         except Exception as e:
             error_rows.log_error(
                 title="FormulationReader._read_tds_doctype",
-                message=f"Error reading TDS {tds_name}\n{error_rows.safe_trace(e)}",
+                message=f"Error reading a TDS\n{error_rows.safe_trace(e)}",  # TASKS-501 A6
             )
         
         return tds_spec
@@ -735,7 +735,7 @@ class FormulationReader:
         except Exception as e:
             error_rows.log_error(
                 title="FormulationReader._get_cunetes_for_batch",
-                message=f"Error reading cunetes for {batch_amb_name}\n{error_rows.safe_trace(e)}",
+                message=f"Error reading the cunetes of a batch\n{error_rows.safe_trace(e)}",  # TASKS-501 A6
             )
         
         return cunetes
@@ -764,7 +764,7 @@ class FormulationReader:
             if not coa_name:
                 error_rows.log_error(
                     title="FormulationReader.get_coa_amb2_for_batch",
-                    message=f"No COA linked to batch {batch_amb_name}",
+                    message="No COA linked to the batch",  # TASKS-501 A6: no name
                 )
                 return parameters
             
@@ -780,12 +780,12 @@ class FormulationReader:
         except frappe.DoesNotExistError:
             error_rows.log_error(
                 title="FormulationReader.get_coa_amb2_for_batch",
-                message=f"Batch {batch_amb_name} not found",
+                message="Batch not found",  # TASKS-501 A6: no name (VM3 minor 1)
             )
         except Exception as e:
             error_rows.log_error(
                 title="FormulationReader.get_coa_amb2_for_batch",
-                message=f"Error reading COA for batch {batch_amb_name}\n{error_rows.safe_trace(e)}",
+                message=f"Error reading the COA of a batch\n{error_rows.safe_trace(e)}",  # TASKS-501 A6
             )
         
         return parameters
