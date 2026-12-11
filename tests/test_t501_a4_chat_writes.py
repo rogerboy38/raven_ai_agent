@@ -674,8 +674,9 @@ def test_no_ignore_permissions_left_on_chat_writes(rel):
 
 def test_the_pre_processor_runs_its_skills_inside_the_chat_scope():
     src = (APP / "api/agent.py").read_text()
-    assert 'with chat_guard.chat_scope(doc.owner, doc.channel_id, "pre:coa"):' in src
-    assert 'with chat_guard.chat_scope(doc.owner, doc.channel_id, "pre:dqs"):' in src
+    # TASKS-501 H3: with the message name
+    assert 'with chat_guard.chat_scope(doc.owner, doc.channel_id, "pre:coa", message=doc.name):' in src
+    assert 'with chat_guard.chat_scope(doc.owner, doc.channel_id, "pre:dqs", message=doc.name):' in src
     assert r"\bscan\s+migration\b" in src
 
 

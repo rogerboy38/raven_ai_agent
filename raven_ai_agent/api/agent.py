@@ -753,7 +753,8 @@ def handle_raven_message_internal(doc=None, method=None):
                     re.search(r"coa[-\s]?\d{2}[-\s]?\d{3,4}", q_lower) or "validate coa" in q_lower or "validar coa" in q_lower)):
                 try:
                     from raven_ai_agent.skills.router import SkillRouter
-                    with chat_guard.chat_scope(doc.owner, doc.channel_id, "pre:coa"):
+                    # TASKS-501 H3: the scope names the message (G4 supersede)
+                    with chat_guard.chat_scope(doc.owner, doc.channel_id, "pre:coa", message=doc.name):
                         _coa = SkillRouter().route(query)
                     if _coa and _coa.get("handled"):
                         frappe.get_doc({
@@ -785,7 +786,7 @@ def handle_raven_message_internal(doc=None, method=None):
                 try:
                     from raven_ai_agent.skills.data_quality_scanner.skill import DataQualityScannerSkill
                     scanner = DataQualityScannerSkill()
-                    with chat_guard.chat_scope(doc.owner, doc.channel_id, "pre:dqs"):
+                    with chat_guard.chat_scope(doc.owner, doc.channel_id, "pre:dqs", message=doc.name):  # H3
                         scanner_result = scanner.handle(query, {"channel_id": doc.channel_id})
                     
                     if scanner_result and scanner_result.get("handled"):
