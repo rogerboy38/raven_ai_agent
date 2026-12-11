@@ -64,7 +64,11 @@ def _is_valid_hook():
 def _loaded_hooks():
     hooks = importlib.import_module("raven_ai_agent.hooks")
     valid = _is_valid_hook()
-    return {k: v for k, v in inspect.getmembers(hooks, predicate=valid) if not k.startswith("_")}
+    return {
+        k: v
+        for k, v in inspect.getmembers(hooks, predicate=valid)
+        if not k.startswith("_")
+    }
 
 
 def test_the_loader_sees_the_string_hook():
@@ -78,7 +82,9 @@ def test_hooks_py_defines_no_function_and_no_dead_install_name():
     hooks = importlib.import_module("raven_ai_agent.hooks")
     src = open(os.path.join(PKG, "hooks.py"), encoding="utf-8").read()
     tree = ast.parse(src)
-    assert not [n.name for n in tree.body if isinstance(n, (ast.FunctionDef, ast.ClassDef))]
+    assert not [
+        n.name for n in tree.body if isinstance(n, (ast.FunctionDef, ast.ClassDef))
+    ]
     for name in ("post_install", "app_install", "app_uninstall"):
         assert not hasattr(hooks, name), name
     loaded = _loaded_hooks()
@@ -90,7 +96,9 @@ def test_not_wired_to_migrate():
     for key, value in loaded.items():
         if "migrate" in key or "restore" in key:
             assert "install" not in repr(value), key
-    assert "raven_ai_agent.install" not in repr({k: v for k, v in loaded.items() if k != "after_install"})
+    assert "raven_ai_agent.install" not in repr(
+        {k: v for k, v in loaded.items() if k != "after_install"}
+    )
 
 
 @pytest.fixture()
@@ -99,7 +107,11 @@ def site(monkeypatch):
     st = {"reads": [], "writes": [], "printed": [], "cache": []}
     scripts = {n: {"name": n, "disabled": 0, "script_type": "API"} for n in SIX}
     scripts["deploy_raven"]["script_type"] = "Scheduler Event"
-    scripts["Seventh Script"] = {"name": "Seventh Script", "disabled": 0, "script_type": "API"}
+    scripts["Seventh Script"] = {
+        "name": "Seventh Script",
+        "disabled": 0,
+        "script_type": "API",
+    }
     jobs = {
         "deploy_raven-SECRET-JOB-TEXT": {"server_script": "deploy_raven", "stopped": 0},
         "job-two": {"server_script": "Raven Webhook Handler Script", "stopped": 0},
@@ -119,7 +131,8 @@ def site(monkeypatch):
         return [
             n
             for n, j in jobs.items()
-            if j["server_script"] == filters["server_script"] and j["stopped"] == filters["stopped"]
+            if j["server_script"] == filters["server_script"]
+            and j["stopped"] == filters["stopped"]
         ]
 
     def set_value(doctype, name, field, value, *a, **kw):
@@ -132,15 +145,34 @@ def site(monkeypatch):
     monkeypatch.setattr(fr.db, "get_value", get_value, raising=False)
     monkeypatch.setattr(fr, "get_all", get_all, raising=False)
     monkeypatch.setattr(fr.db, "set_value", set_value, raising=False)
-    for name in ("delete_doc", "get_doc", "get_single", "get_cached_doc", "new_doc", "enqueue", "get_roles"):
+    for name in (
+        "delete_doc",
+        "get_doc",
+        "get_single",
+        "get_cached_doc",
+        "new_doc",
+        "enqueue",
+        "get_roles",
+    ):
         monkeypatch.setattr(fr, name, forbidden, raising=False)
-    for name in ("commit", "rollback", "sql", "get_single_value", "delete", "set_single_value"):
+    for name in (
+        "commit",
+        "rollback",
+        "sql",
+        "get_single_value",
+        "delete",
+        "set_single_value",
+    ):
         monkeypatch.setattr(fr.db, name, forbidden, raising=False)
     monkeypatch.setattr(
-        fr, "client_cache", types.SimpleNamespace(delete_value=lambda k: st["cache"].append(k)), raising=False
+        fr,
+        "client_cache",
+        types.SimpleNamespace(delete_value=lambda k: st["cache"].append(k)),
+        raising=False,
     )
     monkeypatch.setattr(
-        "builtins.print", lambda *a, **k: st["printed"].append(" ".join(str(x) for x in a))
+        "builtins.print",
+        lambda *a, **k: st["printed"].append(" ".join(str(x) for x in a)),
     )
     return st
 
@@ -152,7 +184,9 @@ def _hook():
 LINE = re.compile(
     r"^\[raven_ai_agent\] (?:"
     r"install: (?:start|done|(?:server scripts|script jobs): failed \([A-Za-z_]\w*\))"
-    r"|server scripts: (?:" + "|".join(re.escape(n) for n in SIX) + r"): (?:disabled|already disabled|missing)"
+    r"|server scripts: (?:"
+    + "|".join(re.escape(n) for n in SIX)
+    + r"): (?:disabled|already disabled|missing)"
     r"|server scripts: total 6: disabled \d+, already disabled \d+, missing \d+"
     r"|script jobs: total \d+ stopped"
     r")$"
@@ -167,7 +201,10 @@ def test_first_install_disables_the_six_and_stops_their_jobs(site):
     assert site["jobs"]["deploy_raven-SECRET-JOB-TEXT"]["stopped"] == 1
     assert site["jobs"]["job-two"]["stopped"] == 1
     assert {w[2:] for w in site["writes"]} <= {("disabled", 1), ("stopped", 1)}
-    assert {(w[0], w[2]) for w in site["writes"]} <= {("Server Script", "disabled"), ("Scheduled Job Type", "stopped")}
+    assert {(w[0], w[2]) for w in site["writes"]} <= {
+        ("Server Script", "disabled"),
+        ("Scheduled Job Type", "stopped"),
+    }
     assert not any(w[1] in ("Seventh Script", "job-seventh") for w in site["writes"])
     assert set(site["reads"]) == {"Server Script", "Scheduled Job Type"}
     assert site["cache"] == ["server_script_map"]
@@ -176,12 +213,20 @@ def test_first_install_disables_the_six_and_stops_their_jobs(site):
 def test_it_prints_fixed_words_and_counts_only(site):
     _hook()()
     out = site["printed"]
-    assert out[0] == "[raven_ai_agent] install: start" and out[-1] == "[raven_ai_agent] install: done"
+    assert (
+        out[0] == "[raven_ai_agent] install: start"
+        and out[-1] == "[raven_ai_agent] install: done"
+    )
     for line in out:
         assert LINE.match(line), line
     assert not any("SECRET" in line or "job-two" in line for line in out)
-    assert "[raven_ai_agent] server scripts: total 6: disabled 6, already disabled 0, missing 0" in out
-    assert "[raven_ai_agent] script jobs: total 1 stopped" in out  # deploy_raven's was stopped by step 1
+    assert (
+        "[raven_ai_agent] server scripts: total 6: disabled 6, already disabled 0, missing 0"
+        in out
+    )
+    assert (
+        "[raven_ai_agent] script jobs: total 1 stopped" in out
+    )  # deploy_raven's was stopped by step 1
 
 
 def test_a_second_run_changes_nothing(site):
@@ -203,20 +248,26 @@ def test_it_never_raises_and_the_other_step_runs(site, monkeypatch, failing):
     def boom():
         raise Boom("text that must not be printed")
 
-    steps = tuple((label, boom if label == failing else fn) for label, fn in install.STEPS)
+    steps = tuple(
+        (label, boom if label == failing else fn) for label, fn in install.STEPS
+    )
     monkeypatch.setattr(install, "STEPS", steps)
     assert install.after_install() is None
     assert f"[raven_ai_agent] install: {failing}: failed (Boom)" in site["printed"]
     assert not any("must not" in line for line in site["printed"])
     other = "script jobs" if failing == "server scripts" else "server scripts"
-    assert any(line.startswith(f"[raven_ai_agent] {other}: total") for line in site["printed"])
+    assert any(
+        line.startswith(f"[raven_ai_agent] {other}: total") for line in site["printed"]
+    )
 
 
 def test_it_survives_a_missing_frappe_cache(site, monkeypatch):
     fr = sys.modules["frappe"]
     monkeypatch.setattr(fr, "client_cache", None, raising=False)
     _hook()()
-    assert any("server scripts: failed (AttributeError)" in line for line in site["printed"])
+    assert any(
+        "server scripts: failed (AttributeError)" in line for line in site["printed"]
+    )
     assert "[raven_ai_agent] script jobs: total 1 stopped" in site["printed"]
 
 
@@ -232,4 +283,7 @@ def test_the_patch_still_prints_its_job_lines(site):
     from raven_ai_agent.patches.v13_7 import stop_six_script_jobs
 
     assert stop_six_script_jobs.execute() == 2
-    assert "[raven_ai_agent] script jobs: deploy_raven-SECRET-JOB-TEXT (deploy_raven): stopped" in site["printed"]
+    assert (
+        "[raven_ai_agent] script jobs: deploy_raven-SECRET-JOB-TEXT (deploy_raven): stopped"
+        in site["printed"]
+    )
