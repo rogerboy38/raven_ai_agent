@@ -85,18 +85,28 @@ class IoTAgent:
             {"role": "system", "content": IOT_SYSTEM_PROMPT},
             {"role": "user", "content": prompt or "help"},
         ]
+        from raven_ai_agent.api import route_trace
+
         ref = ai_settings.new_ref()
         started = time.monotonic()
-        try:
-            answer, used = llm_call.call_llm(
-                self.settings,
-                messages,
-                max_tokens=self.settings.get("max_tokens") or 2000,
-                temperature=0.3,
-                ref=ref,
-                factory=get_provider,
-            )
-        except llm_call.ProviderCallFailed as exc:
+        # TASKS-502 A7.4: the attempts and the calls of this question, for
+        # its audit row
+        with route_trace.trace() as self._trace:
+            try:
+                answer, used = llm_call.call_llm(
+                    self.settings,
+                    messages,
+                    max_tokens=self.settings.get("max_tokens") or 2000,
+                    temperature=0.3,
+                    ref=ref,
+                    factory=get_provider,
+                )
+            except llm_call.ProviderCallFailed as exc:
+                answer, used, failure = None, None, exc
+            else:
+                failure = None
+        if failure is not None:
+            exc = failure
             # Each failure already has its Error Log row with this ref (E.5).
             self._audit(started, exc.ref, failed=exc)
             return {
@@ -134,11 +144,22 @@ class IoTAgent:
                 "routing_status": "Failed" if failed is not None else "Executed",
                 "resolved_intent": "iot",
                 "latency_ms": int((time.monotonic() - started) * 1000),
-                "error_text": "\n".join(blocks + [f"ref: {ref}"]),
+                "error_text": "\n".join(blocks + [f"ref: {ref}"] + self._trace_lines()),
                 "reference_doctype": "Raven Message" if self.message_name else None,
                 "reference_name": self.message_name,
             }
         )
+
+    def _trace_lines(self):
+        """TASKS-502 A7.4: one ``attempt <n>: <cause>`` line per failed
+        attempt and ``calls: <n>``, the provider requests sent (the provider
+        lines are the blocks above)."""
+        t = getattr(self, "_trace", None)
+        if t is None:
+            return []
+        out = [f"attempt {int(n)}: {c}" for n, c in t.failed]
+        out.append(f"calls: {int(t.calls)}")
+        return out
 
     def _status(self):
         """The provider configuration @iot uses. No network call."""

@@ -51,6 +51,8 @@ def test_success_is_one_executed_row(fm, minimax_stub):  # noqa: F811
     ref = row["request_id"]
     assert row["error_text"] == (
         f"provider: minimax\nmodel: MiniMax-M3\nstatus: ok\nref: {ref}"
+        # TASKS-502 A7.4: the number of provider requests
+        "\ncalls: 1"
     )
     _assert_no_text(row)
 
@@ -70,6 +72,8 @@ def test_failure_is_one_failed_row_with_the_shown_ref(fm, minimax_stub):  # noqa
     assert ref in reply
     assert row["error_text"] == (
         f"provider: minimax\nmodel: MiniMax-M3\nstatus: HTTP 500\nref: {ref}"
+        # TASKS-502 A7.4: the failed attempt's cause word and the calls
+        "\nattempt 1: other\ncalls: 1"
     )
     _assert_no_text(row)
 
@@ -87,7 +91,9 @@ def test_default_and_fallback_both_named(fm, minimax_stub, monkeypatch):  # noqa
     (row,) = _audit_rows(fm)
     lines = row["error_text"].split("\n")
     assert lines[0] == "provider: minimax" and "status: HTTP 404" in lines
-    assert "provider: openai" in lines and lines[-1].startswith("ref: ")
+    # TASKS-502 A7.4: after the ref, one line per failed attempt and the calls
+    assert "provider: openai" in lines and lines[-4].startswith("ref: ")
+    assert lines[-3:] == ["attempt 1: other", "attempt 2: other", "calls: 2"]
 
 
 @pytest.mark.parametrize("cmd", ["help", "status"])

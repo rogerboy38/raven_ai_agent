@@ -567,9 +567,13 @@ def call(fn, settings=None, retries=None, retryable=None):
             ep.attempts += 1
             left = max(ep.remaining(), 0.1)
             attempt = Attempt(min(CONNECT_TIMEOUT, left), left, number)
+            _trace("note_attempt")  # TASKS-502 A7.4
             try:
                 return fn(attempt)
             except Exception as exc:
+                # TASKS-502 A7.4: this attempt's number in the episode and its
+                # fixed cause word, for the episode's audit row (no text)
+                _trace("note_failed_attempt", ep.attempts, classify_cause(exc))
                 retryable = bool(retryable_of(exc))
                 if not retryable or number > retries:
                     _tag(exc, number, retryable)
@@ -580,6 +584,16 @@ def call(fn, settings=None, retries=None, retryable=None):
                     raise
                 ep.report_retry(number, retries)
                 ep.sleep(wait)
+
+
+def _trace(note, *args):
+    """TASKS-502 A7.4: a note in the open route trace; never raises."""
+    try:
+        from raven_ai_agent.api import route_trace
+
+        getattr(route_trace, note)(*args)
+    except Exception:
+        pass
 
 
 class ChatProgress:

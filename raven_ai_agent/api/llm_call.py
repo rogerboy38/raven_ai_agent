@@ -17,6 +17,7 @@ from raven_ai_agent.api import error_rows
 
 from raven_ai_agent.api import ai_settings
 from raven_ai_agent.api import retry  # TASKS-490 A6
+from raven_ai_agent.api import route_trace  # TASKS-502 A7.4
 
 PROVIDER_ERROR_TITLE = "AI provider error"
 NOT_CONFIGURED = "not configured"
@@ -123,6 +124,7 @@ class LoggedProvider:
             out = fn(**kwargs)
             if out is None:
                 raise TypeError("the provider returned no answer")
+            route_trace.note_answered(self._provider_label)  # TASKS-502 A7.4
             return out
         except Exception as exc:
             if not getattr(exc, "_raven_error_ref", None):
@@ -353,6 +355,7 @@ def call_llm(
             if index > 0:
                 retry.require_room()  # TASKS-493 A8: the fallback's floor
             answer = invoke(provider, name, model, messages, max_tokens, temperature)
+            route_trace.note_answered(name)  # TASKS-502 A7.4
         except Exception as exc:
             if not getattr(exc, "_raven_error_ref", None):
                 log_provider_error(name, provider._model(model), exc, ref)
