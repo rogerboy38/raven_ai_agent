@@ -23,6 +23,7 @@ from datetime import datetime
 from typing import Optional, Dict, List, Tuple
 from frappe.utils import flt, getdate, nowdate, today
 from raven_ai_agent.skills.data_quality_scanner.skill import DataQualityScannerSkill
+from raven_ai_agent.skills.framework import skill_switched_off  # TASKS-501 F6
 from raven_ai_agent.api import chat_guard
 
 
@@ -45,6 +46,13 @@ def _resolve_so_name(query: str):
                 return self._name
         return SOMatch(full_name)
     return m  # fallback to partial match
+
+
+# TASKS-501 F6: the answer when the skill a command needs is switched off
+SKILL_OFF = (
+    "The {skill} skill is switched off in AI Skill Registry; nothing was done. / "
+    "La habilidad {skill} está desactivada en AI Skill Registry; no se hizo nada."
+)
 
 
 class TaskValidator:
@@ -113,6 +121,9 @@ class TaskValidator:
         if re.search(r"\bforce\s+fix\s+bom\b", query, re.IGNORECASE):
             return {"success": False, "error": chat_guard.NOT_BY_CHAT}
         if re.search(r"\bfix\s+folio\b", query, re.IGNORECASE):
+            # TASKS-501 F6: the AI Skill Registry switch holds here too
+            if skill_switched_off("migration-fixer"):
+                return {"success": False, "error": SKILL_OFF.format(skill="migration-fixer")}
             from raven_ai_agent.skills.migration_fixer.skill import MigrationFixerSkill
             migration = MigrationFixerSkill().handle(query, context)
             if migration:
@@ -334,6 +345,9 @@ class TaskValidator:
         # Fallback to scanner for other commands. TASKS-501 F5: the confirm
         # prefix taken off above goes back on, so a scanner fix the author
         # confirmed (``!apply fix …`` or its replay) can be applied.
+        # TASKS-501 F6: not when the AI Skill Registry switch has it off
+        if skill_switched_off("data-quality-scanner"):
+            return {"success": False, "error": SKILL_OFF.format(skill="data-quality-scanner")}
         result = self.scanner.handle((chat_guard.CONFIRM_PREFIX if party_confirmed else "") + query)
         if isinstance(result, dict):
             return result
