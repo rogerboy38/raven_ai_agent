@@ -79,7 +79,7 @@ def test_repair_plans_then_saves_only_when_confirmed(w):
     assert "BOM-OK" in out["response"] and "confirm" in out["response"]
     assert w.writes == []
     entry = chat_guard.take(AUTHOR, "CH-1", "iot_sensor_bot")
-    assert entry["canonical"] == f"bom repair wo {WO}"
+    assert entry["canonical"] == f"bom repair wo {WO} bom BOM-OK"  # TASKS-501 F12
     out = _in_chat(_skill().handle, "!" + entry["canonical"])
     assert "EXECUTED" in out["response"]
     assert w.writes == [("save", "Work Order", WO, {})]
@@ -241,3 +241,13 @@ def test_bom_inspect_needs_read(w, monkeypatch):
     monkeypatch.setattr(bom_fixer, "get_bom_details", details, raising=False)
     out = _in_chat(_skill().handle, "bom inspect BOM-0302-001")
     assert "secret rows" not in out["response"] and details.call_count == 0
+
+
+# ------------------------------------------------------ TASKS-501 F12 ----
+
+def test_repair_confirm_acts_only_on_the_bom_its_plan_named(w):
+    _repair_world(w, candidate="BOM-NEW")
+    w.allow("Work Order", "write", WO)
+    out = _in_chat(_skill().handle, f"!bom repair wo {WO} bom BOM-OK")
+    assert "nothing changed" in out["response"] and "no se cambió nada" in out["response"]
+    assert w.writes == []

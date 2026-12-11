@@ -530,7 +530,8 @@ class BOMAgentSkill(SkillBase):
 
     # TASKS-501 A2: the whole command, any case: (!)bom repair wo <WO>,
     # repair wo <WO>, reparar wo|orden <WO>.
-    REPAIR_RE = r"(?:bom repair wo|bom repair|repair wo|reparar (?:wo|orden)) (?P<wo>(?:MFG-WO|WO)-[\w-]+)"
+    REPAIR_RE = (r"(?:bom repair wo|bom repair|repair wo|reparar (?:wo|orden)) (?P<wo>(?:MFG-WO|WO)-[\w-]+)"
+                 r"(?: bom (?P<bom>BOM-\S+))?")  # TASKS-501 F12: the BOM the plan named
 
     def _repair_wo(self, q: str) -> Dict:
         """Principle 5: repair a DRAFT WO pointing at a missing BOM.
@@ -566,11 +567,20 @@ class BOMAgentSkill(SkillBase):
             "BOM", {"item": wo.production_item, "is_active": 1, "docstatus": 1,
                     "is_default": 1}, "name") or frappe.db.get_value(
             "BOM", {"item": wo.production_item, "is_active": 1, "docstatus": 1}, "name")
+        # TASKS-501 F12: a confirmation acts on the BOM its plan named (stored
+        # in the canonical command); if the candidate changed since, nothing
+        asked = m.group("bom")
+        if confirmed and asked and asked != candidate:
+            return self._reply(
+                f"⚠️ The plan named BOM **{asked}**, but the candidate for {wo_name} is now "
+                f"**{candidate or '(none)'}**; nothing changed. Ask for the plan again. / "
+                f"El plan indicaba la LdM {asked}, pero la candidata ahora es "
+                f"{candidate or '(ninguna)'}; no se cambió nada. Pida el plan de nuevo.")
         if candidate and chat_guard.may("BOM", "read", candidate):
             lines.append(f"- Candidate replacement: active submitted BOM **{candidate}** ✔")
             plan = chat_guard.gate(
                 confirmed, "bom_repair_wo", {"wo": wo_name, "bom": candidate},
-                f"bom repair wo {wo_name}",
+                f"bom repair wo {wo_name} bom {candidate}",
                 "\n".join(lines) + f"\n\nPlan: set Work Order {wo_name} BOM to {candidate}. / "
                 f"Plan: cambiar la LdM de la orden {wo_name} a {candidate}.")
             if plan is not None:
