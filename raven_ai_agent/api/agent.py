@@ -737,11 +737,16 @@ def handle_raven_message_internal(doc=None, method=None):
             # TASKS-501 A4 (point 11): the migration skill's commands are not
             # scans either, so `scan migration` is answered once, by that skill
             _migration = re.search(r"\bscan\s+migration\b|\bmigrate\b|\bmigrar\b|\bcenso\s+migraci|\bfix\s+folio\b", q_lower)
-            # TASKS-502 A7.1: whole words
-            from raven_ai_agent.skills.framework import trigger_regex
+            # TASKS-502 A7.1 / A7.5: whole words, and not when the AI Skill
+            # Registry switch has the scanner off (in either spelling), a
+            # replayed confirmation included
+            from raven_ai_agent.skills.framework import skill_switched_off, trigger_regex
 
-            if _pre_route == "pre:dqs" or (_pre_route is None and any(trigger_regex(kw).search(query) for kw in scanner_keywords)
-                                            and not _bom_repair and not _migration):
+            _dqs_off = skill_switched_off(
+                "data-quality-scanner"
+            )
+            if not _dqs_off and (_pre_route == "pre:dqs" or (_pre_route is None and any(trigger_regex(kw).search(query) for kw in scanner_keywords)
+                                            and not _bom_repair and not _migration)):
                 try:
                     from raven_ai_agent.skills.data_quality_scanner.skill import DataQualityScannerSkill
                     scanner = DataQualityScannerSkill()

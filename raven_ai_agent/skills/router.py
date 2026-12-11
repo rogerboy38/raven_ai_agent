@@ -8,8 +8,10 @@ import frappe
 from raven_ai_agent.api.app_log import app_logger  # TASKS-490 A1
 from typing import Dict, List, Optional, Any
 
-from raven_ai_agent.skills.framework import (  # TASKS-502 A7.1
+from raven_ai_agent.skills.framework import (  # TASKS-502 A7.1 / A7.5
+    disabled_skill_codes,
     names_a_document,
+    norm_skill_code,
     trigger_regex,
     word_search,
 )
@@ -63,8 +65,11 @@ class SkillRouter:
         
         # Find matching skills
         matches = []
+        off = disabled_skill_codes()  # TASKS-502 A7.5: the switch, here too
         
         for skill in self.skills.values():
+            if norm_skill_code(getattr(skill, "name", "")) in off:
+                continue
             score = _score(skill, query)
             if score > 0:
                 matches.append((skill, score))
@@ -92,8 +97,13 @@ class SkillRouter:
             return None
     
     def can_handle(self, query: str) -> bool:
-        """Check if any skill can handle this query."""
-        return any(_score(skill, query) > 0 for skill in self.skills.values())
+        """Check if any skill that is switched on can handle this query."""
+        off = disabled_skill_codes()
+        return any(
+            _score(skill, query) > 0
+            for skill in self.skills.values()
+            if norm_skill_code(getattr(skill, "name", "")) not in off
+        )
 
 
 def _score(skill, query: str) -> int:

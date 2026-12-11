@@ -29,7 +29,7 @@ from pathlib import Path
 
 
 # ===========================================
-# Matching (TASKS-502 A7.1)
+# Matching (TASKS-502 A7.1) and the switch's normal form (A7.5)
 # ===========================================
 
 # TASKS-502 A7.1: a trigger matches a whole word (or whole words, for a
@@ -81,6 +81,34 @@ def names_a_document(text: str) -> bool:
 
 TRIGGER_SCORE = 0.8
 PATTERN_SCORE = 0.9
+
+
+def norm_skill_code(code) -> str:
+    """TASKS-502 A7.5: one normal form for a skill code and a registry name:
+    lower case, underscores and spaces as hyphens, no repeated or edge
+    hyphens. ``migration_fixer``, ``Migration-Fixer`` and ``migration fixer``
+    are all ``migration-fixer``."""
+    if not isinstance(code, str):
+        return ""
+    return re.sub(r"-{2,}", "-", re.sub(r"[\s_]+", "-", code.strip().lower())).strip("-")
+
+
+def disabled_skill_codes() -> set:
+    """The normal forms of the skills switched off in AI Skill Registry
+    (``is_active`` = 0). A skill is off when ANY row of its normal form is
+    off (an off row in one spelling wins over an on row in another).
+    Outside a Frappe context (no table): an empty set."""
+    try:
+        rows = frappe.get_all("AI Skill Registry", filters={"is_active": 0}, pluck="skill_code")
+        return {norm_skill_code(r) for r in rows or [] if norm_skill_code(r)}
+    except Exception:
+        return set()
+
+
+def skill_switched_off(name: str) -> bool:
+    """True when the AI Skill Registry switch has this skill off, however the
+    row spells its code."""
+    return norm_skill_code(name) in disabled_skill_codes()
 
 
 # ===========================================
@@ -464,22 +492,25 @@ class SkillRouter:
     def _disabled_skills(self) -> set:
         """Skills switched off via the AI Skill Registry doctype (is_active=0).
         Registry rows are the ops-facing kill switch; absence of a row means
-        enabled. Fails open (empty set) outside a Frappe context."""
-        try:
-            rows = frappe.get_all(
-                "AI Skill Registry", filters={"is_active": 0}, pluck="skill_code"
-            )
-            return set(rows or [])
-        except Exception:
-            return set()
+        enabled. Fails open (empty set) outside a Frappe context.
+        TASKS-502 A7.5: normal forms (``norm_skill_code``), so a row spelled
+        with underscores switches off a skill registered with hyphens."""
+        return disabled_skill_codes()
 
     def sync_doctype_registry(self) -> int:
         """Upsert one AI Skill Registry row per discovered skill so ops can
         see and toggle every skill from the Desk. Returns rows created."""
         created = 0
         try:
+            # TASKS-502 A7.5: a row of the same normal form, in any spelling
+            # and on or off, is the skill's row: no second row is made (so an
+            # "on" row never appears beside an "off" one).
+            existing = {
+                norm_skill_code(c)
+                for c in frappe.get_all("AI Skill Registry", pluck="skill_code") or []
+            }
             for name, skill_class in self.registry.get_all().items():
-                if frappe.db.exists("AI Skill Registry", name):
+                if norm_skill_code(name) in existing or frappe.db.exists("AI Skill Registry", name):
                     continue
                 frappe.get_doc({
                     "doctype": "AI Skill Registry",
@@ -505,7 +536,7 @@ class SkillRouter:
         disabled = self._disabled_skills()
         
         for name, skill_class in self.registry.get_all().items():
-            if name in disabled:
+            if norm_skill_code(name) in disabled:  # TASKS-502 A7.5
                 continue
             skill = self._get_or_create_skill(name)
             if not skill:
