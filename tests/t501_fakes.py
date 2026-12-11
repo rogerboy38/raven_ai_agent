@@ -218,6 +218,7 @@ class V1Chat:
 
         self.agent_mod = agent_mod
         self.sent = []
+        self.count = 0  # TASKS-501 H2: every message gets its own name
         m = monkeypatch
         m.setattr(ai_settings, "is_enabled", lambda *a, **k: True)
         m.setattr(ai_settings, "load_settings", lambda *a, **k: None)
@@ -231,7 +232,8 @@ class V1Chat:
 
     def say(self, text, channel="CH-1", owner=AUTHOR):
         doc = MagicMock()
-        doc.name = f"MSG-{len(self.sent) + 1}"
+        self.count += 1
+        doc.name = f"MSG-{self.count}"
         doc.text = f"<p>{text}</p>"
         doc.is_bot_message = 0
         doc.channel_id = channel
