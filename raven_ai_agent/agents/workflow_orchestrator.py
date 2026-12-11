@@ -840,6 +840,9 @@ class WorkflowOrchestrator:
             self._require_cycle_lot(so_items[0].item_code, skip, lot)
         plan = (f"Plan for Sales Order {so} (the full chain, in order) / Plan para la orden de venta {so}:\n"
                 + "\n".join(f"  {n}. {self.STEP_TEXT[n]}" for n in steps)
+                # TASKS-501 G8: the plan names the lot it will use
+                + (f"\nLot for the manufacture steps (2, 5): {lot} / Lote para los pasos de "
+                   f"fabricación (2, 5): {lot}" if lot else "")
                 + "\n" + chat_guard.STAMPING_NOTE)
         if cmd == "dry_run" or m.group("dry"):
             # A dry run answers the plan and stores nothing: it never writes.
