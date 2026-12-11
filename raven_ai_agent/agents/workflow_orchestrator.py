@@ -468,7 +468,7 @@ class WorkflowOrchestrator:
             if resolved_so:
                 so_name = resolved_so
             
-            so = frappe.get_doc("Sales Order", so_name)
+            so = chat_guard.read_doc("Sales Order", so_name)  # TASKS-501 F13: read right first
             item_code = so.items[0].item_code if so.items else None
 
             dashboard = []
@@ -570,7 +570,8 @@ class WorkflowOrchestrator:
             sis = frappe.get_all("Sales Invoice Item",
                 filters={"sales_order": so_name, "docstatus": ["!=", 2]},
                 fields=["parent"], distinct=True)
-            if sis:
+            # TASKS-501 F13: the invoice's figures only when the author may read it
+            if sis and chat_guard.may("Sales Invoice", "read", sis[-1].parent):
                 si_name = sis[-1].parent
                 si_doc = frappe.get_doc("Sales Invoice", si_name)
                 dashboard.append({
@@ -579,6 +580,9 @@ class WorkflowOrchestrator:
                     "doc": self.make_link("Sales Invoice", si_name),
                     "complete": si_doc.docstatus == 1
                 })
+            elif sis:
+                dashboard.append({"step": 7, "name": "Sales Invoice", "complete": False,
+                                  "status": "exists, not readable by you / existe, sin permiso de lectura"})
             else:
                 dashboard.append({"step": 7, "name": "Sales Invoice", "status": "Not Created", "complete": False})
 

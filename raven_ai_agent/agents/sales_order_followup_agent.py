@@ -1086,7 +1086,7 @@ class SalesOrderFollowupAgent:
             if resolved_so:
                 so_name = resolved_so
             
-            so = frappe.get_doc("Sales Order", so_name)
+            so = chat_guard.read_doc("Sales Order", so_name)  # TASKS-501 F13: read right first
             
             # Get linked documents
             delivery_notes = frappe.get_all("Delivery Note Item", 
@@ -1151,7 +1151,7 @@ class SalesOrderFollowupAgent:
     def get_pending_orders(self, limit: int = 20) -> Dict:
         """List all Sales Orders pending delivery or billing"""
         try:
-            orders = frappe.get_all("Sales Order",
+            orders = frappe.get_list("Sales Order",  # TASKS-501 F13: the author's permissions
                 filters={
                     "docstatus": 1,
                     "status": ["in", ["To Deliver and Bill", "To Deliver", "To Bill"]]
@@ -1183,7 +1183,7 @@ class SalesOrderFollowupAgent:
     def check_inventory(self, so_name: str) -> Dict:
         """Check item availability for a Sales Order"""
         try:
-            so = frappe.get_doc("Sales Order", so_name)
+            so = chat_guard.read_doc("Sales Order", so_name)  # TASKS-501 F13: read right first
             
             items = []
             all_available = True
@@ -1228,7 +1228,7 @@ class SalesOrderFollowupAgent:
     def get_next_steps(self, so_name: str) -> Dict:
         """Recommend next actions based on current SO state - UPDATED with manufacturing awareness"""
         try:
-            so = frappe.get_doc("Sales Order", so_name)
+            so = chat_guard.read_doc("Sales Order", so_name)  # TASKS-501 F13: read right first
             
             steps = []
             
@@ -1318,7 +1318,7 @@ class SalesOrderFollowupAgent:
     def track_purchase_cycle(self, so_name: str) -> Dict:
         """Track the complete purchase cycle for a Sales Order"""
         try:
-            so = frappe.get_doc("Sales Order", so_name)
+            so = chat_guard.read_doc("Sales Order", so_name)  # TASKS-501 F13: read right first
             
             cycle = {
                 "sales_order": {"name": so.name, "link": self.make_link("Sales Order", so.name), "status": so.status},
@@ -1335,6 +1335,8 @@ class SalesOrderFollowupAgent:
                 fields=["parent"], distinct=True)
             
             for mr in mrs:
+                if not chat_guard.may("Material Request", "read", mr.parent):  # TASKS-501 F13: only what the author may read
+                    continue
                 mr_doc = frappe.get_doc("Material Request", mr.parent)
                 cycle["material_requests"].append({
                     "name": mr_doc.name,
@@ -1349,6 +1351,8 @@ class SalesOrderFollowupAgent:
                     fields=["parent"], distinct=True)
                 
                 for rfq in rfqs:
+                    if not chat_guard.may("Request for Quotation", "read", rfq.parent):  # TASKS-501 F13: only what the author may read
+                        continue
                     rfq_doc = frappe.get_doc("Request for Quotation", rfq.parent)
                     cycle["rfqs"].append({
                         "name": rfq_doc.name,
@@ -1363,6 +1367,8 @@ class SalesOrderFollowupAgent:
                         fields=["parent"], distinct=True)
                     
                     for sq in sqs:
+                        if not chat_guard.may("Supplier Quotation", "read", sq.parent):  # TASKS-501 F13: only what the author may read
+                            continue
                         sq_doc = frappe.get_doc("Supplier Quotation", sq.parent)
                         cycle["supplier_quotations"].append({
                             "name": sq_doc.name,
@@ -1379,6 +1385,8 @@ class SalesOrderFollowupAgent:
                     fields=["parent"], distinct=True)
                 
                 for po in pos:
+                    if not chat_guard.may("Purchase Order", "read", po.parent):  # TASKS-501 F13: only what the author may read
+                        continue
                     po_doc = frappe.get_doc("Purchase Order", po.parent)
                     if not any(p["name"] == po_doc.name for p in cycle["purchase_orders"]):
                         cycle["purchase_orders"].append({
@@ -1395,6 +1403,8 @@ class SalesOrderFollowupAgent:
                             fields=["parent"], distinct=True)
                         
                         for pr in prs:
+                            if not chat_guard.may("Purchase Receipt", "read", pr.parent):  # TASKS-501 F13: only what the author may read
+                                continue
                             pr_doc = frappe.get_doc("Purchase Receipt", pr.parent)
                             if not any(p["name"] == pr_doc.name for p in cycle["purchase_receipts"]):
                                 cycle["purchase_receipts"].append({

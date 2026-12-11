@@ -183,6 +183,20 @@ def require_system_manager() -> None:
         raise ChatRefused(agent_role.SYSTEM_MANAGER_REFUSAL)
 
 
+def read_doc(doctype: str, name: str):
+    """TASKS-501 F13: a document a chat answer shows: the author's read right
+    first, then the load; a missing document answers the same refusal
+    sentence as an unreadable one (``ChatRefused``)."""
+    require(doctype, "read", name)
+    try:
+        return frappe.get_doc(doctype, name)
+    except Exception as exc:
+        missing = getattr(frappe, "DoesNotExistError", None)
+        if isinstance(missing, type) and isinstance(exc, missing):
+            raise ChatRefused(sentence(doctype, "read"))
+        raise
+
+
 def guard(doctype: str, ptype: str, doc=None) -> None:
     """At a write site: inside chat, the command must have passed the gate
     confirmed; then the author's right on that document and action."""

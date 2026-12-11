@@ -488,7 +488,7 @@ class ManufacturingAgent:
     def get_wo_status(self, wo_name: str) -> Dict:
         """Get detailed status of a Work Order with linked documents."""
         try:
-            wo = frappe.get_doc("Work Order", wo_name)
+            wo = chat_guard.read_doc("Work Order", wo_name)  # TASKS-501 F13: read right first
 
             # Get linked stock entries
             stock_entries = frappe.get_all("Stock Entry",
@@ -552,7 +552,7 @@ class ManufacturingAgent:
     def check_materials_availability(self, wo_name: str) -> Dict:
         """Check material availability for a Work Order before manufacturing."""
         try:
-            wo = frappe.get_doc("Work Order", wo_name)
+            wo = chat_guard.read_doc("Work Order", wo_name)  # TASKS-501 F13: read right first
             items_status = []
             all_available = True
 

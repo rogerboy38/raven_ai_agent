@@ -99,6 +99,14 @@ class TaskValidator:
         self.scanner = DataQualityScannerSkill()
     
     def handle(self, query: str, context: dict = None) -> dict:
+        """Handle task validation requests. TASKS-501 F13: a read the author
+        may not do (or of a missing document) answers its one sentence."""
+        try:
+            return self._handle(query, context)
+        except chat_guard.ChatRefused as refused:
+            return {"success": False, "error": str(refused)}
+
+    def _handle(self, query: str, context: dict = None) -> dict:
         """Handle task validation requests - routes to appropriate method"""
         if not frappe.db:
             return {
@@ -422,7 +430,7 @@ class TaskValidator:
         site_name = frappe.local.site
         
         try:
-            qtn = frappe.get_doc("Quotation", qtn_name)
+            qtn = chat_guard.read_doc("Quotation", qtn_name)  # TASKS-501 F13: read right first
         except frappe.DoesNotExistError:
             return {"success": False, "error": f"Quotation **{qtn_name}** not found."}
 
@@ -994,7 +1002,7 @@ class TaskValidator:
     def _diagnose_from_work_order(self, wo_name: str) -> Dict:
         """Diagnose starting from a Work Order — trace back to SO and QTN"""
         try:
-            wo = frappe.get_doc("Work Order", wo_name)
+            wo = chat_guard.read_doc("Work Order", wo_name)  # TASKS-501 F13: read right first
         except frappe.DoesNotExistError:
             return {"success": False, "error": f"Work Order **{wo_name}** not found."}
 
@@ -1237,7 +1245,7 @@ class TaskValidator:
     def _validate_quotation_downstream(self, qtn_name: str) -> Dict:
         """Validate all Sales Orders linked to a quotation"""
         try:
-            qtn = frappe.get_doc("Quotation", qtn_name)
+            qtn = chat_guard.read_doc("Quotation", qtn_name)  # TASKS-501 F13: read right first
         except frappe.DoesNotExistError:
             return {"success": False, "error": f"Quotation **{qtn_name}** not found."}
 
