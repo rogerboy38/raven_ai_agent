@@ -496,6 +496,30 @@ def _answering_bot(bot_name):
     return bot
 
 
+def _pre_outcome(replay: bool, route: str, called: bool, result, raised):
+    """TASKS-501 J1: what the @ai pre-processor answers for one skill call,
+    or None to go on (to the next pre-processor, the NOTHING_DONE below, or,
+    for a fresh command, the main router).
+
+    A fresh command: the skill's answer when it handled the message.
+    A confirmed plan (``replay``), once the skill was called:
+    - it raised: COMMAND_STOPPED with a ref (it may have changed something);
+    - it handled the message: its response;
+    - it answered without handling it: COMMAND_FAILED with a ref.
+    Never "nothing done" after the skill ran: that is said only when the
+    skill was not called at all."""
+    handled = isinstance(result, dict) and result.get("handled")
+    if not replay:
+        return result.get("response", "Done.") if handled else None
+    if not called:
+        return None
+    if raised is not None:
+        return chat_guard.failure_reply(chat_guard.COMMAND_STOPPED, route, raised)
+    if handled:
+        return result.get("response", "Done.")
+    return chat_guard.failure_reply(chat_guard.COMMAND_FAILED, route)
+
+
 def _post_pre_reply(channel_id: str, text: str, bot_name=None) -> None:
     """TASKS-501 I1: a reply of the @ai pre-processor, posted as the main V1
     path posts one: through the answering Raven Bot (``bot.send_message``),
@@ -781,17 +805,24 @@ def handle_raven_message_internal(doc=None, method=None):
                 # TASKS-501 I1: only the skill call is caught. Once the skill
                 # answered, its reply is posted by the @ai reply bot and the
                 # message ends here, whatever the post does.
-                _coa = None
+                _coa, _router, _raised = None, None, None
                 try:
                     from raven_ai_agent.skills.router import SkillRouter
+                    _router = SkillRouter()
                     # TASKS-501 H3: the scope names the message (G4 supersede)
                     with chat_guard.chat_scope(doc.owner, doc.channel_id, "pre:coa", message=doc.name):
-                        _coa = SkillRouter().route(query)
+                        _coa = _router.route(query)
                 except Exception as exc:
                     app_logger().warning(f"[AI Agent] pre:coa skill failed: {type(exc).__name__}")
-                    _coa = None
-                if _coa and _coa.get("handled"):
-                    _post_pre_reply(doc.channel_id, _coa.get("response", "Validation complete."), reply_bot)
+                    _coa, _raised = None, exc
+                # TASKS-501 J1: was a skill called (route() answers None for
+                # "no skill" and for "the skill raised")?
+                _called = _router is not None and (isinstance(_coa, dict) or _raised is not None
+                                                   or bool(getattr(_router, "last_called", None)))
+                _raised = _raised or getattr(_router, "last_error", None)
+                _text = _pre_outcome(_pre_route == "pre:coa", "pre:coa", _called, _coa, _raised)
+                if _text is not None:
+                    _post_pre_reply(doc.channel_id, _text, reply_bot)
                     return
             scanner_keywords = ["scan", "validate", "pre-flight", "preflight", "repair", "solve"]
             # TASKS-501 A2: the BOM agent's repair command is not a scan
@@ -809,23 +840,26 @@ def handle_raven_message_internal(doc=None, method=None):
             )
             if not _dqs_off and (_pre_route == "pre:dqs" or (_pre_route is None and any(trigger_regex(kw).search(query) for kw in scanner_keywords)
                                             and not _bom_repair and not _migration)):
-                scanner_result = None
+                scanner_result, _called, _raised = None, False, None
                 try:  # TASKS-501 I1: only the skill call is caught
                     from raven_ai_agent.skills.data_quality_scanner.skill import DataQualityScannerSkill
                     scanner = DataQualityScannerSkill()
                     with chat_guard.chat_scope(doc.owner, doc.channel_id, "pre:dqs", message=doc.name):  # H3
+                        _called = True  # TASKS-501 J1
                         scanner_result = scanner.handle(query, {"channel_id": doc.channel_id})
                 except Exception as exc:
                     app_logger().warning(f"[AI Agent] pre:dqs skill failed: {type(exc).__name__}")
-                    scanner_result = None
-                if scanner_result and scanner_result.get("handled"):
-                    _post_pre_reply(doc.channel_id, scanner_result.get("response", "Scan complete."), reply_bot)
+                    scanner_result, _raised = None, exc
+                _text = _pre_outcome(_pre_route == "pre:dqs", "pre:dqs", _called, scanner_result, _raised)
+                if _text is not None:
+                    _post_pre_reply(doc.channel_id, _text, reply_bot)
                     return
             # TASKS-501 H4: a confirmation taken for a pre-processor plan
             # whose skill did not handle it (switched off since, or it
             # failed) is answered "nothing done" and never reaches the main
             # router.
-            # TASKS-501 I1: only when the skill did not run or did not answer
+            # TASKS-501 I1 / J1: only when the route's skill was not called
+            # (switched off, or no skill for it)
             if _pre_route is not None:
                 _post_pre_reply(doc.channel_id, chat_guard.NOTHING_DONE, reply_bot)
                 return

@@ -1,8 +1,9 @@
 """TASKS-501 H4: "@ai confirm" takes a pre-processor plan (pre:coa or
 pre:dqs). If that route's skill then does not handle the replayed command,
-the answer is NOTHING_DONE (bilingual) and the command never falls through
-to the main @ai router. Two cases: the scanner was switched off between the
-plan and the confirmation, or the skill raised.
+the command never falls through to the main @ai router. If the scanner was
+switched off between the plan and the confirmation, the answer is
+NOTHING_DONE (bilingual). Since TASKS-501 J1, a skill that was called and
+raised answers COMMAND_STOPPED instead.
 
 DB-free (tests/conftest.py, tests/t501_fakes.py); no network, no provider.
 """
@@ -48,7 +49,8 @@ def test_the_scanner_switched_off_after_the_plan_answers_nothing_done(pre, monke
     assert pre.main == [] and inserted == []
 
 
-def test_a_skill_that_raises_on_the_confirmation_answers_nothing_done(pre, monkeypatch):  # noqa: F811
+def test_a_skill_that_raises_on_the_confirmation_answers_it_stopped(pre, monkeypatch):  # noqa: F811
+    # TASKS-501 J1: the skill was called, so not "nothing done"
     from raven_ai_agent.skills import router
 
     inserted = _spy(pre, monkeypatch)
@@ -61,7 +63,9 @@ def test_a_skill_that_raises_on_the_confirmation_answers_nothing_done(pre, monke
     before = len(pre.chat.sent)
     pre.chat.say("@ai confirm")
     # TASKS-501 I1: posted by the @ai reply bot, exactly once
-    assert pre.chat.sent[before:] == [_cg().NOTHING_DONE] and ACTED == []
+    out = pre.chat.sent[before:]
+    assert len(out) == 1 and out[0].startswith("The command stopped with an error") and ACTED == []
+    assert _cg().NOTHING_DONE not in out
     assert pre.main == [] and inserted == []
 
 

@@ -84,6 +84,7 @@ class DataQualityScannerSkill(SkillBase):
     
     def handle(self, query: str, context: Dict = None) -> Optional[Dict]:
         """Handle validation query"""
+        wrote = False  # TASKS-501 J1: set once a fix was written
         try:
             context = context or {}
             query_lower = query.lower()
@@ -180,6 +181,7 @@ class DataQualityScannerSkill(SkillBase):
             if fix_mode in ["apply", "force"] and result.get("issues"):
                 app_logger().info(f"[DataQualityScanner] Applying fixes (mode={fix_mode})")
                 fix_result = self._apply_fixes(doc_name, doc_type, result)
+                wrote = bool(isinstance(fix_result, dict) and fix_result.get("applied"))  # J1
                 app_logger().info(
                     f"[DataQualityScanner] _apply_fixes returned: "
                     f"{len(fix_result) if isinstance(fix_result, dict) else type(fix_result).__name__} keys"
@@ -228,6 +230,11 @@ class DataQualityScannerSkill(SkillBase):
         except chat_guard.ChatRefused as refused:  # TASKS-501 A4
             return {"handled": True, "response": f"🚫 {refused}", "confidence": 0.9}
         except Exception as e:
+            # TASKS-501 J1: once a fix was written, the answer is handled and
+            # says the command stopped and may have changed something
+            if wrote:
+                return {"handled": True, "success": False, "confidence": 0.9,
+                        "response": chat_guard.failure_reply(chat_guard.COMMAND_STOPPED, "dqs", e)}
             return {
                 "success": False,
                 "error": str(e)

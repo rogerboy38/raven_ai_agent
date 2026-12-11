@@ -83,9 +83,21 @@ NOTHING_TO_CONFIRM = (
 # TASKS-501 H4: a confirmation taken for a step that then could not run
 NOTHING_DONE = (
     "Nothing was done: the step this confirmation was for could not run now "
-    "(it is switched off or it failed). Send the command again. / No se hizo "
-    "nada: el paso que confirmó no pudo ejecutarse ahora (está desactivado o "
-    "falló). Envíe el comando de nuevo."
+    "(it is switched off, or nothing takes it). Send the command again. / No "
+    "se hizo nada: el paso que confirmó no pudo ejecutarse ahora (está "
+    "desactivado, o nada lo atiende). Envíe el comando de nuevo."
+)
+# TASKS-501 J1: a confirmed command whose skill ran and did not finish.
+# Neither says "nothing was done" nor "send it again": it may have written.
+COMMAND_FAILED = (
+    "The command did not complete: it reported an error (ref `{ref}`). Check "
+    "the document before doing anything else. / El comando no terminó: informó "
+    "un error (ref `{ref}`). Revise el documento antes de hacer otra cosa."
+)
+COMMAND_STOPPED = (
+    "The command stopped with an error and may have changed something; check "
+    "the document (ref `{ref}`). / El comando se detuvo con un error y puede "
+    "haber cambiado algo; revise el documento (ref `{ref}`)."
 )
 SUPERSEDED = (
     "Nothing has been changed, and this plan was not kept: you sent another "
@@ -317,6 +329,25 @@ def after_store(stored: bool) -> str:
     if not stored and superseded():
         return SUPERSEDED
     return CONFIRM_HINT.format(minutes=PENDING_TTL // 60)
+
+
+def failure_reply(sentence: str, where: str, exc: BaseException = None) -> str:
+    """TASKS-501 J1: ``sentence`` (COMMAND_FAILED or COMMAND_STOPPED) with a
+    new ref, and one Error Log row holding the place, the exception class
+    and the ref only (no exception text, no trace of the message)."""
+    import uuid
+
+    ref = uuid.uuid4().hex[:12]
+    try:
+        from raven_ai_agent.api import error_rows
+
+        lines = [f"where: {where}", f"ref: {ref}"]
+        if exc is not None:
+            lines.insert(1, f"exception: {type(exc).__name__}")
+        error_rows.log_error(title="Raven AI Agent chat command", message="\n".join(lines))
+    except Exception:
+        pass
+    return sentence.format(ref=ref)
 
 
 def note_message(user, channel, message_name) -> None:

@@ -62,6 +62,10 @@ class SkillRouter:
             Response dict from the handling skill, or None if no match
         """
         context = context or {}
+        # TASKS-501 J1: whether a skill was called, and the class of what it
+        # raised (route() answers None for both "no skill" and "raised")
+        self.last_called = None
+        self.last_error = None
         
         # Find matching skills
         matches = []
@@ -83,6 +87,7 @@ class SkillRouter:
         # Execute best match
         best_skill = matches[0][0]
         app_logger().info(f"[SkillRouter] Calling skill: {best_skill.name}")
+        self.last_called = getattr(best_skill, "name", "skill")
         try:
             result = best_skill.handle(query, context)
             if isinstance(result, dict):
@@ -94,6 +99,7 @@ class SkillRouter:
             return result
         except Exception as e:
             app_logger().error(f"[SkillRouter] Error in skill {best_skill.name}: {type(e).__name__}")
+            self.last_error = e
             return None
     
     def can_handle(self, query: str) -> bool:
