@@ -364,7 +364,10 @@ class BOMCreatorAgent:
                           getattr(batch, 'batch_quantity', None) or 
                           getattr(batch, 'total_net_weight', None) or 1000)
             
-            # Get UOM from Item (not Batch)
+            # Get UOM from Item (not Batch). TASKS-501 A2 (VM3 minor 3): what
+            # the body finds on its own is checked as the TDS path does (the
+            # checked agent refuses without read; missing alike).
+            self._require_read("Item", item_to_manufacture)
             item = frappe.get_doc("Item", item_to_manufacture)
             uom = item.stock_uom
             
@@ -374,6 +377,7 @@ class BOMCreatorAgent:
                 ["name", "item_code"], as_dict=True)
             
             if existing_bom:
+                self._require_read("BOM Creator", existing_bom.name)
                 return {
                     "success": True,
                     "status": "exists",
@@ -390,6 +394,7 @@ class BOMCreatorAgent:
                 {"item": item_to_manufacture, "is_active": 1}, "name")
             
             if existing_std_bom:
+                self._require_read("BOM", existing_std_bom)
                 return {
                     "success": True,
                     "status": "bom_exists",
@@ -411,6 +416,10 @@ class BOMCreatorAgent:
             
             # Add raw material placeholder
             raw_materials = []
+            for placeholder in ("M033", "0202"):
+                if frappe.db.exists("Item", placeholder):
+                    self._require_read("Item", placeholder)
+                    break
             if frappe.db.exists("Item", "M033"):
                 raw_materials.append({"item_code": "M033", "item_name": "Aloe Vera Gel", "qty": bom_quantity * 0.05, "uom": "Kg"})
             elif frappe.db.exists("Item", "0202"):
@@ -431,6 +440,7 @@ class BOMCreatorAgent:
             if options.get("include_packaging", True):
                 pkg_item = options.get("primary_packaging", "E001")
                 if frappe.db.exists("Item", pkg_item):
+                    self._require_read("Item", pkg_item)
                     pkg_qty = options.get("packages_count", 1)
                     bc.append("items", {
                         "item_code": pkg_item,
@@ -456,6 +466,8 @@ class BOMCreatorAgent:
                 "message": f"✅ **BOM Creator created:** [{bc.name}]({self.make_link('BOM Creator', bc.name)})\n\n  • Item: {item_to_manufacture}\n  • Qty: {bom_quantity} {uom}\n  • Materials: {len(bc.items)} items\n  • Batch: [{batch_name}]({self.make_link('Batch AMB', batch_name)})\n\n📝 Use `@ai submit bom {bc.name}` to generate actual BOMs."
             }
             
+        except frappe.PermissionError:
+            raise
         except frappe.DoesNotExistError:
             return {"success": False, "error": f"Batch AMB '{batch_name}' not found"}
         except Exception as e:

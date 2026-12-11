@@ -710,7 +710,9 @@ def handle_raven_message_internal(doc=None, method=None):
                 except Exception:
                     pass
             scanner_keywords = ["scan", "validate", "pre-flight", "preflight", "repair", "solve"]
-            if any(kw in q_lower for kw in scanner_keywords):
+            # TASKS-501 A2: the BOM agent's repair command is not a scan
+            _bom_repair = re.search(r"\b(?:bom\s+repair|repair\s+wo|reparar\s+(?:wo|orden))\b", q_lower)
+            if any(kw in q_lower for kw in scanner_keywords) and not _bom_repair:
                 try:
                     from raven_ai_agent.skills.data_quality_scanner.skill import DataQualityScannerSkill
                     scanner = DataQualityScannerSkill()

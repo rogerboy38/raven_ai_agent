@@ -232,8 +232,10 @@ def test_a_permitted_caller_reaches_the_body(fk, fn_name, args, loaded):
     bh, bc = _fns()
     fn = getattr(bh, fn_name, None) or getattr(bc, fn_name)
     fk._t493_writes.reset_mock()
-    fk._t493_writes.get_doc.return_value = MagicMock(item_code="ITEM-OK")  # TASKS-493 R2
+    # TASKS-493 R2; TASKS-501 A2: the Batch AMB names a readable Item to make
+    fk._t493_writes.get_doc.return_value = MagicMock(item_code="ITEM-OK", item_to_manufacture="ITEM-OK")
     fk._t493_writes.exists.return_value = None
+    fk._t493_writes.get_value.return_value = None  # TASKS-501 A2: no existing BOM found
     fn(*args)
     assert fk._t493_writes.get_doc.call_args_list[0].args == loaded
 

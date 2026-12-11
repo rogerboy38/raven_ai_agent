@@ -15,6 +15,13 @@ def frappe_mock():
     # order-independence: default = amb_w_tds absent; tests that exercise the
     # amb path override get_attr explicitly (mock module is shared across files)
     frappe.get_attr = MagicMock(side_effect=ImportError("amb_w_tds not installed"))
+    # TASKS-501 A2: the skill asks the author's rights; this author holds them
+    frappe.has_permission = MagicMock(return_value=True)
+    frappe.local = MagicMock(message_log=[], site="site.invalid")
+    # the repair tests below replace these; start each test from neutral ones
+    frappe.get_doc = MagicMock(name="get_doc")
+    frappe.db.get_value = MagicMock(return_value=None)
+    frappe.db.exists = MagicMock(return_value=False)
     frappe.utils = MagicMock()
     return frappe
 
@@ -69,18 +76,25 @@ class TestP4DryRunGating:
 
 
 class TestP5WoRepair:
+    """TASKS-501 A2: the Work Order is loaded after the write check and
+    changed through ``save()`` (a Version row), never ``db.set_value``."""
+
     def _wo(self, frappe_mock, docstatus=0, status="Draft", bom_no="BOM-GONE",
-            bom_exists=False, candidate=None):
-        frappe_mock.db.exists = MagicMock(
-            side_effect=lambda dt, name=None: {"Work Order": True,
-                                               "BOM": bom_exists}.get(dt, False))
+            bom_readable=False, candidate=None):
         wo = MagicMock(docstatus=docstatus, status=status, bom_no=bom_no,
                        production_item="0227-PWD", qty=25)
-        vals = [wo]
+        frappe_mock.get_doc = MagicMock(return_value=wo)
+
+        def has_permission(doctype=None, ptype="read", doc=None, user=None, **kw):
+            if doctype == "BOM" and doc == bom_no:
+                return bom_readable
+            return True
+
+        frappe_mock.has_permission = MagicMock(side_effect=has_permission)
         if candidate is not None:
-            frappe_mock.db.get_value = MagicMock(side_effect=[wo, candidate])
+            frappe_mock.db.get_value = MagicMock(side_effect=[candidate])
         else:
-            frappe_mock.db.get_value = MagicMock(side_effect=[wo, None, None])
+            frappe_mock.db.get_value = MagicMock(side_effect=[None, None, None])
         return wo
 
     def test_submitted_wo_refused(self, frappe_mock):
@@ -89,25 +103,29 @@ class TestP5WoRepair:
         assert "REFUSED" in r["response"] and "RECHAZADO" in r["response"]
 
     def test_plan_mode_reports_without_writing(self, frappe_mock):
-        self._wo(frappe_mock, candidate="BOM-0227-009")
+        wo = self._wo(frappe_mock, candidate="BOM-0227-009")
         frappe_mock.db.set_value = MagicMock()
         r = _skill().handle("bom repair wo MFG-WO-02625")
         frappe_mock.db.set_value.assert_not_called()
+        wo.save.assert_not_called()
         assert "Plan only" in r["response"] and "BOM-0227-009" in r["response"]
 
     def test_execute_repoints_draft_wo_with_dod(self, frappe_mock):
-        self._wo(frappe_mock, candidate="BOM-0227-009")
+        wo = self._wo(frappe_mock, candidate="BOM-0227-009")
         frappe_mock.db.set_value = MagicMock()
         frappe_mock.db.commit = MagicMock()
         r = _skill().handle("!bom repair wo MFG-WO-02625")
-        frappe_mock.db.set_value.assert_called_once_with(
-            "Work Order", "MFG-WO-02625", "bom_no", "BOM-0227-009")
+        frappe_mock.db.set_value.assert_not_called()
+        wo.save.assert_called_once_with()
+        assert wo.bom_no == "BOM-0227-009"
         assert "EXECUTED" in r["response"] and '"verified": true' in r["response"]
 
-    def test_missing_wo_graceful(self, frappe_mock):
-        frappe_mock.db.exists = MagicMock(return_value=False)
+    def test_missing_wo_answers_like_a_refused_one(self, frappe_mock):
+        frappe_mock.has_permission = MagicMock(side_effect=frappe_mock.DoesNotExistError("x"))
+        frappe_mock.get_doc = MagicMock()
         r = _skill().handle("bom repair wo MFG-WO-99999")
-        assert "not found" in r["response"]
+        assert "permission to change this Work Order" in r["response"]
+        frappe_mock.get_doc.assert_not_called()
 
 
 class TestP7GoldenFefo:
@@ -199,12 +217,13 @@ class TestEsHandleCoverage:
 class TestRepairDraftQuickWin:
     def test_draft_bom_surfaces_b1_path(self, frappe_mock):
         """#70 B1: MFG-WO-02625 -> draft BOM-0433-001 should be offered."""
-        frappe_mock.db.exists = MagicMock(
-            side_effect=lambda dt, name=None: dt == "Work Order")
         wo = MagicMock(docstatus=0, status="Draft", bom_no="BOM-0433-002",
                        production_item="0433", qty=25)
-        # get_value calls: WO fields -> submitted candidates (2x None) -> draft
-        frappe_mock.db.get_value = MagicMock(side_effect=[wo, None, None, "BOM-0433-001"])
+        frappe_mock.get_doc = MagicMock(return_value=wo)  # TASKS-501 A2
+        frappe_mock.has_permission = MagicMock(
+            side_effect=lambda doctype=None, ptype="read", doc=None, **k: doc != "BOM-0433-002")
+        # get_value calls: submitted candidates (2x None) -> draft
+        frappe_mock.db.get_value = MagicMock(side_effect=[None, None, "BOM-0433-001"])
         r = _skill().handle("bom repair wo MFG-WO-02625")
         assert "BOM-0433-001" in r["response"] and "quick-win" in r["response"]
 

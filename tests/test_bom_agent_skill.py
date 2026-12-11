@@ -15,6 +15,9 @@ def frappe_mock():
     # order-independence: default = amb_w_tds absent; tests that exercise the
     # amb path override get_attr explicitly (mock module is shared across files)
     frappe.get_attr = MagicMock(side_effect=ImportError("amb_w_tds not installed"))
+    # TASKS-501 A2: the skill asks the author's rights; this author holds them
+    frappe.has_permission = MagicMock(return_value=True)
+    frappe.local = MagicMock(message_log=[], site="site.invalid")
     return frappe
 
 
@@ -87,7 +90,7 @@ class TestDispatch:
         sys.modules[pkg.__name__] = pkg
         sys.modules[mod.__name__] = mod
         try:
-            r = self._skill().handle("create bom from tds 0307X")
+            r = self._skill().handle("!create bom from tds 0307X")  # TASKS-501 A2: confirmed
         finally:
             for k, v in saved.items():
                 if v is None:
@@ -109,7 +112,7 @@ class TestDispatch:
         saved = {k: sys.modules.get(k) for k in (pkg.__name__, mod.__name__)}
         sys.modules[pkg.__name__] = pkg; sys.modules[mod.__name__] = mod
         try:
-            r = self._skill().handle("create bom from tds 0307 spray TDS")
+            r = self._skill().handle("!create bom from tds 0307 spray TDS")  # TASKS-501 A2
         finally:
             for k, v in saved.items():
                 if v is None: sys.modules.pop(k, None)
@@ -162,7 +165,7 @@ class TestAmbPipelinePreferred:
         saved = {k: sys.modules.get(k) for k in (pkg.__name__, mod.__name__)}
         sys.modules[pkg.__name__] = pkg; sys.modules[mod.__name__] = mod
         try:
-            r = self._skill().handle("create bom from tds 0307 spray TDS")
+            r = self._skill().handle("!create bom from tds 0307 spray TDS")  # TASKS-501 A2
         finally:
             for k, v in saved.items():
                 if v is None: sys.modules.pop(k, None)

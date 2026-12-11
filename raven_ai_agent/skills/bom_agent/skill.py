@@ -11,8 +11,8 @@ Scope discipline:
 - `validate bom` delegates to BOMCreatorAgent.validate_bom_creator (read-only).
 - Write ops (!submit / !cancel / !revert / create bom for batch) are NOT
   claimed — they stay with the workflow stage and its confirmation gating.
-- `simulate blend FMIX-…` bridges to amb_w_tds BOMFormula.simulate_blend
-  (whitelisted doc method, read-only compute) when that app is installed.
+- `simulate blend FMIX-…` (and any FMIX id) only reads: TASKS-501 A4 —
+  amb_w_tds BOMFormula.simulate_blend saves the formula, so chat never calls it.
 """
 
 import json
@@ -23,6 +23,7 @@ from typing import Dict, Optional
 import frappe
 
 from raven_ai_agent.api.app_log import app_logger  # TASKS-490 A1
+from raven_ai_agent.api import chat_guard
 from raven_ai_agent.skills.bom_agent import family as family_mod
 from raven_ai_agent.skills.bom_agent import golden
 from raven_ai_agent.skills.framework import SkillBase
@@ -90,6 +91,9 @@ class BOMAgentSkill(SkillBase):
                 return self._serial_status(q)
             if "simulate blend" in ql or "simular mezcla" in ql or FMIX_RE.search(q):
                 return self._simulate_blend(q)
+        except chat_guard.ChatRefused as refused:
+            # TASKS-501 A2: the one refusal sentence, missing and refused alike
+            return self._reply(f"🚫 {refused}")
         except Exception as exc:  # noqa: BLE001
             # TASKS-490 A1: the exception class and the query's length, not its text.
             app_logger().error(f"[bom-agent] {type(exc).__name__} (query {len(q or '')} chars)")
@@ -100,14 +104,22 @@ class BOMAgentSkill(SkillBase):
     AMB_BOM_SKILL_API = "amb_w_tds.raven.bom_creator_agent.bom_skill_api"
 
     def _delegate_creator(self, q: str) -> Dict:
+        """TASKS-501 A2: a refusal is the one 🚫 sentence, as the checked
+        agent's refusals are."""
+        try:
+            return self._delegate_creator_checked(q)
+        except chat_guard.ChatRefused as refused:
+            return self._reply(f"🚫 {refused}")
+
+    def _delegate_creator_checked(self, q: str) -> Dict:
         """TDS-driven BOM creation. Preferred path: the amb_w_tds AI-BOM
         pipeline (per-product master templates, dry-run-first whitelisted
         API). Fallback: raven's template-copy agent.
 
         Convention: without `!` -> DRY RUN preview (no writes); with `!`
         -> real draft creation. Matches the existing ! execute discipline."""
-        dry_run = not q.lstrip().startswith("!")
-        request_text = q.lstrip("!").strip()
+        confirmed, request_text = chat_guard.split_confirm(q)
+        dry_run = not confirmed
 
         # Principle 2: resolve family HERE. A family without an amb master
         # template refuses honestly BEFORE any pipeline call — no silent
@@ -130,6 +142,10 @@ class BOMAgentSkill(SkillBase):
             fn = None
 
         if fn is not None:
+            if not dry_run:
+                # TASKS-501 A2/A4: the create right first, then a confirmed command
+                chat_guard.require("BOM Creator", "create")
+                chat_guard.gate(True, "bom_creator_from_tds", {}, request_text, "")
             try:
                 result = fn(request_text=request_text, dry_run=dry_run)
             except Exception as exc:  # noqa: BLE001
@@ -138,6 +154,10 @@ class BOMAgentSkill(SkillBase):
             if dry_run:
                 body += ("\n\n🔍 _Dry run — nothing was created. / Simulación; "
                          f"no se creó nada._ Execute with `@ai !{request_text}`")
+                # TASKS-501 A4: the same confirmation as every chat write
+                if chat_guard.may("BOM Creator", "create") and chat_guard.store(
+                        "bom_creator_from_tds", {"request": request_text}, request_text):
+                    body += "\n\n" + chat_guard.CONFIRM_HINT.format(minutes=chat_guard.PENDING_TTL // 60)
                 return self._reply(body)
             # Principle 1 — HONESTY: trust rows, not labels (#79). Verify.
             verified, name = self._verify_created(result, request_text)
@@ -161,6 +181,21 @@ class BOMAgentSkill(SkillBase):
         from raven_ai_agent.agents.bom_creator_agent import _CheckedBOMCreatorAgent
 
         m = re.search(r"(?:from\s+)?tds\s+(.+)$", request_text, re.IGNORECASE)
+        # TASKS-501 A2 (point 12): the fallback writes only behind the
+        # confirmation, as the pipeline path: rights first, then the plan.
+        chat_guard.require("BOM Creator", "create")
+        if m:
+            chat_guard.require("TDS Product Specification", "read", m.group(1).strip().strip("'\""))
+        plan = chat_guard.gate(
+            confirmed, "bom_creator_from_tds", {"request": request_text}, request_text,
+            f"Plan: create a draft BOM Creator for: {request_text}. / "
+            f"Plan: crear un BOM Creator (borrador) para: {request_text}.")
+        if plan is None and not confirmed:
+            # outside chat: the old dry-run discipline stays (nothing written)
+            return self._reply("🔍 _Dry run — nothing was created. / Simulación; no se creó nada._ "
+                               f"Execute with `@ai !{request_text}`")
+        if plan is not None:
+            return self._reply(plan)
         try:
             if m:
                 tds_name = m.group(1).strip().strip("'\"")
@@ -214,36 +249,39 @@ class BOMAgentSkill(SkillBase):
         return "\n\n".join(parts)
 
     def _validate(self, q: str) -> Dict:
-        from raven_ai_agent.agents.bom_creator_agent import BOMCreatorAgent
-
         m = BOM_ID_RE.search(q)
         if not m:
             return self._reply("Usage: `@ai validate bom BOM-XXXX`")
         name = m.group(1)
-        if frappe.db.exists("BOM Creator", name):
-            result = BOMCreatorAgent().validate_bom_creator(name)
+        # TASKS-501 A2 (point 12): read on the one document shown, missing and
+        # refused alike, then the checked agent.
+        if chat_guard.may("BOM Creator", "read", name):
+            from raven_ai_agent.agents.bom_creator_agent import _CheckedBOMCreatorAgent
+            try:
+                result = _CheckedBOMCreatorAgent().validate_bom_creator(name)
+            except frappe.PermissionError as refused:
+                return self._reply(f"🚫 {refused}")
             ok = result.get("success")
             body = result.get("message") or result.get("error") or ""
             return self._reply(f"{'✅' if ok else '❌'} **BOM Creator {name}** validation\n\n{body}")
-        if frappe.db.exists("BOM", name):
-            bom = frappe.get_doc("BOM", name)
-            issues = []
-            if not bom.items:
-                issues.append("no items")
-            zero = [i.item_code for i in bom.items if not i.qty]
-            if zero:
-                issues.append(f"zero-qty items: {', '.join(zero[:5])}")
-            missing = [i.item_code for i in bom.items
-                       if not frappe.db.exists("Item", i.item_code)]
-            if missing:
-                issues.append(f"unknown items: {', '.join(missing[:5])}")
-            if issues:
-                return self._reply(f"❌ **BOM {name}** issues:\n\n- " + "\n- ".join(issues))
-            return self._reply(
-                f"✅ **BOM {name}** structure OK — {len(bom.items)} items, "
-                f"qty {bom.quantity}, total cost {bom.total_cost or 0:,.2f}"
-            )
-        return self._reply(f"⚠️ **{name}** not found as BOM or BOM Creator.")
+        chat_guard.require("BOM", "read", name)
+        bom = frappe.get_doc("BOM", name)
+        issues = []
+        if not bom.items:
+            issues.append("no items")
+        zero = [i.item_code for i in bom.items if not i.qty]
+        if zero:
+            issues.append(f"zero-qty items: {', '.join(zero[:5])}")
+        missing = [i.item_code for i in bom.items
+                   if not frappe.db.exists("Item", i.item_code)]
+        if missing:
+            issues.append(f"unknown items: {', '.join(missing[:5])}")
+        if issues:
+            return self._reply(f"❌ **BOM {name}** issues:\n\n- " + "\n- ".join(issues))
+        return self._reply(
+            f"✅ **BOM {name}** structure OK — {len(bom.items)} items, "
+            f"qty {bom.quantity}, total cost {bom.total_cost or 0:,.2f}"
+        )
 
     # ---- read-only reports (implemented here, previously fictional) --- #
     def _bom_health(self) -> Dict:
@@ -331,6 +369,7 @@ class BOMAgentSkill(SkillBase):
             return self._reply("Usage: `@ai bom inspect BOM-XXXX`")
         from raven_ai_agent.api.bom_fixer import get_bom_details
 
+        chat_guard.require("BOM", "read", m.group(1))  # TASKS-501 A2
         result = get_bom_details(m.group(1))
         if result.get("success"):
             return self._reply(result.get("message", "OK"))
@@ -387,8 +426,8 @@ class BOMAgentSkill(SkillBase):
         serial = q.split("serial status", 1)[-1].strip()
         if not serial:
             return self._reply("Usage: `@ai serial status <SERIAL>`")
-        if not frappe.db.exists("Serial No", serial):
-            return self._reply(f"⚠️ Serial **{serial}** not found.")
+        # TASKS-501 A2: read on that Serial No (missing and refused alike)
+        chat_guard.require("Serial No", "read", serial)
         s = frappe.db.get_value(
             "Serial No", serial,
             ["item_code", "status", "batch_no", "warehouse"], as_dict=True)
@@ -417,20 +456,17 @@ class BOMAgentSkill(SkillBase):
         name = m.group(1)
         if not frappe.db.exists("DocType", "BOM Formula"):
             return self._reply("⚠️ BOM Formula doctype not installed on this site (amb_w_tds).")
-        if not frappe.db.exists("BOM Formula", name):
-            return self._reply(f"⚠️ BOM Formula **{name}** not found.")
-        doc = frappe.get_doc("BOM Formula", name)
-        if not hasattr(doc, "simulate_blend"):
-            return self._reply("⚠️ simulate_blend not available on this amb_w_tds version.")
-        try:
-            result = doc.simulate_blend()
-        except frappe.ValidationError as exc:
-            return self._reply(f"⚠️ **{name}** cannot simulate yet: {exc}")
-        if isinstance(result, dict):
-            body = result.get("message") or frappe.as_json(result, indent=1)[:1500]
-        else:
-            body = str(result)[:1500]
-        return self._reply(f"🧪 **Blend simulation — {name}** (read-only)\n\n{body}")
+        # TASKS-501 A2: read on that BOM Formula (missing and refused alike).
+        # TASKS-501 A4 (a formula number in chat): the chat skill only reads.
+        # ``BOM Formula.simulate_blend`` (amb_w_tds) saves the formula, so it
+        # is not called from chat; nothing is saved here.
+        chat_guard.require("BOM Formula", "read", name)
+        return self._reply(
+            f"🧪 **BOM Formula {name}** — the blend simulation is not run from chat, because "
+            "running it saves the formula. Open the formula in the desk to simulate it. "
+            "Nothing was saved. / La simulación de mezcla no se ejecuta desde el chat, porque "
+            "al ejecutarla se guarda la fórmula. Abra la fórmula en el escritorio para "
+            "simularla. No se guardó nada.")
 
     # ---- v2: verification, repair, lots, help, DoD -------------------- #
     def _verify_created(self, result, request_text: str):
@@ -454,59 +490,73 @@ class BOMAgentSkill(SkillBase):
             app_logger().warning(f"[bom-agent] verify_created failed: {type(exc).__name__}")  # TASKS-493 A1: class only, no traceback
         return False, name
 
+    # TASKS-501 A2: the whole command, any case: (!)bom repair wo <WO>,
+    # repair wo <WO>, reparar wo|orden <WO>.
+    REPAIR_RE = r"(?:bom repair wo|bom repair|repair wo|reparar (?:wo|orden)) (?P<wo>(?:MFG-WO|WO)-[\w-]+)"
+
     def _repair_wo(self, q: str) -> Dict:
         """Principle 5: repair a DRAFT WO pointing at a missing BOM.
-        Plan by default; '!' executes. Refuses non-draft WOs, always."""
-        execute = q.lstrip().startswith("!")
-        m = re.search(r"\b(MFG-WO-[\w-]+|WO-[\w-]+)\b", q, re.IGNORECASE)
+
+        TASKS-501 A2 (VM3 major 2): write on the Work Order and read on the
+        candidate BOM first (missing and refused alike), then the plan and
+        the one confirmation; the change goes through ``save()`` (a Version
+        row), never ``db.set_value``. Refuses non-draft WOs, always."""
+        confirmed, command = chat_guard.split_confirm(q)
+        m = chat_guard.fullmatch(self.REPAIR_RE, command)
         if not m:
             return self._reply("Usage: `@ai bom repair wo MFG-WO-XXXXX` "
-                               "(add `!` to execute after reviewing the plan)")
-        wo_name = m.group(1).upper()
-        if not frappe.db.exists("Work Order", wo_name):
-            return self._reply(f"⚠️ Work Order **{wo_name}** not found. / Orden no encontrada.")
-        wo = frappe.db.get_value(
-            "Work Order", wo_name,
-            ["docstatus", "status", "bom_no", "production_item", "qty"], as_dict=True)
+                               "(answer `confirm` to its plan, or add `!`)")
+        wo_name = m.group("wo").upper()
+        chat_guard.require("Work Order", "write", wo_name)
+        wo = frappe.get_doc("Work Order", wo_name)
         if wo.docstatus != 0:
             return self._reply(
                 f"🚫 **REFUSED / RECHAZADO** — {wo_name} is {wo.status} "
                 f"(docstatus={wo.docstatus}). Repair only touches DRAFT work orders; "
                 "submitted/in-process WOs need a human decision.")
-        bom_exists = bool(wo.bom_no and frappe.db.exists("BOM", wo.bom_no))
+        bom_ok = bool(wo.bom_no and chat_guard.may("BOM", "read", wo.bom_no))
         lines = [f"🔧 **WO repair plan — {wo_name}** (item {wo.production_item}, qty {wo.qty})", ""]
-        if bom_exists:
+        if bom_ok:
             docstatus = frappe.db.get_value("BOM", wo.bom_no, "docstatus")
             if docstatus == 1:
                 return self._reply(
                     f"✅ {wo_name} already points at submitted BOM **{wo.bom_no}** — nothing to repair.")
             lines.append(f"- Current BOM **{wo.bom_no}** exists but docstatus={docstatus} (not submitted).")
         else:
-            lines.append(f"- Current bom_no **{wo.bom_no or '(empty)'}** does NOT exist (the #70 failure mode).")
+            lines.append(f"- Current bom_no **{wo.bom_no or '(empty)'}** is missing or not readable (the #70 failure mode).")
         candidate = frappe.db.get_value(
             "BOM", {"item": wo.production_item, "is_active": 1, "docstatus": 1,
                     "is_default": 1}, "name") or frappe.db.get_value(
             "BOM", {"item": wo.production_item, "is_active": 1, "docstatus": 1}, "name")
-        if candidate:
+        if candidate and chat_guard.may("BOM", "read", candidate):
             lines.append(f"- Candidate replacement: active submitted BOM **{candidate}** ✔")
-            if execute:
-                before = wo.bom_no
-                frappe.db.set_value("Work Order", wo_name, "bom_no", candidate)
-                frappe.db.commit()
-                lines.append(f"\n✅ **EXECUTED**: {wo_name}.bom_no re-pointed → **{candidate}**")
-                return self._reply("\n".join(lines) + self._dod_json(
-                    "repoint_wo_bom", wo_name, verified=True,
-                    extra={"before": before, "after": candidate}))
-            lines.append(f"\n🔍 _Plan only — nothing changed._ Execute: `@ai !bom repair wo {wo_name}`")
-            return self._reply("\n".join(lines))
+            plan = chat_guard.gate(
+                confirmed, "bom_repair_wo", {"wo": wo_name, "bom": candidate},
+                f"bom repair wo {wo_name}",
+                "\n".join(lines) + f"\n\nPlan: set Work Order {wo_name} BOM to {candidate}. / "
+                f"Plan: cambiar la LdM de la orden {wo_name} a {candidate}.")
+            if plan is not None:
+                return self._reply(plan)
+            if not confirmed:
+                lines.append(f"\n🔍 _Plan only — nothing changed._ Execute: `@ai !bom repair wo {wo_name}`")
+                return self._reply("\n".join(lines))
+            before = wo.bom_no
+            chat_guard.guard("Work Order", "write", wo)
+            wo.bom_no = candidate
+            wo.save()
+            frappe.db.commit()
+            lines.append(f"\n✅ **EXECUTED**: {wo_name}.bom_no re-pointed → **{candidate}**")
+            return self._reply("\n".join(lines) + self._dod_json(
+                "repoint_wo_bom", wo_name, verified=True,
+                extra={"before": before, "after": candidate}))
         draft_bom = frappe.db.get_value(
             "BOM", {"item": wo.production_item, "docstatus": 0}, "name")
-        if draft_bom:
+        if draft_bom and chat_guard.may("BOM", "read", draft_bom):
             lines.append(
                 f"- 📝 DRAFT BOM **{draft_bom}** exists for {wo.production_item} — the quick-win path:\n"
                 f"  1. review + submit it (Desk, or `@ai !submit bom {draft_bom}` if it is a BOM Creator)\n"
                 f"  2. then `@ai !bom repair wo {wo_name}` to re-point")
-            lines.append(f"\n🔍 _Plan only — nothing changed. / Solo plan; nada cambió._")
+            lines.append("\n🔍 _Plan only — nothing changed. / Solo plan; nada cambió._")
             return self._reply("\n".join(lines))
         fam = family_mod.resolve(wo.production_item or "")
         if fam and fam.template_available:
