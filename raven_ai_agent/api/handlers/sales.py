@@ -7,6 +7,8 @@ import re
 import requests
 from typing import Optional, Dict, List
 
+from raven_ai_agent.api import chat_guard
+
 
 class SalesMixin:
     """Mixin for _handle_sales_commands"""
@@ -312,7 +314,7 @@ class SalesMixin:
                 return {"success": False, "error": str(e)}
         
         # Create Opportunity
-        if "create opportunit" in query_lower or "crear oportunidad" in query_lower:
+        if chat_guard.word(query_lower, "create opportunity", "create opportunities", "crear oportunidad"):
             customer_match = re.search(r'(?:for|para)\s+["\']?(.+?)["\']?\s*$', query, re.IGNORECASE)
             if customer_match:
                 customer_name = customer_match.group(1).strip()
@@ -322,6 +324,7 @@ class SalesMixin:
                     if not customer:
                         return {"success": False, "error": f"Customer '{customer_name}' not found. Create customer first."}
                     
+                    chat_guard.require("Opportunity", "create")  # TASKS-501 A4
                     if not is_confirm:
                         return {
                             "requires_confirmation": True,
@@ -335,6 +338,7 @@ class SalesMixin:
                         "status": "Open",
                         "sales_stage": "Prospecting"
                     })
+                    chat_guard.guard("Opportunity", "create")  # TASKS-501 A4
                     opp.insert()
                     site_name = frappe.local.site
                     return {
@@ -361,6 +365,7 @@ class SalesMixin:
         if so_match and ("check inventory" in query_lower or "verificar inventario" in query_lower or "disponibilidad" in query_lower):
             try:
                 so_name = so_match.group(1)
+                chat_guard.require("Sales Order", "read", so_name)  # TASKS-501 A4
                 so = frappe.get_doc("Sales Order", so_name)
                 items_status = []
                 all_available = True
@@ -382,9 +387,10 @@ class SalesMixin:
                 return {"success": False, "error": str(e)}
         
         # Create Material Request from Sales Order
-        if so_match and ("create material request" in query_lower or "crear solicitud de material" in query_lower):
+        if so_match and chat_guard.word(query_lower, "create material request", "crear solicitud de material"):
             try:
                 so_name = so_match.group(1)
+                chat_guard.require("Sales Order", "read", so_name)  # TASKS-501 A4
                 so = frappe.get_doc("Sales Order", so_name)
                 
                 # Check which items need purchasing
@@ -404,6 +410,7 @@ class SalesMixin:
                 if not items_to_request:
                     return {"success": True, "message": f"✅ All items for {so_name} are in stock. No Material Request needed."}
                 
+                chat_guard.require("Material Request", "create")  # TASKS-501 A4
                 if not is_confirm:
                     items_preview = [f"  - {i['item_code']}: {i['qty']}" for i in items_to_request[:5]]
                     return {
@@ -417,6 +424,7 @@ class SalesMixin:
                     "schedule_date": so.delivery_date or frappe.utils.nowdate(),
                     "items": items_to_request
                 })
+                chat_guard.guard("Material Request", "create")  # TASKS-501 A4
                 mr.insert()
                 site_name = frappe.local.site
                 return {
@@ -451,11 +459,13 @@ class SalesMixin:
         
         # Create RFQ from Material Request
         mr_match = re.search(r'(MAT-MR-\d+-\d+|MR-[^\s]+)', query, re.IGNORECASE)
-        if mr_match and ("create rfq" in query_lower or "crear solicitud de cotizacion" in query_lower):
+        if mr_match and chat_guard.word(query_lower, "create rfq", "crear solicitud de cotizacion"):
             try:
                 mr_name = mr_match.group(1)
+                chat_guard.require("Material Request", "read", mr_name)  # TASKS-501 A4
                 mr = frappe.get_doc("Material Request", mr_name)
                 
+                chat_guard.require("Request for Quotation", "create")  # TASKS-501 A4
                 if not is_confirm:
                     items_preview = [f"  - {i.item_code}: {i.qty}" for i in mr.items[:5]]
                     return {
@@ -475,6 +485,7 @@ class SalesMixin:
                         "material_request_item": item.name
                     } for item in mr.items]
                 })
+                chat_guard.guard("Request for Quotation", "create")  # TASKS-501 A4
                 rfq.insert()
                 site_name = frappe.local.site
                 return {
@@ -531,11 +542,13 @@ class SalesMixin:
         
         # Create Purchase Order from Supplier Quotation
         sq_match = re.search(r'(PUR-SQTN-\d+-\d+|SQ-[^\s]+)', query, re.IGNORECASE)
-        if sq_match and ("create po" in query_lower or "create purchase order" in query_lower or "crear orden de compra" in query_lower):
+        if sq_match and chat_guard.word(query_lower, "create po", "create purchase order", "crear orden de compra"):
             try:
                 sq_name = sq_match.group(1)
+                chat_guard.require("Supplier Quotation", "read", sq_name)  # TASKS-501 A4
                 sq = frappe.get_doc("Supplier Quotation", sq_name)
                 
+                chat_guard.require("Purchase Order", "create")  # TASKS-501 A4
                 if not is_confirm:
                     items_preview = [f"  - {i.item_code}: {i.qty} @ ${i.rate:,.2f}" for i in sq.items[:5]]
                     return {
@@ -556,6 +569,7 @@ class SalesMixin:
                         "supplier_quotation_item": item.name
                     } for item in sq.items]
                 })
+                chat_guard.guard("Purchase Order", "create")  # TASKS-501 A4
                 po.insert()
                 site_name = frappe.local.site
                 return {
@@ -591,9 +605,10 @@ class SalesMixin:
         
         # Receive Goods (Purchase Receipt from PO)
         po_match = re.search(r'(PUR-ORD-\d+-\d+|PO-[^\s]+)', query, re.IGNORECASE)
-        if po_match and ("receive goods" in query_lower or "recibir mercancia" in query_lower or "purchase receipt" in query_lower):
+        if po_match and chat_guard.word(query_lower, "receive goods", "recibir mercancia", "purchase receipt"):
             try:
                 po_name = po_match.group(1)
+                chat_guard.require("Purchase Order", "read", po_name)  # TASKS-501 A4
                 po = frappe.get_doc("Purchase Order", po_name)
                 
                 # Check pending items
@@ -613,6 +628,7 @@ class SalesMixin:
                 if not pending_items:
                     return {"success": True, "message": f"✅ All items from {po_name} already received."}
                 
+                chat_guard.require("Purchase Receipt", "create")  # TASKS-501 A4
                 if not is_confirm:
                     items_preview = [f"  - {i['item_code']}: {i['qty']}" for i in pending_items[:5]]
                     return {
@@ -625,6 +641,7 @@ class SalesMixin:
                     "supplier": po.supplier,
                     "items": pending_items
                 })
+                chat_guard.guard("Purchase Receipt", "create")  # TASKS-501 A4
                 pr.insert()
                 site_name = frappe.local.site
                 return {
@@ -635,11 +652,13 @@ class SalesMixin:
                 return {"success": False, "error": str(e)}
         
         # Create Purchase Invoice from PO
-        if po_match and ("create purchase invoice" in query_lower or "bill" in query_lower or "factura de compra" in query_lower):
+        if po_match and chat_guard.word(query_lower, "create purchase invoice", "bill", "factura de compra"):
             try:
                 po_name = po_match.group(1)
+                chat_guard.require("Purchase Order", "read", po_name)  # TASKS-501 A4
                 po = frappe.get_doc("Purchase Order", po_name)
                 
+                chat_guard.require("Purchase Invoice", "create")  # TASKS-501 A4
                 if not is_confirm:
                     return {
                         "requires_confirmation": True,
@@ -657,6 +676,7 @@ class SalesMixin:
                         "purchase_order": po_name
                     } for item in po.items]
                 })
+                chat_guard.guard("Purchase Invoice", "create")  # TASKS-501 A4
                 pi.insert()
                 site_name = frappe.local.site
                 return {
@@ -667,9 +687,10 @@ class SalesMixin:
                 return {"success": False, "error": str(e)}
         
         # Create Delivery Note from Sales Order
-        if so_match and ("create delivery" in query_lower or "ship" in query_lower or "deliver" in query_lower or "nota de entrega" in query_lower or "!delivery" in query_lower or "delivery note" in query_lower):
+        if so_match and chat_guard.word(query_lower, "create delivery", "ship", "deliver", "nota de entrega", "delivery note"):
             try:
                 so_name = so_match.group(1)
+                chat_guard.require("Sales Order", "read", so_name)  # TASKS-501 A4
                 so = frappe.get_doc("Sales Order", so_name)
                 
                 # Check pending items
@@ -689,6 +710,7 @@ class SalesMixin:
                 if not pending_items:
                     return {"success": True, "message": f"✅ All items from {so_name} already delivered."}
                 
+                chat_guard.require("Delivery Note", "create")  # TASKS-501 A4
                 if not is_confirm:
                     items_preview = [f"  - {i['item_code']}: {i['qty']}" for i in pending_items[:5]]
                     return {
@@ -701,6 +723,7 @@ class SalesMixin:
                     "customer": so.customer,
                     "items": pending_items
                 })
+                chat_guard.guard("Delivery Note", "create")  # TASKS-501 A4
                 dn.insert()
                 site_name = frappe.local.site
                 return {
@@ -721,7 +744,7 @@ class SalesMixin:
         #   The posting_date drives the FIX T-1 exchange rate lookup.
         #   set_posting_time=1 tells ERPNext to respect our date instead of overriding.
         dn_match = re.search(r'(MAT-DN-\d+-\d+|DN-[^\s]+)', query, re.IGNORECASE)
-        if (so_match or dn_match) and ("invoice" in query_lower or "factura" in query_lower):
+        if (so_match or dn_match) and chat_guard.word(query_lower, "invoice", "factura", "create invoice", "crear factura"):
             try:
                 # --- Parse optional posting_date from command ---
                 # Supports: "date 2024-01-15", "fecha 2024-01-15", "posting_date 2024-01-15"
@@ -730,10 +753,12 @@ class SalesMixin:
                 
                 if dn_match:
                     dn_name = dn_match.group(1)
+                    chat_guard.require("Delivery Note", "read", dn_name)  # TASKS-501 A4
                     dn = frappe.get_doc("Delivery Note", dn_name)
                     # Discover CFDI fields from the DN (or its linked SO)
                     cfdi_fields = self._discover_mx_cfdi_fields(dn)
                     
+                    chat_guard.require("Sales Invoice", "create")  # TASKS-501 A4
                     if not is_confirm:
                         currency = dn.currency or "USD"
                         cfdi_info = f"\n  🇲🇽 CFDI: {cfdi_fields.get('mx_payment_option','?')} | Use: {cfdi_fields.get('mx_cfdi_use','?')} | Pay: {cfdi_fields.get('mode_of_payment','?')}"
@@ -771,6 +796,7 @@ class SalesMixin:
                             psk = frappe.db.get_value("Item", item.item_code, "mx_product_service_key")
                             if psk:
                                 item.mx_product_service_key = psk
+                    chat_guard.guard("Sales Invoice", "create")  # TASKS-501 A4
                     si.insert()
                     site_name = frappe.local.site
                     fx_msg = ""
@@ -783,10 +809,12 @@ class SalesMixin:
                     }
                 elif so_match:
                     so_name = so_match.group(1)
+                    chat_guard.require("Sales Order", "read", so_name)  # TASKS-501 A4
                     so = frappe.get_doc("Sales Order", so_name)
                     # Discover CFDI fields from the SO
                     cfdi_fields = self._discover_mx_cfdi_fields(so)
                     
+                    chat_guard.require("Sales Invoice", "create")  # TASKS-501 A4
                     if not is_confirm:
                         currency = so.currency or "USD"
                         cfdi_info = f"\n  🇲🇽 CFDI: {cfdi_fields.get('mx_payment_option','?')} | Use: {cfdi_fields.get('mx_cfdi_use','?')} | Pay: {cfdi_fields.get('mode_of_payment','?')}"
@@ -824,6 +852,7 @@ class SalesMixin:
                             psk = frappe.db.get_value("Item", item.item_code, "mx_product_service_key")
                             if psk:
                                 item.mx_product_service_key = psk
+                    chat_guard.guard("Sales Invoice", "create")  # TASKS-501 A4
                     si.insert()
                     site_name = frappe.local.site
                     fx_msg = ""

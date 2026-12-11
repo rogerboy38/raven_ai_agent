@@ -8,6 +8,7 @@ Functions:
 - force_fix_submitted_bom(bom_name, label_code) - Direct SQL fix for stubborn BOMs
 """
 import frappe
+from raven_ai_agent.api import chat_guard
 from raven_ai_agent.api import agent_role
 from frappe import _
 from typing import List, Dict, Optional
@@ -149,7 +150,8 @@ def check_and_fix_item(item_code: str, auto_fix: bool = False) -> Dict:
                     # Draft - add label directly
                     bom_doc = frappe.get_doc("BOM", bom_name)
                     if add_label_to_bom(bom_doc, label_code):
-                        bom_doc.save(ignore_permissions=True)
+                        chat_guard.guard("BOM", "write", bom_doc)  # TASKS-501 A4
+                        bom_doc.save()
                         result["boms_fixed"].append({
                             "bom": bom_name,
                             "action": "Added label to draft BOM"
@@ -159,7 +161,10 @@ def check_and_fix_item(item_code: str, auto_fix: bool = False) -> Dict:
                     # Submitted - Cancel → Draft → Add → Re-submit
                     bom_doc = frappe.get_doc("BOM", bom_name)
                     
-                    # Step 1: Cancel
+                    # Step 1: Cancel (TASKS-501 A4: the author's rights for all three)
+                    chat_guard.guard("BOM", "cancel", bom_doc)
+                    chat_guard.guard("BOM", "create")
+                    chat_guard.guard("BOM", "submit")
                     bom_doc.cancel()
                     
                     # Step 2: Amend (create new version)
@@ -171,7 +176,7 @@ def check_and_fix_item(item_code: str, auto_fix: bool = False) -> Dict:
                     add_label_to_bom(new_bom, label_code)
                     
                     # Step 4: Save and submit
-                    new_bom.insert(ignore_permissions=True)
+                    new_bom.insert()
                     new_bom.submit()
                     
                     result["boms_fixed"].append({
@@ -188,6 +193,8 @@ def check_and_fix_item(item_code: str, auto_fix: bool = False) -> Dict:
                         "docstatus": docstatus
                     })
                     
+            except chat_guard.ChatRefused as refused:
+                result["errors"].append(f"{bom_name}: {refused}")
             except Exception as e:
                 result["errors"].append(f"Error fixing {bom_name}: {str(e)}")
                 frappe.db.rollback()

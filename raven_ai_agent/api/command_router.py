@@ -229,41 +229,42 @@ class CommandRouterMixin:
             return self._bom_for_batch(confirmed, m.group("batch").upper())
 
         # === DISPATCH TO HANDLER MODULES ===
-        # Manufacturing SOP
-        result = self._handle_manufacturing_commands(query, query_lower, is_confirm=confirmed)
-        if result is not None:
-            return result
+        # TASKS-501 A4: the handler modules write only on a confirmed command
+        # (the ``!`` prefix, or ``confirm`` / ``confirmar`` replaying the
+        # stored command once): the scope carries that answer to every
+        # write site's ``guard``, which also asks the author's right there.
+        # A handler's preview stores the command (this route, this author and
+        # channel, once, 10 minutes); a refusal answers its sentence.
+        return self._dispatch_handlers(query, query_lower, confirmed)
 
-        # BOM Commands
-        result = self._handle_bom_commands(query, query_lower, is_confirm=confirmed)
-        if result is not None:
-            return result
+    _HANDLERS = (
+        "_handle_manufacturing_commands", "_handle_bom_commands", "_handle_web_search_commands",
+        "_handle_sales_commands", "_handle_quotation_commands", "_handle_quality_commands",
+        "_handle_analytics_commands",
+    )
 
-        # Direct Web Search
-        result = self._handle_web_search_commands(query, query_lower)
-        if result is not None:
-            return result
-
-        # Sales-to-Purchase Cycle (pass is_confirm for ! commands)
-        result = self._handle_sales_commands(query, query_lower, is_confirm=confirmed)
-        if result is not None:
-            return result
-
-        # Quotation Management
-        result = self._handle_quotation_commands(query, query_lower, is_confirm=confirmed)
-        if result is not None:
-            return result
-
-        # Phase 3: Quality Management System
-        result = self._handle_quality_commands(query, query_lower, is_confirm=confirmed)
-        if result is not None:
-            return result
-
-        # Phase 4: Analytics & Reporting
-        result = self._handle_analytics_commands(query, query_lower, is_confirm=confirmed)
-        if result is not None:
-            return result
-
+    def _dispatch_handlers(self, query: str, query_lower: str, confirmed: bool):
+        scope = chat_guard.current()
+        if scope is not None and confirmed:
+            scope.confirmed = True
+        try:
+            for name in self._HANDLERS:
+                handler = getattr(self, name)
+                if name == "_handle_web_search_commands":
+                    result = handler(query, query_lower)
+                else:
+                    result = handler(query, query_lower, is_confirm=confirmed)
+                if result is None:
+                    continue
+                if isinstance(result, dict) and result.get("requires_confirmation") and scope is not None:
+                    canonical = re.sub(r"\s+", " ", query).strip()
+                    chat_guard.store("handler", {"handler": name}, canonical)
+                    hint = chat_guard.CONFIRM_HINT.format(minutes=chat_guard.PENDING_TTL // 60)
+                    result = dict(result)
+                    result["preview"] = f"{result.get('preview', '')}\n\n{hint}"
+                return result
+        except chat_guard.ChatRefused as refused:
+            return {"success": False, "error": str(refused)}
         return None
 
     # ---- TASKS-501 A2/A4: BOM writes reached by the workflow grammar ----
@@ -292,9 +293,9 @@ class CommandRouterMixin:
                                f"  Items: {len(bom_doc.items)}\n"
                                f"  Status: Submitted"
                 }
-            from raven_ai_agent.agents.bom_creator_agent import submit_bom_creator_internal
+            from raven_ai_agent.agents.bom_creator_agent import submit_bom_creator_internal as submit_bom_creator
             chat_guard.guard("BOM Creator", "submit", bom_name)
-            result = submit_bom_creator_internal(bom_name)
+            result = submit_bom_creator(bom_name)
             if result.get("success"):
                 return {"success": True,
                         "message": result.get("message", f"✅ BOM Creator '{bom_name}' submitted successfully!")}
@@ -312,10 +313,10 @@ class CommandRouterMixin:
         agent asks read on the Batch AMB and on every document its body
         finds, and create on BOM Creator."""
         def run():
-            from raven_ai_agent.agents.bom_creator_agent import create_bom_for_batch_internal
+            from raven_ai_agent.agents.bom_creator_agent import create_bom_for_batch_internal as create_bom_for_batch
             chat_guard.guard("BOM Creator", "create")
             try:
-                result = create_bom_for_batch_internal(batch_name)
+                result = create_bom_for_batch(batch_name)
             except frappe.PermissionError as refused:
                 return {"success": False, "error": str(refused)}
             if result.get("success"):

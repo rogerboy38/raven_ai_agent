@@ -8,6 +8,8 @@ import requests
 from typing import Optional, Dict, List
 
 
+from raven_ai_agent.api import chat_guard
+
 class BOMMixin:
     """Mixin for _handle_bom_commands"""
 
@@ -114,7 +116,7 @@ class BOMMixin:
         # ==================== BOM LABEL FIXER ====================
         
         # Check BOM labels for item
-        if "check bom" in query_lower or "fix bom" in query_lower or "bom label" in query_lower:
+        if chat_guard.word(query_lower, "check bom", "fix bom", "bom label"):
             try:
                 from raven_ai_agent.api.bom_fixer import check_and_fix_item, fix_multiple_items, force_fix_submitted_bom
                 
@@ -122,35 +124,24 @@ class BOMMixin:
                 item_match = re.search(r'(?:for|item|items?)\s+([^\s,]+(?:\s*,\s*[^\s,]+)*)', query, re.IGNORECASE)
                 bom_match = re.search(r'(BOM-[^\s]+)', query, re.IGNORECASE)
                 
-                # Force fix specific BOM
-                if "force" in query_lower and bom_match:
-                    # TASKS-493 R3: a raw SQL write; System Manager only, as
-                    # the REST api_force_fix_bom (TASKS-475d ruling 1).
-                    from raven_ai_agent.api import agent_role
-
-                    if not agent_role.is_system_manager():
-                        return {"success": False, "error": agent_role.SYSTEM_MANAGER_REFUSAL}
-                    bom_name = bom_match.group(1)
-                    label_match = re.search(r'label\s+(LBL[^\s]+)', query, re.IGNORECASE)
-                    if label_match:
-                        label_code = label_match.group(1)
-                    else:
-                        # Try to derive from BOM name
-                        base = bom_name.replace("BOM-", "").split("-")[0]
-                        label_code = f"LBL{base}"
-                    
-                    result = force_fix_submitted_bom(bom_name, label_code)
-                    if result["success"]:
-                        return {"success": True, "message": f"⚡ **FORCE FIX RESULT**\n\n{result['message']}"}
-                    else:
-                        return {"success": False, "error": result["message"]}
+                # Force fix specific BOM: a raw SQL write, not by chat (TASKS-501 A4;
+                # the REST api_force_fix_bom stays System Manager only).
+                if chat_guard.word(query_lower, "force") and bom_match:
+                    return {"success": False, "error": chat_guard.NOT_BY_CHAT}
                 
                 # Check/fix single item
                 elif item_match:
                     items_str = item_match.group(1)
                     items = [i.strip() for i in items_str.split(",")]
                     
-                    auto_fix = "fix" in query_lower or is_confirm
+                    # TASKS-501 A4: "fix bom" writes only when confirmed; the
+                    # author's BOM rights are asked again at each write.
+                    auto_fix = chat_guard.word(query_lower, "fix bom") and is_confirm
+                    if chat_guard.word(query_lower, "fix bom"):
+                        chat_guard.require("BOM", "write")
+                        chat_guard.require("BOM", "submit")
+                        chat_guard.require("BOM", "cancel")
+                        chat_guard.require("BOM", "create")
                     
                     if len(items) == 1:
                         result = check_and_fix_item(items[0], auto_fix=auto_fix)
@@ -177,6 +168,8 @@ class BOMMixin:
                         if not auto_fix and any(s.get('action_needed') for s in result.get('boms_skipped', [])):
                             msg += "\n💡 Use `@ai fix bom for " + items[0] + "` to auto-fix"
                         
+                        if chat_guard.word(query_lower, "fix bom") and not auto_fix:
+                            return {"requires_confirmation": True, "preview": msg}
                         return {"success": True, "message": msg}
                     else:
                         # Multiple items
@@ -191,6 +184,8 @@ class BOMMixin:
                         if not auto_fix:
                             msg += "\n💡 Use `@ai fix bom for items ...` to auto-fix"
                         
+                        if chat_guard.word(query_lower, "fix bom") and not auto_fix:
+                            return {"requires_confirmation": True, "preview": msg}
                         return {"success": True, "message": msg}
                 
                 else:
@@ -203,7 +198,6 @@ class BOMMixin:
 • `@ai fix bom for 0302` - Auto-fix single item
 • `@ai check bom for items 0302, 0417, 0433` - Check multiple
 • `@ai fix bom for items 0302, 0417, 0433` - Fix multiple
-• `@ai force fix bom BOM-0302-001 label LBL0302` - Force SQL fix
 
 **How it works:**
 1. Checks if label item (LBLxxxx) exists
@@ -213,6 +207,8 @@ class BOMMixin:
 5. Cancelled BOMs: Suggests creating new version"""
                     }
                     
+            except chat_guard.ChatRefused as refused:
+                return {"success": False, "error": str(refused)}
             except Exception as e:
                 return {"success": False, "error": f"BOM Fixer Error: {str(e)}"}
         
@@ -222,66 +218,42 @@ class BOMMixin:
         
         # Cancel BOM or Revert cancelled BOM to Draft
         bom_match = re.search(r'(BOM-[^\s]+)', query, re.IGNORECASE)
-        if bom_match and ("cancel" in query_lower or "revert" in query_lower or "to draft" in query_lower or "undraft" in query_lower):
+        if bom_match and chat_guard.word(query_lower, "revert", "to draft", "undraft"):
+            # TASKS-501 A4: the revert wrote docstatus by raw SQL; not by chat.
+            return {"success": False, "error": chat_guard.NOT_BY_CHAT}
+        if bom_match and chat_guard.word(query_lower, "cancel"):
             try:
                 bom_name = bom_match.group(1)
+                chat_guard.require("BOM", "read", bom_name)  # TASKS-501 A4
                 bom = frappe.get_doc("BOM", bom_name)
                 
                 # Case 1: Cancel submitted BOM
-                if "cancel" in query_lower and bom.docstatus == 1:
+                if bom.docstatus == 1:
+                    chat_guard.require("BOM", "cancel", bom_name)
                     if not is_confirm:
                         return {
                             "requires_confirmation": True,
                             "preview": f"⚠️ **CANCEL BOM {bom_name}?**\n\n  Item: {bom.item}\n  Status: Submitted\n\nThis will cancel the BOM. Say 'confirm' or use `!` prefix."
                         }
                     
+                    chat_guard.guard("BOM", "cancel", bom)
                     bom.cancel()
                     frappe.db.commit()
                     return {
                         "success": True,
-                        "message": f"✅ BOM **{bom_name}** has been cancelled.\n\n💡 Use `@ai !revert bom {bom_name} to draft` to make it editable again."
-                    }
-                
-                # Case 2: Revert cancelled BOM to Draft
-                if ("revert" in query_lower or "to draft" in query_lower or "undraft" in query_lower) and bom.docstatus == 2:
-                    if not is_confirm:
-                        return {
-                            "requires_confirmation": True,
-                            "preview": f"🔄 **REVERT BOM {bom_name} TO DRAFT?**\n\n  Item: {bom.item}\n  Current Status: Cancelled (docstatus=2)\n\nThis will reset the BOM to Draft status so you can edit it. Say 'confirm' or use `!` prefix."
-                        }
-                    
-                    # Reset BOM to draft via SQL
-                    frappe.db.sql("""
-                        UPDATE `tabBOM` 
-                        SET docstatus = 0, is_active = 0, is_default = 0
-                        WHERE name = %s
-                    """, bom_name)
-                    
-                    # Reset child tables
-                    frappe.db.sql("UPDATE `tabBOM Item` SET docstatus = 0 WHERE parent = %s", bom_name)
-                    frappe.db.sql("UPDATE `tabBOM Operation` SET docstatus = 0 WHERE parent = %s", bom_name)
-                    frappe.db.sql("UPDATE `tabBOM Explosion Item` SET docstatus = 0 WHERE parent = %s", bom_name)
-                    frappe.db.sql("UPDATE `tabBOM Scrap Item` SET docstatus = 0 WHERE parent = %s", bom_name)
-                    
-                    frappe.db.commit()
-                    
-                    return {
-                        "success": True,
-                        "message": f"✅ BOM **{bom_name}** reverted to Draft!\n\n  Item: {bom.item}\n  Status: Draft (docstatus=0)\n  is_active: No\n  is_default: No\n\n📝 You can now edit the BOM in ERPNext."
+                        "message": f"✅ BOM **{bom_name}** has been cancelled."
                     }
                 
                 # Case 3: Already in the target state
                 if bom.docstatus == 0:
                     return {"success": True, "message": f"BOM **{bom_name}** is already in Draft status."}
                 
-                if "cancel" in query_lower and bom.docstatus == 2:
-                    return {"success": True, "message": f"BOM **{bom_name}** is already Cancelled.\n\n💡 Use `@ai !revert bom {bom_name} to draft` to make it editable."}
+                if bom.docstatus == 2:
+                    return {"success": True, "message": f"BOM **{bom_name}** is already Cancelled."}
                 
-                if ("revert" in query_lower or "to draft" in query_lower) and bom.docstatus == 1:
-                    return {"success": False, "error": f"BOM **{bom_name}** is Submitted. Cancel it first with `@ai !cancel bom {bom_name}`"}
                 
-            except frappe.DoesNotExistError:
-                return {"success": False, "error": f"BOM **{bom_name}** not found."}
+            except chat_guard.ChatRefused as refused:
+                return {"success": False, "error": str(refused)}
             except Exception as e:
                 return {"success": False, "error": f"BOM operation failed: {str(e)}"}
         

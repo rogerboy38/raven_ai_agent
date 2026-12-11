@@ -65,6 +65,15 @@ __all__ = ["{class_name}"]
 '''
 
 
+from raven_ai_agent.api import chat_guard  # noqa: E402
+
+SKILL_CREATOR_REFUSAL = (
+    "Skills are not created by chat: it would write code files into the app. A developer "
+    "adds a skill in the code. / Las habilidades no se crean por chat: escribiría archivos "
+    "de código en la app. Un desarrollador agrega la habilidad en el código."
+)
+
+
 class SkillCreatorSkill(SkillBase):
     """Meta-skill for creating new skills."""
     
@@ -88,6 +97,11 @@ class SkillCreatorSkill(SkillBase):
         return self._execute(query, context)
     
     def _execute(self, query: str, context: dict = None) -> dict:
+        # TASKS-501 A4: writing code files into the app from a chat message is
+        # refused outright (no right or confirmation makes it safe).
+        if chat_guard.current() is not None:
+            return {"status": "error", "handled": True, "response": SKILL_CREATOR_REFUSAL,
+                    "message": SKILL_CREATOR_REFUSAL}
         # Parse the skill name from query
         match = re.search(r'(?:create|new|add|generate)\s+skill\s+["\']?(\w+)["\']?', query, re.I)
         if not match:

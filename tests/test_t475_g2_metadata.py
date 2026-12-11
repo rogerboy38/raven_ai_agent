@@ -385,6 +385,8 @@ def w_workflow_status_row():
     from raven_ai_agent.api.workflows import WorkflowExecutor
 
     frappe.get_all = MagicMock(side_effect=RuntimeError(f"bad filter {QUERY}"))
+    # TASKS-501 A1: the status read asks read on the order first; the author holds it here
+    frappe.has_permission = MagicMock(return_value=True)
     out = WorkflowExecutor(user="Administrator").get_workflow_status(so_name="SO-1")
     assert out["success"] is False
 

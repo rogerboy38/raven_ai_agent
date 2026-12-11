@@ -18,6 +18,7 @@ from typing import Dict, List, Optional, Any
 from datetime import datetime
 
 from raven_ai_agent.skills.framework import SkillBase
+from raven_ai_agent.api import chat_guard
 from raven_ai_agent.skills.formulation_reader.reader import parse_golden_number
 from raven_ai_agent.api.response_formatter import (
     format_confidence_score,
@@ -118,18 +119,29 @@ class DataQualityScannerSkill(SkillBase):
             doc_type = self._infer_document_type(doc_name)
             app_logger().info(f"[DataQualityScanner] doc_type found: {bool(doc_type)}")
             
-            # Check fix mode - look for !fix or #fix anywhere in query
-            # @ai fix SO-123 → dry-run (preview only)
-            # @ai !fix SO-123 → apply fixes
-            # @ai #fix SO-123 → force apply (bypass validation)
-            fix_mode = "none"  # none, preview, apply, force
-            
-            # More aggressive detection - check entire query
-            if "!fix" in query_lower or "apply fix" in query_lower:
+            # TASKS-501 A4: fixes are written only by the whole command
+            # `apply fix <DOC>` (also `force fix`, `#fix`, or `!fix <DOC>`),
+            # with the author's read and write rights and the one shared
+            # confirmation; any other "fix" in a text is a preview only.
+            # (`force` no longer differs from `apply`: nothing bypasses checks.)
+            if doc_type in ("Sales Order", "Sales Invoice", "Quotation"):
+                chat_guard.require(doc_type, "read", doc_name)
+            fix_mode = "none"  # none, preview, apply
+            confirmed, rest = chat_guard.split_confirm(query)
+            fix_cmd = chat_guard.fullmatch(r"(?P<verb>apply fix|force fix|#fix|fix) (?P<doc>\S+)", rest)
+            if (fix_cmd and doc_type in ("Sales Order", "Sales Invoice", "Quotation")
+                    and (confirmed or fix_cmd.group("verb") != "fix")
+                    and str(doc_name).upper().startswith(fix_cmd.group("doc").upper())):
+                chat_guard.require(doc_type, "write", doc_name)
+                waiting = chat_guard.gate(
+                    confirmed, "dqs_fix", {"doc": doc_name}, f"apply fix {doc_name}",
+                    f"Plan: write the auto-fixes the scan lists for {doc_type} {doc_name} (draft only). / "
+                    f"Plan: escribir las correcciones automáticas que lista el escaneo para {doc_type} "
+                    f"{doc_name} (solo borrador).")
+                if waiting is not None:
+                    return {"handled": True, "response": waiting, "confidence": 0.9}
                 fix_mode = "apply"
-            elif "#fix" in query_lower or "force fix" in query_lower:
-                fix_mode = "force"
-            elif "fix" in query_lower:
+            elif re.search(r"\bfix\b", query_lower):
                 fix_mode = "preview"
             
             app_logger().info(f"[DataQualityScanner] fix_mode detected: {fix_mode}")
@@ -212,7 +224,9 @@ class DataQualityScannerSkill(SkillBase):
             }
             app_logger().info(f"[DataQualityScanner] Returning success result")
             return return_result
-            
+
+        except chat_guard.ChatRefused as refused:  # TASKS-501 A4
+            return {"handled": True, "response": f"🚫 {refused}", "confidence": 0.9}
         except Exception as e:
             return {
                 "success": False,
@@ -799,6 +813,7 @@ Pre-flight validation for ERPNext documents before operations.
             
             # Save if we made changes
             if applied:
+                chat_guard.guard(doc_type, "write", doc)  # TASKS-501 A4
                 try:
                     doc.save()
                     frappe.db.commit()

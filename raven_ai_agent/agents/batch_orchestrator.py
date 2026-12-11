@@ -21,10 +21,21 @@ Criteria can be:
 Author: raven_ai_agent
 """
 import frappe
+from raven_ai_agent.api import chat_guard
 import re
 from typing import Dict, List, Optional
 from frappe.utils import nowdate, getdate, flt, add_days
 from datetime import datetime, timedelta
+
+
+BATCH_LIST_CAP = 10
+BATCH_ONE_BY_ONE = (
+    "A batch does not write by chat: each order is done with its own command, which "
+    "shows its plan and waits for your confirmation. The matching orders (at most "
+    f"{BATCH_LIST_CAP}): / Un lote no escribe por chat: cada orden se hace con su propio "
+    "comando, que muestra su plan y espera su confirmación. Las órdenes que coinciden "
+    f"(máximo {BATCH_LIST_CAP}):"
+)
 
 
 class BatchOrchestrator:
@@ -86,6 +97,7 @@ class BatchOrchestrator:
             result = []
             for so_name in criteria["so_names"]:
                 try:
+                    chat_guard.require("Sales Order", "read", so_name)  # TASKS-501 A4
                     so = frappe.get_doc("Sales Order", so_name)
                     result.append({
                         "name": so.name,
@@ -96,12 +108,12 @@ class BatchOrchestrator:
                         "delivery_date": so.delivery_date,
                         "docstatus": so.docstatus
                     })
-                except frappe.DoesNotExistError:
+                except (chat_guard.ChatRefused, frappe.DoesNotExistError):
                     self.errors.append({"so": so_name, "error": "Not found"})
             return result
         
         if criteria["type"] == "status":
-            return frappe.get_all("Sales Order",
+            return frappe.get_list("Sales Order",  # TASKS-501 A4: the author's read rights
                 filters={
                     "status": criteria["status"],
                     "docstatus": 1
@@ -113,7 +125,7 @@ class BatchOrchestrator:
         
         if criteria["type"] == "overdue":
             today = nowdate()
-            return frappe.get_all("Sales Order",
+            return frappe.get_list("Sales Order",  # TASKS-501 A4: the author's read rights
                 filters={
                     "delivery_date": ["<", today],
                     "status": ["not in", ["Completed", "Closed", "Cancelled"]],
@@ -461,24 +473,29 @@ class BatchOrchestrator:
         limit_match = re.search(r'limit\s+(\d+)', message_lower)
         limit = int(limit_match.group(1)) if limit_match else 10
         
-        # Extract skip steps
-        skip_match = re.search(r'skip\s+\[?([\d,\s]+)\]?', message, re.IGNORECASE)
-        skip_steps = [int(s.strip()) for s in skip_match.group(1).split(",")] if skip_match else None
         
-        # Execute batch operation
-        if operation == "invoice":
-            result = self.batch_create_invoices(criteria, limit=limit)
-        elif operation == "delivery":
-            result = self.batch_create_delivery_notes(criteria, limit=limit)
-        elif operation == "pipeline":
-            result = self.batch_run_pipeline(criteria, skip_steps=skip_steps, limit=limit)
-        elif operation == "status":
+        # TASKS-501 A4: a batch never writes by chat. The write operations
+        # answer the matching orders (at most BATCH_LIST_CAP, read with the
+        # author's rights) and the one-order command for each, which asks its
+        # own rights and its own confirmation.
+        limit = max(1, min(limit, BATCH_LIST_CAP))
+        if operation == "status":
             result = self.batch_status(criteria, limit=limit)
         else:
-            return self._help_text()
-        
+            return self._one_by_one(operation, criteria, limit)
         return result.get("message", "Unknown result")
     
+    def _one_by_one(self, operation: str, criteria: Dict, limit: int) -> str:
+        sos = self.find_sales_orders(criteria, limit=limit)
+        verb = {"invoice": "invoice", "delivery": "delivery", "pipeline": "@workflow run"}[operation]
+        lines = [BATCH_ONE_BY_ONE, ""]
+        if not sos:
+            lines.append("No matching Sales Order you can read. / Ninguna orden de venta que usted pueda leer coincide.")
+        for so in sos:
+            name = so.get("name") if isinstance(so, dict) else getattr(so, "name", so)
+            lines.append(f"- `{verb} {name}`")
+        return "\n".join(lines)
+
     def _help_text(self) -> str:
         return (
             "📋 **Batch Orchestrator — Comandos**\n\n"

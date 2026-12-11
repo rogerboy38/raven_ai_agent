@@ -108,8 +108,10 @@ class TestCensusReadOnly:
         assert not hits, f"{module} contains write primitives: {hits}"
 
     def test_scan_folio_returns_census_table(self, frappe_mock):
+        # TASKS-501 A4 (point 11): census commands are System Manager only
         with patch("raven_ai_agent.skills.migration_fixer.census.census_folio",
-                   return_value=_census(so_refs=["SO-00752-LEGOSAN AB"])):
+                   return_value=_census(so_refs=["SO-00752-LEGOSAN AB"])), \
+                patch("raven_ai_agent.api.agent_role.is_system_manager", return_value=True):
             r = _skill().handle("migrate scan folio 752")
         body = r["response"]
         assert "SO-00752-LEGOSAN AB" in body

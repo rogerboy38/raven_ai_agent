@@ -26,6 +26,7 @@ import re
 from typing import Dict, List, Optional
 from frappe.utils import nowdate, getdate, flt, add_days
 from raven_ai_agent.utils.doc_resolver import resolve_document_name_safe
+from raven_ai_agent.api import chat_guard
 
 
 class WorkflowOrchestrator:
@@ -79,9 +80,12 @@ class WorkflowOrchestrator:
             if resolved_so:
                 so_name = resolved_so
             
+            chat_guard.require("Sales Order", "read", so_name)  # TASKS-501 A4
             so = frappe.get_doc("Sales Order", so_name)
-        except frappe.DoesNotExistError:
-            return {"success": False, "error": f"Sales Order '{so_name}' not found."}
+        except (chat_guard.ChatRefused, frappe.DoesNotExistError):
+            # TASKS-501 A4: missing and refused answer the same sentence
+            refused = chat_guard.sentence("Sales Order", "read")
+            return {"success": False, "error": refused, "message": refused}
 
         item = so.items[0] if so.items else None
         if not item:
@@ -244,6 +248,7 @@ class WorkflowOrchestrator:
             if so.docstatus == 2:
                 return {"step": 3, "success": False, "error": f"Sales Order {so.name} is cancelled."}
 
+            chat_guard.guard("Sales Order", "submit", so)  # TASKS-501 A4
             so.submit()
             frappe.db.commit()
             return {
@@ -322,7 +327,9 @@ class WorkflowOrchestrator:
 
             from erpnext.selling.doctype.sales_order.sales_order import make_delivery_note
             dn = make_delivery_note(so.name)
-            dn.insert(ignore_permissions=True)
+            chat_guard.guard("Delivery Note", "create")  # TASKS-501 A4
+            dn.insert()
+            chat_guard.guard("Delivery Note", "submit", dn)
             dn.submit()
             frappe.db.commit()
 
@@ -389,7 +396,9 @@ class WorkflowOrchestrator:
             if hasattr(si, "custom_customer_invoice_currency"):
                 si.custom_customer_invoice_currency = so.currency
 
-            si.insert(ignore_permissions=True)
+            chat_guard.guard("Sales Invoice", "create")  # TASKS-501 A4
+            si.insert()
+            chat_guard.guard("Sales Invoice", "submit", si)
             si.submit()
             frappe.db.commit()
 
@@ -595,6 +604,8 @@ class WorkflowOrchestrator:
 
             return {"success": True, "dashboard": dashboard, "progress": progress_pct, "message": msg}
 
+        except chat_guard.ChatRefused as refused:  # TASKS-501 A4
+            return {"success": False, "error": str(refused)}
         except frappe.DoesNotExistError:
             return {"success": False, "error": f"Sales Order '{so_name}' not found."}
         except Exception as e:
@@ -610,6 +621,7 @@ class WorkflowOrchestrator:
             Dict with created SO details
         """
         try:
+            chat_guard.require("Quotation", "read", quotation_name)  # TASKS-501 A4
             qt = frappe.get_doc("Quotation", quotation_name)
 
             if qt.docstatus != 1:
@@ -649,7 +661,8 @@ class WorkflowOrchestrator:
                     credit_days = int(ps_row.credit_days or 0)
                     ps_row.due_date = add_days(today, credit_days)
             
-            so.insert(ignore_permissions=True)
+            chat_guard.guard("Sales Order", "create")  # TASKS-501 A4
+            so.insert()
             frappe.db.commit()
 
             return {
@@ -664,6 +677,8 @@ class WorkflowOrchestrator:
                     f"  Grand Total: {so.grand_total} {so.currency}"
                 )
             }
+        except chat_guard.ChatRefused as refused:  # TASKS-501 A4
+            return {"success": False, "error": str(refused)}
         except frappe.DoesNotExistError:
             return {"success": False, "error": f"Quotation '{quotation_name}' not found."}
         except Exception as e:
@@ -694,6 +709,81 @@ class WorkflowOrchestrator:
 
     # ========== MAIN COMMAND HANDLER ==========
 
+    _SO = r"(?P<so>(?:SO-|SAL-ORD-)\S+(?: (?!mfg|sales|skip|dry|--dry)\S+)*?)"
+    _OPTS = (r"(?: mfg[_-]?bom (?P<mfg>BOM-\S+))?(?: sales[_-]?bom (?P<sales>BOM-\S+))?"
+             r"(?: skip \[?(?P<skip>\d(?:[, ]+\d)*)\]?)?")
+    WRITE_GRAMMAR = (
+        ("dry_run", r"dry run " + _SO + _OPTS),
+        ("run", r"run(?: full cycle| pipeline)? " + _SO + _OPTS + r"(?P<dry> --dry-run| dry run)?"),
+        ("create_so", r"create (?:so|sales order) from (?:quotation |qtn )?(?P<qtn>(?:SAL-QTN-|QTN-)[\w-]+)"),
+    )
+    # The rights each step asks, by step number (TASKS-501 A4).
+    STEP_RIGHTS = {
+        1: [("Work Order", "create")],
+        2: [("Work Order", "submit"), ("Stock Entry", "create"), ("Stock Entry", "submit")],
+        3: [("Sales Order", "submit")],
+        4: [("Work Order", "create")],
+        5: [("Work Order", "submit"), ("Stock Entry", "create"), ("Stock Entry", "submit")],
+        6: [("Delivery Note", "create"), ("Delivery Note", "submit")],
+        7: [("Sales Invoice", "create"), ("Sales Invoice", "submit")],
+        8: [("Payment Entry", "create")],
+    }
+    STEP_TEXT = {
+        1: "manufacturing Work Order (insert) / orden de trabajo de fabricación",
+        2: "submit it + Material Transfer + Manufacture Stock Entries (stock moves) / validarla + traspaso + fabricación (se mueve inventario)",
+        3: "submit the Sales Order / validar la orden de venta",
+        4: "sales Work Order (insert) / orden de trabajo de venta",
+        5: "submit it + Stock Entries (stock moves) / validarla + entradas de inventario",
+        6: "Delivery Note (insert + submit, stock moves) / nota de entrega (crear + validar)",
+        7: "Sales Invoice (insert + submit) / factura (crear + validar)",
+        8: "draft Payment Entry / pago (borrador)",
+    }
+
+    def _write_command(self, confirmed: bool, message: str):
+        """TASKS-501 A4: one write command of the grammar, or None."""
+        cmd, m = None, None
+        for cmd_id, pattern in self.WRITE_GRAMMAR:
+            m = chat_guard.fullmatch(pattern, message)
+            if m:
+                cmd = cmd_id
+                break
+        if cmd is None:
+            return None
+
+        def text(result):
+            return result.get("message", result.get("error", "Unknown error"))
+
+        if cmd == "create_so":
+            qtn = chat_guard.resolved(resolve_document_name_safe("Quotation", m.group("qtn")), m.group("qtn"))
+            return chat_guard.run(
+                confirmed, cmd, {"qtn": qtn}, f"create so from {qtn}",
+                f"Plan: create a draft Sales Order from Quotation {qtn}. / "
+                f"Plan: crear una orden de venta (borrador) desde la cotización {qtn}.",
+                [("Quotation", "read", qtn), ("Sales Order", "create", None)],
+                lambda: text(self.create_so_from_quotation(qtn)))
+
+        so = chat_guard.resolved(resolve_document_name_safe("Sales Order", m.group("so")), m.group("so"))
+        mfg, sales = m.group("mfg"), m.group("sales")
+        skip = sorted({int(d) for d in re.findall(r"\d", m.group("skip") or "")})
+        steps = [n for n in range(1, 9) if n not in skip]
+        chat_guard.require("Sales Order", "read", so)
+        for bom in (mfg, sales):
+            if bom:
+                chat_guard.require("BOM", "read", bom)
+        plan = (f"Plan for Sales Order {so} (the full chain, in order) / Plan para la orden de venta {so}:\n"
+                + "\n".join(f"  {n}. {self.STEP_TEXT[n]}" for n in steps)
+                + "\n" + chat_guard.STAMPING_NOTE)
+        if cmd == "dry_run" or m.group("dry"):
+            # A dry run answers the plan and stores nothing: it never writes.
+            return plan + ("\nDry run: nothing was done. / Simulación: no se hizo nada.")
+        rights = [(dt, pt, None) for n in steps for dt, pt in self.STEP_RIGHTS[n]]
+        canonical = f"run {so}" + (f" mfg-bom {mfg}" if mfg else "") + (
+            f" sales-bom {sales}" if sales else "") + (f" skip {','.join(map(str, skip))}" if skip else "")
+        return chat_guard.run(
+            confirmed, "run", {"so": so, "mfg": mfg, "sales": sales, "skip": skip}, canonical, plan, rights,
+            lambda: text(self.run_full_cycle(so, mfg_bom=mfg, sales_bom=sales, skip_steps=skip or None)))
+
+    @chat_guard.refusing
     def process_command(self, message: str) -> str:
         """Process incoming Raven command and return formatted response.
         
@@ -704,7 +794,13 @@ class WorkflowOrchestrator:
             @workflow status [SO-NAME]
             @workflow create so from [QTN-NAME]
             @workflow help
+
+        TASKS-501 A4: ``run`` and ``create so from`` are whole commands; each
+        asks the author's rights for every step, answers its plan and acts on
+        ``confirm`` / ``confirmar`` or the ``!`` prefix. ``dry run <SO>`` (or
+        ``run <SO> dry run``) only answers the plan: it never writes.
         """
+        confirmed, message = chat_guard.split_confirm(message)
         message_lower = message.lower().strip()
 
         # ---- PARSE SUBCOMMAND ----
@@ -738,19 +834,10 @@ class WorkflowOrchestrator:
         if "help" in message_lower or "capabilities" in message_lower:
             return self._help_text()
 
-        # ---- RUN FULL CYCLE ----
-        if "run" in message_lower and so_name:
-            mfg_bom_match = re.search(r'mfg[_-]?bom\s+(BOM-[\w-]+)', message, re.IGNORECASE)
-            sales_bom_match = re.search(r'sales[_-]?bom\s+(BOM-[\w-]+)', message, re.IGNORECASE)
-            skip_match = re.search(r'skip\s+\[?([\d,\s]+)\]?', message, re.IGNORECASE)
-
-            mfg_bom = mfg_bom_match.group(1) if mfg_bom_match else None
-            sales_bom = sales_bom_match.group(1) if sales_bom_match else None
-            skip_steps = [int(s.strip()) for s in skip_match.group(1).split(",")] if skip_match else None
-
-            result = self.run_full_cycle(so_name, mfg_bom=mfg_bom,
-                                         sales_bom=sales_bom, skip_steps=skip_steps)
-            return result.get("message", result.get("error", "Unknown error"))
+        # ---- WRITES (TASKS-501 A4): whole commands only ----
+        written = self._write_command(confirmed, message)
+        if written is not None:
+            return written
 
         # ---- PIPELINE STATUS ----
         if ("status" in message_lower or "dashboard" in message_lower
@@ -801,16 +888,6 @@ class WorkflowOrchestrator:
                 return "Pipeline validation requires truth_hierarchy module."
             except Exception as e:
                 return f"Validation error: {str(e)}"
-
-        # ---- CREATE SO FROM QUOTATION ----
-        if "create" in message_lower and "so" in message_lower and qtn_name:
-            # Resolve partial Quotation name to full name
-            resolved_qtn = resolve_document_name_safe("Quotation", qtn_name)
-            if resolved_qtn:
-                qtn_name = resolved_qtn
-                
-            result = self.create_so_from_quotation(qtn_name)
-            return result.get("message", result.get("error", "Unknown error"))
 
         # ---- FALLBACK ----
         return self._help_text()

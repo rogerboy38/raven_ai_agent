@@ -61,9 +61,29 @@ class COAValidatorSkill(SkillBase):
 
         doctype = self._resolve_doctype(name)
         if not doctype:
-            return self._reply(
-                f"⚠️ COA **{name}** not found as COA AMB or COA AMB2.", 0.9
-            )
+            # TASKS-501 A4: missing and refused answer the same sentence
+            from raven_ai_agent.api import chat_guard
+
+            return self._reply(f"🚫 {chat_guard.sentence('COA AMB', 'read')}", 0.9)
+
+        # TASKS-501 A4: the validator saves status + overall_result on the
+        # COA: the author's read and write rights on it, then the one shared
+        # confirmation (missing and refused answer the same sentence).
+        from raven_ai_agent.api import chat_guard
+
+        try:
+            chat_guard.require(doctype, "read", name)
+            chat_guard.require(doctype, "write", name)
+            confirmed = chat_guard.split_confirm(query)[0]
+            waiting = chat_guard.gate(
+                confirmed, "coa_validate", {"coa": name}, f"validate {name}",
+                f"Plan: evaluate {doctype} {name} and save its status and overall result. / "
+                f"Plan: evaluar {doctype} {name} y guardar su estado y resultado general.")
+            if waiting is not None:
+                return self._reply(waiting, 0.9)
+            chat_guard.guard(doctype, "write", name)
+        except chat_guard.ChatRefused as refused:
+            return self._reply(f"🚫 {refused}", 0.9)
 
         try:
             fn = frappe.get_attr(VALIDATORS[doctype])

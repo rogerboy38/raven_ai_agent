@@ -7,6 +7,17 @@ Run with: python -m pytest tests/test_manufacturing_agent.py -v
 import unittest
 from unittest.mock import MagicMock, patch
 
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _t501_author_holds_every_right(monkeypatch):
+    """TASKS-501 A4: these tests predate the chat rights checks (chat_guard);
+    here the author holds every right, so they keep testing what they test."""
+    from raven_ai_agent.api import chat_guard
+
+    monkeypatch.setattr(chat_guard, "may", lambda *a, **k: True)
+
 
 class TestManufacturingAgent(unittest.TestCase):
     """Test cases for ManufacturingAgent"""

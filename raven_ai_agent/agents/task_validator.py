@@ -23,6 +23,7 @@ from datetime import datetime
 from typing import Optional, Dict, List, Tuple
 from frappe.utils import flt, getdate, nowdate, today
 from raven_ai_agent.skills.data_quality_scanner.skill import DataQualityScannerSkill
+from raven_ai_agent.api import chat_guard
 
 
 def _resolve_so_name(query: str):
@@ -97,6 +98,26 @@ class TaskValidator:
                 "error": "Frappe database not available"
             }
         
+        # TASKS-501 A4: every write here is a whole command with the author's
+        # rights and the one shared confirmation; a refusal is its sentence.
+        try:
+            written = self._write_command(query)
+        except chat_guard.ChatRefused as refused:
+            return {"success": False, "error": str(refused)}
+        if written is not None:
+            return written
+        # TASKS-501 A4 (point 11): the "fix" words reach these two by design.
+        # `force fix bom` is not done by chat (a raw SQL write); `fix folio`
+        # goes to the migration skill, whose System Manager check and the one
+        # shared confirmation decide.
+        if re.search(r"\bforce\s+fix\s+bom\b", query, re.IGNORECASE):
+            return {"success": False, "error": chat_guard.NOT_BY_CHAT}
+        if re.search(r"\bfix\s+folio\b", query, re.IGNORECASE):
+            from raven_ai_agent.skills.migration_fixer.skill import MigrationFixerSkill
+            migration = MigrationFixerSkill().handle(query, context)
+            if migration:
+                return {"success": True, "message": migration.get("response", "")}
+        party_confirmed, query = chat_guard.split_confirm(query)
         query_lower = query.lower()
         
         # ═══════════════════════════════════════════════════════════════════════
@@ -106,7 +127,7 @@ class TaskValidator:
         # @ai check party accounts
         # ═══════════════════════════════════════════════════════════════════════
         if "party" in query_lower and "account" in query_lower:
-            return self._handle_party_account_commands(query, query_lower)
+            return self._handle_party_account_commands(query, query_lower, party_confirmed)
 
         # ═══════════════════════════════════════════════════════════════════════
         # SYNC/FIX: Apply quotation truth to downstream SO
@@ -115,12 +136,8 @@ class TaskValidator:
         # @ai sync sales order SO-XXXXX
         # ═══════════════════════════════════════════════════════════════════════
         if any(kw in query_lower for kw in ["sync so", "sync sales order", "fix so", "fix sales order"]):
-            so_match = _resolve_so_name(query)
-            if so_match:
-                is_force = query.strip().startswith("!") or "!fix" in query_lower or "!sync" in query_lower
-                return self._sync_so_from_quotation(so_match.group(1), confirm=is_force)
-            else:
-                return {"success": False, "error": "**Usage:** `@ai !sync SO-XXXXX from quotation`"}
+            # TASKS-501 A4: only the whole command (``_write_command``) syncs.
+            return {"success": False, "error": "**Usage:** `@ai sync so SO-XXXXX from quotation`"}
 
         # ═══════════════════════════════════════════════════════════════════════
         # DIAGNOSE: Full pipeline diagnosis from a quotation
@@ -155,13 +172,10 @@ class TaskValidator:
             quot_match = re.search(r'(QUOT-\d+)', query, re.IGNORECASE)
             so_match = _resolve_so_name(query)
             
-            if qtn_match:
-                return self._handle_fix(qtn_match.group(1).upper(), "Quotation")
-            elif quot_match:
-                return self._handle_fix(quot_match.group(1).upper(), "Quotation")
-            elif so_match:
-                return self._handle_fix(so_match.group(1).upper(), "Sales Order")
-            else:
+            # TASKS-501 A4: only the whole command `fix <DOC>` (``_write_command``)
+            # writes; anything else that mentions fix is answered with its usage.
+            del qtn_match, quot_match, so_match
+            if True:
                 return {
                     "success": False,
                     "error": "**Usage:** `@ai fix SAL-QTN-2024-XXXXX`\n"
@@ -182,7 +196,10 @@ class TaskValidator:
                 bom_name = bom_match.group(1)
                 try:
                     from raven_ai_agent.api.bom_helpers import validate_and_fix_bom_internal as validate_and_fix_bom
-                    result = validate_and_fix_bom(bom_name, auto_fix=True)
+                    # TASKS-501 A4: by chat the BOM check only reports (the
+                    # helper saves with ignore_permissions when it fixes).
+                    chat_guard.require("BOM", "read", bom_name)
+                    result = validate_and_fix_bom(bom_name, auto_fix=False)
                     if result.get("success"):
                         msg = f"✅ **BOM Validation: {bom_name}**\n\n"
                         msg += result.get("message", "Validation complete.")
@@ -197,6 +214,8 @@ class TaskValidator:
                         return {"success": True, "message": msg}
                     else:
                         return {"success": False, "error": result.get("error", "BOM validation failed")}
+                except chat_guard.ChatRefused as refused:
+                    return {"success": False, "error": str(refused)}
                 except ImportError:
                     return {"success": False, "error": "BOM validation module not available"}
                 except Exception as e:
@@ -211,7 +230,8 @@ class TaskValidator:
                     
                     if default_bom:
                         from raven_ai_agent.api.bom_helpers import validate_and_fix_bom_internal as validate_and_fix_bom
-                        result = validate_and_fix_bom(default_bom, auto_fix=True)
+                        chat_guard.require("BOM", "read", default_bom)  # TASKS-501 A4
+                        result = validate_and_fix_bom(default_bom, auto_fix=False)
                         msg = f"✅ **BOM Validation for Item {item_code}** (BOM: {default_bom})\n\n"
                         msg += result.get("message", "Validation complete.")
                         return {"success": True, "message": msg}
@@ -304,11 +324,8 @@ class TaskValidator:
         # ═══════════════════════════════════════════════════════════════════════
         if ("create payment" in query_lower or "register payment" in query_lower or 
             "record payment" in query_lower or "payment for" in query_lower):
-            sinv_match = re.search(r'(ACC-SINV-\d+)', query, re.IGNORECASE)
-            
-            if sinv_match:
-                return self._create_payment_entry(sinv_match.group(1).upper())
-            else:
+            # TASKS-501 A4: only the whole command (``_write_command``) writes.
+            if True:
                 return {
                     "success": False,
                     "error": "**Usage:** `@ai create payment for ACC-SINV-2026-00009`"
@@ -323,6 +340,67 @@ class TaskValidator:
     # ═══════════════════════════════════════════════════════════════════════
     # CORE: Diagnose from Quotation
     # ═══════════════════════════════════════════════════════════════════════
+    _SO = r"(?P<so>(?:SO-|SAL-ORD-)\S+(?: (?!from\b)\S+)*?)"
+    WRITE_GRAMMAR = (
+        ("sync_so", r"(?:sync|fix) (?:so|sales order) " + _SO + r"(?: from quotation)?"),
+        ("fix_doc", r"fix (?P<doc>SAL-QTN-\d+-\d+|QUOT-\d+|(?:SO-|SAL-ORD-)\S+(?: \S+)*?)"),
+        ("payment", r"(?:create|register|record) payment (?:for )?(?P<si>ACC-SINV-\d+-\d+)"),
+    )
+
+    def _write_command(self, query: str):
+        """TASKS-501 A4: one write command of the grammar, or None."""
+        confirmed, text = chat_guard.split_confirm(query)
+        cmd, m = None, None
+        for cmd_id, pattern in self.WRITE_GRAMMAR:
+            m = chat_guard.fullmatch(pattern, text)
+            if m:
+                cmd = cmd_id
+                break
+        if cmd is None:
+            return None
+        if cmd == "sync_so":
+            so_match = _resolve_so_name(m.group("so"))
+            so = so_match.group(1) if so_match else m.group("so")
+            chat_guard.require("Sales Order", "read", so)
+            chat_guard.require("Sales Order", "write", so)
+            if not confirmed:
+                preview = self._sync_so_from_quotation(so, confirm=False)
+                if not preview.get("success") or "Sync Plan" not in str(preview.get("message", "")):
+                    return preview
+                waiting = chat_guard.gate(False, cmd, {"so": so}, f"sync so {so} from quotation",
+                                          preview["message"])
+                return {"success": True, "message": waiting or preview["message"]}
+            chat_guard.gate(True, cmd, {"so": so}, f"sync so {so} from quotation", "")
+            return self._sync_so_from_quotation(so, confirm=True)
+        if cmd == "fix_doc":
+            doc = m.group("doc").upper()
+            if doc.startswith(("SO-", "SAL-ORD-")):
+                so_match = _resolve_so_name(m.group("doc"))
+                doc = so_match.group(1) if so_match else m.group("doc")
+                doctype = "Sales Order"
+            else:
+                doctype = "Quotation"
+            waiting = chat_guard.run(
+                confirmed, cmd, {"doc": doc}, f"fix {doc}",
+                f"Plan: fill the missing addresses on draft {doctype} {doc} from the party's records. / "
+                f"Plan: completar las direcciones que faltan en {doctype} {doc} (borrador) desde los "
+                f"datos del cliente.",
+                [(doctype, "read", doc), (doctype, "write", doc)],
+                lambda: None)
+            if waiting is not None:
+                return {"success": True, "message": waiting}
+            return self._handle_fix(doc, doctype)
+        si = m.group("si").upper()
+        waiting = chat_guard.run(
+            confirmed, cmd, {"si": si}, f"create payment for {si}",
+            f"Plan: create and submit a Payment Entry for the outstanding amount of Sales Invoice {si}. / "
+            f"Plan: crear y validar un pago por el saldo de la factura {si}.\n{chat_guard.STAMPING_NOTE}",
+            [("Sales Invoice", "read", si), ("Payment Entry", "create", None), ("Payment Entry", "submit", None)],
+            lambda: None)
+        if waiting is not None:
+            return {"success": True, "message": waiting}
+        return self._create_payment_entry(si)
+
     def _diagnose_from_quotation(self, qtn_name: str) -> Dict:
         """Full diagnosis starting from a quotation — trace entire pipeline"""
         site_name = frappe.local.site
@@ -522,7 +600,7 @@ class TaskValidator:
         # ── Build Report ──
         return self._build_diagnosis_report(qtn_name, qtn_link, pipeline, issues, warnings, info)
 
-    def _handle_party_account_commands(self, query: str, query_lower: str) -> Dict:
+    def _handle_party_account_commands(self, query: str, query_lower: str, confirmed: bool = False) -> Dict:
         """
         Handle Party Account creation and checking commands.
         
@@ -574,6 +652,17 @@ class TaskValidator:
 """
                 return {"success": True, "message": msg}
             
+            # TASKS-501 A4: creating accounts for every customer is a System
+            # Manager write, with the one shared confirmation.
+            if not is_dry_run:
+                chat_guard.require_system_manager()
+                waiting = chat_guard.gate(
+                    confirmed, "party_accounts", {}, "create party accounts",
+                    "Plan: create the missing Party Accounts for every customer that lacks one. / "
+                    "Plan: crear las cuentas de tercero que faltan a cada cliente que no la tenga.")
+                if waiting is not None:
+                    return {"success": True, "message": waiting}
+                chat_guard.guard("Customer", "write")
             # Execute the creation (or dry-run)
             result = create_all_party_accounts(dryRun=is_dry_run, company=company)
             
@@ -605,6 +694,8 @@ class TaskValidator:
 """
                 return {"success": True, "message": msg}
                 
+        except chat_guard.ChatRefused as refused:
+            return {"success": False, "error": str(refused)}
         except ImportError as e:
             return {"success": False, "error": f"Party Account module not available: {str(e)}"}
         except Exception as e:
@@ -621,6 +712,7 @@ class TaskValidator:
         warnings = []
         
         try:
+            chat_guard.require(doc_type, "read", doc_name)  # TASKS-501 A4
             if doc_type == "Quotation":
                 doc = frappe.get_doc("Quotation", doc_name)
                 
@@ -685,6 +777,7 @@ class TaskValidator:
                 
                 # Save if we made changes
                 if fixes_applied:
+                    chat_guard.guard(doc_type, "write", doc)  # TASKS-501 A4
                     try:
                         doc.save()
                         frappe.db.commit()
@@ -744,6 +837,7 @@ class TaskValidator:
                 
                 # Save if we made changes
                 if fixes_applied:
+                    chat_guard.guard(doc_type, "write", doc)  # TASKS-501 A4
                     try:
                         doc.save()
                         frappe.db.commit()
@@ -854,9 +948,10 @@ class TaskValidator:
     def _diagnose_from_sales_order(self, so_name: str) -> Dict:
         """Diagnose starting from a Sales Order — find source QTN and trace forward"""
         try:
+            chat_guard.require("Sales Order", "read", so_name)  # TASKS-501 A4
             so = frappe.get_doc("Sales Order", so_name)
-        except frappe.DoesNotExistError:
-            return {"success": False, "error": f"Sales Order **{so_name}** not found."}
+        except (chat_guard.ChatRefused, frappe.DoesNotExistError):
+            return {"success": False, "error": chat_guard.sentence("Sales Order", "read")}
 
         # Find source quotation
         qtn_name = None
@@ -907,9 +1002,10 @@ class TaskValidator:
     def _validate_sales_order(self, so_name: str) -> Dict:
         """Validate a Sales Order against its source quotation"""
         try:
+            chat_guard.require("Sales Order", "read", so_name)  # TASKS-501 A4
             so = frappe.get_doc("Sales Order", so_name)
-        except frappe.DoesNotExistError:
-            return {"success": False, "error": f"Sales Order **{so_name}** not found."}
+        except (chat_guard.ChatRefused, frappe.DoesNotExistError):
+            return {"success": False, "error": chat_guard.sentence("Sales Order", "read")}
 
         site_name = frappe.local.site
         so_link = f"https://{site_name}/app/sales-order/{so_name}"
@@ -1311,8 +1407,9 @@ class TaskValidator:
         
         try:
             # Get the Sales Invoice
+            chat_guard.require("Sales Invoice", "read", sinv_name)  # TASKS-501 A4
             sinv = frappe.get_doc("Sales Invoice", sinv_name)
-        except frappe.DoesNotExistError:
+        except (chat_guard.ChatRefused, frappe.DoesNotExistError):
             return {"success": False, "error": f"Sales Invoice **{sinv_name}** not found."}
         
         sinv_link = f"https://{site_name}/app/sales-invoice/{sinv_name}"
@@ -1410,7 +1507,9 @@ class TaskValidator:
                 "posting_date": frappe.utils.today()
             })
             
+            chat_guard.guard("Payment Entry", "create")  # TASKS-501 A4
             payment.insert()
+            chat_guard.guard("Payment Entry", "submit", payment)
             payment.submit()
             frappe.db.commit()
             
@@ -1635,9 +1734,10 @@ The invoice **{sinv_name}** is now marked as **Paid**.
         site_name = frappe.local.site
         
         try:
+            chat_guard.require("Sales Order", "read", so_name)  # TASKS-501 A4
             so = frappe.get_doc("Sales Order", so_name)
-        except frappe.DoesNotExistError:
-            return {"success": False, "error": f"Sales Order **{so_name}** not found."}
+        except (chat_guard.ChatRefused, frappe.DoesNotExistError):
+            return {"success": False, "error": chat_guard.sentence("Sales Order", "read")}
 
         so_link = f"https://{site_name}/app/sales-order/{so_name}"
 
@@ -1790,7 +1890,7 @@ The invoice **{sinv_name}** is now marked as **Paid**.
                 else:
                     item_prefix = f"`{c['item_code']}` " if c.get("item_code") else ""
                     msg += f"| {idx} | {item_prefix}**{c['label']}** | `{c['from']}` | `{c['to']}` |\n"
-            msg += f"\n👉 Say `@ai !sync SO {so_name} from quotation` to apply these changes\n"
+            msg += f"\n👉 Reply `confirm` / `confirmar` (or `@ai !sync so {so_name} from quotation`) to apply these changes\n"
             return {"success": True, "message": msg}
 
         # ── Execute sync ──
@@ -1862,6 +1962,7 @@ The invoice **{sinv_name}** is now marked as **Paid**.
                     applied.append(f"Payment Schedule: replaced with {len(qtn_schedule)} row(s) from Quotation")
 
             so.flags.ignore_validate = True
+            chat_guard.guard("Sales Order", "write", so)  # TASKS-501 A4
             so.save()
             frappe.db.commit()
             frappe.clear_cache(doctype="Sales Order")

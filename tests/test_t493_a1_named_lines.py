@@ -79,6 +79,10 @@ def run(monkeypatch):
         raise RuntimeError(f"boom {MARK}")
 
     monkeypatch.setattr(frappe, "get_doc", get_doc, raising=False)
+    # TASKS-501 A4: the invoice asks read on the order first; the author holds it here
+    from raven_ai_agent.api import chat_guard
+
+    monkeypatch.setattr(chat_guard, "may", lambda *a, **k: True)
     agent = so_mod.SalesOrderFollowupAgent.__new__(so_mod.SalesOrderFollowupAgent)
     agent.user, agent.site_name = "agent-user-493", "site.invalid"
     monkeypatch.setattr(agent, "_find_sales_order_intelligent", lambda n: n)

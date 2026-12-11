@@ -19,6 +19,7 @@ Changes from original:
 Author: raven_ai_agent
 """
 import frappe
+from raven_ai_agent.api import chat_guard
 from raven_ai_agent.api.app_log import app_logger  # TASKS-490 A1
 from typing import Dict, List, Optional
 from frappe.utils import nowdate, getdate, flt
@@ -34,6 +35,14 @@ def si_failed_sentence(ref: str) -> str:
         "⚠️ No se pudo crear la factura de venta. "
         f"El error está en el Error Log (ref `{ref}`)."
     )
+
+
+BATCH_TO_BILL_REFUSAL = (
+    "Batch invoicing is not done by chat: invoice one order at a time with "
+    "`invoice <SO>`, each with its own plan and confirmation. / La facturación por "
+    "lotes no se hace por chat: facture una orden a la vez con `invoice <SO>`, cada una "
+    "con su plan y su confirmación."
+)
 
 
 class SalesOrderFollowupAgent:
@@ -207,7 +216,8 @@ class SalesOrderFollowupAgent:
                                 "link_title": so.customer
                             }]
                         })
-                        addr.insert(ignore_permissions=True)
+                        chat_guard.guard("Address", "create")  # TASKS-501 A4
+                        addr.insert()
                         si.customer_address = addr.name
                     else:
                         # Verify the existing address has the Dynamic Link
@@ -220,7 +230,8 @@ class SalesOrderFollowupAgent:
                                 "link_name": so.customer,
                                 "link_title": so.customer
                             })
-                            addr.save(ignore_permissions=True)
+                            chat_guard.guard("Address", "write", addr)  # TASKS-501 A4
+                            addr.save()
                         si.customer_address = addr_name
                 except Exception as e:
                     errors.append(f"Could not create address: {e}")
@@ -269,7 +280,8 @@ class SalesOrderFollowupAgent:
                             "link_title": so.customer
                         }]
                     })
-                    addr.insert(ignore_permissions=True)
+                    chat_guard.guard("Address", "create")  # TASKS-501 A4
+                    addr.insert()
                     si.customer_address = addr.name  # Use addr.name after insert
                 else:
                     si.customer_address = addr_name
@@ -416,6 +428,7 @@ class SalesOrderFollowupAgent:
             Dict with submission status
         """
         try:
+            chat_guard.require("Sales Order", "read", so_name)  # TASKS-501 A4
             so = frappe.get_doc("Sales Order", so_name)
 
             if so.docstatus == 1:
@@ -430,6 +443,7 @@ class SalesOrderFollowupAgent:
             if so.docstatus == 2:
                 return {"success": False, "error": f"Sales Order {so_name} is cancelled."}
 
+            chat_guard.guard("Sales Order", "submit", so)
             so.submit()
             frappe.db.commit()
 
@@ -448,6 +462,8 @@ class SalesOrderFollowupAgent:
                 )
             }
 
+        except chat_guard.ChatRefused as refused:  # TASKS-501 A4
+            return {"success": False, "error": str(refused)}
         except frappe.DoesNotExistError:
             return {"success": False, "error": f"Sales Order '{so_name}' not found."}
         except Exception as e:
@@ -469,6 +485,7 @@ class SalesOrderFollowupAgent:
             Dict with created SO details
         """
         try:
+            chat_guard.require("Quotation", "read", quotation_name)  # TASKS-501 A4
             qt = frappe.get_doc("Quotation", quotation_name)
 
             if qt.docstatus != 1:
@@ -575,7 +592,8 @@ class SalesOrderFollowupAgent:
                         'total': tax.total
                     })
             
-            so.insert(ignore_permissions=True)
+            chat_guard.guard("Sales Order", "create")  # TASKS-501 A4
+            so.insert()
             frappe.db.commit()
 
             return {
@@ -592,6 +610,8 @@ class SalesOrderFollowupAgent:
                 )
             }
 
+        except chat_guard.ChatRefused as refused:  # TASKS-501 A4
+            return {"success": False, "error": str(refused)}
         except frappe.DoesNotExistError:
             return {"success": False, "error": f"Quotation '{quotation_name}' not found."}
         except Exception as e:
@@ -685,6 +705,7 @@ class SalesOrderFollowupAgent:
             if found_so:
                 so_name = found_so
             
+            chat_guard.require("Sales Order", "read", so_name)  # TASKS-501 A4
             so = frappe.get_doc("Sales Order", so_name)
             
             # Find source Quotation
@@ -802,7 +823,8 @@ class SalesOrderFollowupAgent:
             if so.docstatus == 0:
                 if fixed_count > 0:
                     try:
-                        so.save(ignore_permissions=True)
+                        chat_guard.guard("Sales Order", "write", so)  # TASKS-501 A4
+                        so.save()
                         frappe.db.commit()
                     except Exception as save_err:
                         # If save fails (e.g., invalid address), try to save only items
@@ -810,15 +832,17 @@ class SalesOrderFollowupAgent:
                         app_logger().warning(f"Raven AI: Header save failed for {so_name}, trying items only: {type(save_err).__name__}")  # TASKS-493 A1
                         # Reload and save only items
                         so = frappe.get_doc("Sales Order", so_name)
+                        chat_guard.guard("Sales Order", "write", so)
                         for so_item in so.items:
-                            so_item.save(ignore_permissions=True)
+                            so_item.save()
                         frappe.db.commit()
             else:
                 # For submitted SOs, we can only update items (not header)
                 if fixed_count > 0:
                     # Update each item directly
+                    chat_guard.guard("Sales Order", "write", so)  # TASKS-501 A4
                     for so_item in so.items:
-                        so_item.save(ignore_permissions=True)
+                        so_item.save()
                     frappe.db.commit()
             
             return {
@@ -841,6 +865,7 @@ class SalesOrderFollowupAgent:
             Dict with DN details
         """
         try:
+            chat_guard.require("Sales Order", "read", so_name)  # TASKS-501 A4
             so = frappe.get_doc("Sales Order", so_name)
 
             if so.docstatus != 1:
@@ -874,7 +899,9 @@ class SalesOrderFollowupAgent:
 
             from erpnext.selling.doctype.sales_order.sales_order import make_delivery_note
             dn = make_delivery_note(so_name)
-            dn.insert(ignore_permissions=True)
+            chat_guard.guard("Delivery Note", "create")  # TASKS-501 A4
+            dn.insert()
+            chat_guard.guard("Delivery Note", "submit", dn)
             dn.submit()
             frappe.db.commit()
 
@@ -891,6 +918,8 @@ class SalesOrderFollowupAgent:
                 )
             }
 
+        except chat_guard.ChatRefused as refused:  # TASKS-501 A4
+            return {"success": False, "error": str(refused)}
         except frappe.DoesNotExistError:
             return {"success": False, "error": f"Sales Order '{so_name}' not found."}
         except Exception as e:
@@ -917,6 +946,7 @@ class SalesOrderFollowupAgent:
             app_logger().info(f"Raven AI: Resolved the typed name ({len(original_so_name)} chars) to '{so_name}'")
         
         try:
+            chat_guard.require("Sales Order", "read", so_name)  # TASKS-501 A4
             so = frappe.get_doc("Sales Order", so_name)
 
             if so.docstatus != 1:
@@ -989,7 +1019,9 @@ class SalesOrderFollowupAgent:
             if fix_errors:
                 app_logger().warning(f"Smart validation warnings: {len(fix_errors)}")  # TASKS-493 A1
 
-            si.insert(ignore_permissions=True)
+            chat_guard.guard("Sales Invoice", "create")  # TASKS-501 A4
+            si.insert()
+            chat_guard.guard("Sales Invoice", "submit", si)
             si.submit()
             frappe.db.commit()
 
@@ -1012,6 +1044,8 @@ class SalesOrderFollowupAgent:
                 )
             }
 
+        except chat_guard.ChatRefused as refused:  # TASKS-501 A4
+            return {"success": False, "error": str(refused)}
         except frappe.DoesNotExistError:
             return {"success": False, "error": f"Sales Order '{so_name}' not found."}
         except Exception as e:
@@ -1107,6 +1141,8 @@ class SalesOrderFollowupAgent:
                     "work_orders": [{"name": w.name, "status": w.status, "produced": f"{w.produced_qty}/{w.qty}"} for w in work_orders]
                 }
             }
+        except chat_guard.ChatRefused as refused:  # TASKS-501 A4
+            return {"success": False, "error": str(refused)}
         except frappe.DoesNotExistError:
             return {"success": False, "error": f"Sales Order '{so_name}' not found"}
         except Exception as e:
@@ -1182,6 +1218,8 @@ class SalesOrderFollowupAgent:
                 "recommendation": recommendation,
                 "items": items
             }
+        except chat_guard.ChatRefused as refused:  # TASKS-501 A4
+            return {"success": False, "error": str(refused)}
         except frappe.DoesNotExistError:
             return {"success": False, "error": f"Sales Order '{so_name}' not found"}
         except Exception as e:
@@ -1270,6 +1308,8 @@ class SalesOrderFollowupAgent:
                 "work_orders": existing_wos,
                 "steps": steps
             }
+        except chat_guard.ChatRefused as refused:  # TASKS-501 A4
+            return {"success": False, "error": str(refused)}
         except frappe.DoesNotExistError:
             return {"success": False, "error": f"Sales Order '{so_name}' not found"}
         except Exception as e:
@@ -1370,8 +1410,73 @@ class SalesOrderFollowupAgent:
     
     # ========== MAIN HANDLER - UPDATED ==========
     
+    _SO = r"(?P<so>(?:SO-|SAL-ORD-)\S+(?: \S+)*?)"
+    WRITE_GRAMMAR = (
+        ("so_from_quotation", r"create (?:so |sales order )?from (?:quotation|qtn) (?P<qtn>(?:SAL-QTN-|QTN-)[\d-]+)"),
+        ("submit_so", r"submit (?:so |sales order )?" + _SO),
+        ("delivery", r"(?:create )?(?:delivery(?: note)?|dn|entregar) (?:for |from )?" + _SO),
+        ("invoice", r"(?:create )?(?:invoice|factura|sales invoice|si) (?:for |from )?" + _SO + r"(?P<direct> (?:direct|from so))?"),
+        ("batch_to_bill", r"batch (?:invoice|factura)s? (?:to bill|pending invoices?)"),
+    )
+
+    def _write_command(self, confirmed: bool, message: str):
+        """TASKS-501 A4: one write command of the grammar, or None."""
+        cmd, m = None, None
+        for cmd_id, pattern in self.WRITE_GRAMMAR:
+            m = chat_guard.fullmatch(pattern, message)
+            if m:
+                cmd = cmd_id
+                break
+        if cmd is None:
+            return None
+
+        def text(result):
+            return result.get("message", result.get("error", "Unknown error"))
+
+        if cmd == "batch_to_bill":
+            return BATCH_TO_BILL_REFUSAL
+        if cmd == "so_from_quotation":
+            qtn = m.group("qtn").upper()
+            return chat_guard.run(
+                confirmed, cmd, {"qtn": qtn}, f"create from quotation {qtn}",
+                f"Plan: create a draft Sales Order from Quotation {qtn}. / "
+                f"Plan: crear una orden de venta (borrador) desde la cotización {qtn}.",
+                [("Quotation", "read", qtn), ("Sales Order", "create", None)],
+                lambda: text(self.create_from_quotation(qtn)))
+        so = chat_guard.resolved(self._find_sales_order_intelligent(m.group("so")), m.group("so"))
+        if cmd == "submit_so":
+            return chat_guard.run(
+                confirmed, cmd, {"so": so}, f"submit so {so}",
+                f"Plan: submit Sales Order {so}. / Plan: validar la orden de venta {so}.",
+                [("Sales Order", "read", so), ("Sales Order", "submit", so)],
+                lambda: text(self.submit_sales_order(so)))
+        if cmd == "delivery":
+            return chat_guard.run(
+                confirmed, cmd, {"so": so}, f"delivery {so}",
+                f"Plan: create and submit a Delivery Note for Sales Order {so} (stock moves). / "
+                f"Plan: crear y validar una nota de entrega para la orden de venta {so} (se mueve inventario).",
+                [("Sales Order", "read", so), ("Delivery Note", "create", None), ("Delivery Note", "submit", None)],
+                lambda: text(self.create_delivery_note(so)))
+        from_dn = not m.group("direct")
+        return chat_guard.run(
+            confirmed, cmd, {"so": so, "direct": not from_dn}, f"invoice {so}" + ("" if from_dn else " direct"),
+            f"Plan: create and submit a Sales Invoice for Sales Order {so}"
+            + (" from its Delivery Note" if from_dn else " directly from the order") + ". / "
+            f"Plan: crear y validar una factura para la orden de venta {so}"
+            + (" desde su nota de entrega" if from_dn else " directamente desde la orden") + ".\n"
+            + chat_guard.STAMPING_NOTE,
+            [("Sales Order", "read", so), ("Sales Invoice", "create", None), ("Sales Invoice", "submit", None)],
+            lambda: text(self.create_sales_invoice(so, from_dn=from_dn)))
+
+    @chat_guard.refusing
     def process_command(self, message: str) -> str:
-        """Process incoming command and return response - UPDATED with new commands"""
+        """Process incoming command and return response - UPDATED with new commands.
+
+        TASKS-501 A4: the writes are whole commands (``WRITE_GRAMMAR``); each
+        asks the author's rights, answers its plan and acts on ``confirm`` /
+        ``confirmar`` or the ``!`` prefix. Batch invoicing is not done by chat.
+        """
+        confirmed, message = chat_guard.split_confirm(message)
         message_lower = message.lower().strip()
         
         # Extract SO name if present - Updated regex to capture names with spaces/dots
@@ -1398,42 +1503,10 @@ class SalesOrderFollowupAgent:
         if "help" in message_lower or "capabilities" in message_lower:
             return self._help_text()
 
-        # ---- BATCH CREATE SALES INVOICES (for To Bill orders) ----
-        if "batch" in message_lower and ("invoice" in message_lower or "factura" in message_lower):
-            if "to bill" in message_lower or "pending invoice" in message_lower:
-                from raven_ai_agent.api.sales import SalesMixin
-                mixin = SalesMixin()
-                result = mixin._handle_sales_commands(message, message_lower, is_confirm=True)
-                if result and result.get("message"):
-                    return result["message"]
-                elif result and result.get("error"):
-                    return f"❌ Error: {result['error']}"
-                return "✅ No hay órdenes 'To Bill' pendientes de facturar."
-
-        # ---- CREATE SO FROM QUOTATION (NEW) ----
-        if ("create" in message_lower and "from" in message_lower
-                and ("quotation" in message_lower or "qtn" in message_lower)):
-            if not qtn_name:
-                return "❌ Please specify a Quotation. Example: `@sales_order_follow_up create from quotation SAL-QTN-2024-00752`"
-            result = self.create_from_quotation(qtn_name)
-            return result.get("message", result.get("error", "Unknown error"))
-
-        # ---- SUBMIT SO (NEW) ----
-        if "submit" in message_lower and so_name:
-            result = self.submit_sales_order(so_name)
-            return result.get("message", result.get("error", "Unknown error"))
-
-        # ---- CREATE DELIVERY NOTE (NEW - Step 6) ----
-        if ("delivery" in message_lower or "dn" in message_lower or "entregar" in message_lower) and so_name:
-            result = self.create_delivery_note(so_name)
-            return result.get("message", result.get("error", "Unknown error"))
-
-        # ---- CREATE SALES INVOICE (NEW - Step 7) ----
-        if ("invoice" in message_lower or "factura" in message_lower
-                or "bill" in message_lower or "si" in message_lower) and so_name:
-            from_dn = "from dn" in message_lower or "from delivery" in message_lower or "dn" not in message_lower
-            result = self.create_sales_invoice(so_name, from_dn=from_dn)
-            return result.get("message", result.get("error", "Unknown error"))
+        # ---- WRITES (TASKS-501 A4): whole commands only ----
+        written = self._write_command(confirmed, message)
+        if written is not None:
+            return written
 
         # ---- PENDING ORDERS ----
         if "pending" in message_lower or "list" in message_lower or "pendientes" in message_lower:

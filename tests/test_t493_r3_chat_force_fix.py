@@ -4,6 +4,10 @@ runs ``bom_fixer.force_fix_submitted_bom``, a raw SQL write. Its REST twin
 chat branch is gated the same way: anyone else gets the System Manager
 sentence and nothing is written.
 
+TASKS-501 A4 (point 11, coordinator item 6): the raw SQL writer is now not
+done by chat at all, for any role: the branch answers the "not by chat"
+sentence and writes nothing. The REST twin keeps its System Manager check.
+
 DB-free (tests/conftest.py fakes frappe); no network.
 """
 
@@ -44,7 +48,10 @@ def test_a_non_system_manager_is_refused_and_nothing_is_written(world, roles, co
     state, fixed, sql = world
     state["roles"] = roles
     out = _run(confirm)
-    assert out == {"success": False, "error": agent_role.SYSTEM_MANAGER_REFUSAL}
+    from raven_ai_agent.api import chat_guard
+
+    assert out == {"success": False, "error": chat_guard.NOT_BY_CHAT}
+    assert agent_role.SYSTEM_MANAGER_REFUSAL != chat_guard.NOT_BY_CHAT
     assert fixed.call_count == 0 and sql.call_count == 0
 
 
@@ -55,13 +62,18 @@ def test_unreadable_roles_are_refused(world, monkeypatch):
 
     _, fixed, _ = world
     monkeypatch.setattr(frappe, "get_roles", MagicMock(side_effect=RuntimeError("x")), raising=False)
-    assert _run() == {"success": False, "error": agent_role.SYSTEM_MANAGER_REFUSAL}
+    from raven_ai_agent.api import chat_guard
+
+    assert _run() == {"success": False, "error": chat_guard.NOT_BY_CHAT}
+    assert agent_role.SYSTEM_MANAGER_REFUSAL
     assert fixed.call_count == 0
 
 
-def test_a_system_manager_reaches_the_fixer(world):
-    state, fixed, _ = world
+@pytest.mark.parametrize("confirm", [False, True])
+def test_a_system_manager_does_not_reach_the_fixer_by_chat_either(world, confirm):
+    from raven_ai_agent.api import chat_guard
+
+    state, fixed, sql = world
     state["roles"] = ["System Manager"]
-    out = _run()
-    assert out["success"] is True
-    fixed.assert_called_once_with("BOM-X493-001", "LBLX493")
+    assert _run(confirm) == {"success": False, "error": chat_guard.NOT_BY_CHAT}
+    assert fixed.call_count == 0 and sql.call_count == 0

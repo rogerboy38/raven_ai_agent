@@ -22,6 +22,7 @@ import re
 from typing import Dict, List, Optional
 from frappe.utils import nowdate, getdate, flt
 from raven_ai_agent.utils.doc_resolver import resolve_document_name_safe
+from raven_ai_agent.api import chat_guard
 
 
 class ManufacturingAgent:
@@ -65,9 +66,8 @@ class ManufacturingAgent:
             Dict with success status, WO name, and link
         """
         try:
-            # Validate item exists
-            if not frappe.db.exists("Item", item_code):
-                return {"success": False, "error": f"Item '{item_code}' not found in ERPNext."}
+            # TASKS-501 A4: read on the Item (missing and refused alike)
+            chat_guard.require("Item", "read", item_code)
 
             # Get BOM — if not specified, use smart resolution (variant → template fallback)
             if not bom:
@@ -76,7 +76,8 @@ class ManufacturingAgent:
             if not bom:
                 return {"success": False, "error": f"No active BOM found for item '{item_code}'. Create and submit a BOM first."}
 
-            # Validate BOM exists and is submitted
+            # Validate BOM exists and is submitted (TASKS-501 A4: read first)
+            chat_guard.require("BOM", "read", bom)
             bom_doc = frappe.get_doc("BOM", bom)
             if bom_doc.docstatus != 1:
                 return {"success": False, "error": f"BOM '{bom}' is not submitted (docstatus={bom_doc.docstatus}). Submit it first."}
@@ -105,12 +106,14 @@ class ManufacturingAgent:
                 wo_data["project"] = project
 
             wo = frappe.get_doc(wo_data)
-            wo.insert(ignore_permissions=True)
+            chat_guard.guard("Work Order", "create")
+            wo.insert()
 
             # Set source warehouses on required items (after insert populates them)
             if source_warehouse:
                 self._set_item_source_warehouses(wo, source_warehouse, company)
-                wo.save(ignore_permissions=True)
+                chat_guard.guard("Work Order", "write", wo)
+                wo.save()
 
             frappe.db.commit()
 
@@ -131,6 +134,8 @@ class ManufacturingAgent:
                 )
             }
 
+        except chat_guard.ChatRefused as refused:
+            return {"success": False, "error": str(refused)}
         except Exception as e:
             return {"success": False, "error": f"Error creating Work Order: {str(e)}"}
 
@@ -144,6 +149,7 @@ class ManufacturingAgent:
             Dict with success status
         """
         try:
+            chat_guard.require("Work Order", "read", wo_name)  # TASKS-501 A4
             wo = frappe.get_doc("Work Order", wo_name)
 
             if wo.docstatus == 1:
@@ -154,6 +160,7 @@ class ManufacturingAgent:
             if wo.docstatus == 2:
                 return {"success": False, "error": f"Work Order {wo_name} is cancelled and cannot be submitted."}
 
+            chat_guard.guard("Work Order", "submit", wo)
             wo.submit()
             frappe.db.commit()
 
@@ -170,8 +177,8 @@ class ManufacturingAgent:
                 )
             }
 
-        except frappe.DoesNotExistError:
-            return {"success": False, "error": f"Work Order '{wo_name}' not found."}
+        except chat_guard.ChatRefused as refused:
+            return {"success": False, "error": str(refused)}
         except Exception as e:
             return {"success": False, "error": f"Error submitting Work Order: {str(e)}"}
 
@@ -195,6 +202,7 @@ class ManufacturingAgent:
             if resolved_so:
                 so_name = resolved_so
             
+            chat_guard.require("Sales Order", "read", so_name)  # TASKS-501 A4
             so = frappe.get_doc("Sales Order", so_name)
 
             if so.docstatus != 1:
@@ -249,6 +257,8 @@ class ManufacturingAgent:
             else:
                 return {"success": False, "error": "No Work Orders created.\n" + "\n".join(errors)}
 
+        except chat_guard.ChatRefused as refused:  # TASKS-501 A4
+            return {"success": False, "error": str(refused)}
         except frappe.DoesNotExistError:
             return {"success": False, "error": f"Sales Order '{so_name}' not found."}
         except Exception as e:
@@ -257,7 +267,7 @@ class ManufacturingAgent:
     # ========== STOCK ENTRY OPERATIONS (Steps 2, 5) ==========
 
     def create_stock_entry_manufacture(self, wo_name: str, qty: float = None,
-                                         skip_transfer: bool = False) -> Dict:
+                                         skip_transfer: bool = False, lot: str = None) -> Dict:
         """Create a Stock Entry of type 'Manufacture' from a Work Order (Steps 2 & 5).
         
         GAP-05: Auto-creates material transfer if not yet done, then manufactures.
@@ -274,10 +284,19 @@ class ManufacturingAgent:
             Dict with Stock Entry details
         """
         try:
+            chat_guard.require("Work Order", "read", wo_name)  # TASKS-501 A4
             wo = frappe.get_doc("Work Order", wo_name)
 
             if wo.docstatus != 1:
                 return {"success": False, "error": f"Work Order '{wo_name}' must be submitted first."}
+
+            # TASKS-501 A4: by chat, a lot-tracked item finishes only into a
+            # named, existing lot (no Batch is made or picked on the way).
+            if chat_guard.current() is not None and frappe.db.get_value(
+                    "Item", wo.production_item, "has_batch_no"):
+                if not lot:
+                    return {"success": False, "error": chat_guard.LOT_NEEDED}
+                chat_guard.require_lot(lot, wo.production_item)
 
             if wo.status == "Completed":
                 return {"success": False, "error": f"Work Order '{wo_name}' is already completed."}
@@ -320,7 +339,16 @@ class ManufacturingAgent:
 
             se_dict = make_stock_entry(wo_name, "Manufacture", manufacture_qty)
             se = frappe.get_doc(se_dict)
-            se.insert(ignore_permissions=True)
+            # TASKS-501 A4: the finished goods go into the lot the command
+            # named (a plain read of an existing Batch, checked before the plan)
+            if lot:
+                for row in (se.get("items") or []):
+                    if getattr(row, "is_finished_item", 0) and row.item_code == wo.production_item:
+                        row.use_serial_batch_fields = 1
+                        row.batch_no = lot
+            chat_guard.guard("Stock Entry", "create")
+            se.insert()
+            chat_guard.guard("Stock Entry", "submit", se)
             se.submit()
             frappe.db.commit()
 
@@ -340,6 +368,8 @@ class ManufacturingAgent:
                 )
             }
 
+        except chat_guard.ChatRefused as refused:  # TASKS-501 A4
+            return {"success": False, "error": str(refused)}
         except frappe.DoesNotExistError:
             return {"success": False, "error": f"Work Order '{wo_name}' not found."}
         except Exception as e:
@@ -386,6 +416,7 @@ class ManufacturingAgent:
             Dict with Stock Entry details
         """
         try:
+            chat_guard.require("Work Order", "read", wo_name)  # TASKS-501 A4
             wo = frappe.get_doc("Work Order", wo_name)
 
             if wo.docstatus != 1:
@@ -405,7 +436,9 @@ class ManufacturingAgent:
 
             se_dict = make_stock_entry(wo_name, "Material Transfer for Manufacture", transfer_qty)
             se = frappe.get_doc(se_dict)
-            se.insert(ignore_permissions=True)
+            chat_guard.guard("Stock Entry", "create")
+            se.insert()
+            chat_guard.guard("Stock Entry", "submit", se)
             se.submit()
             frappe.db.commit()
 
@@ -421,6 +454,8 @@ class ManufacturingAgent:
                 )
             }
 
+        except chat_guard.ChatRefused as refused:  # TASKS-501 A4
+            return {"success": False, "error": str(refused)}
         except frappe.DoesNotExistError:
             return {"success": False, "error": f"Work Order '{wo_name}' not found."}
         except Exception as e:
@@ -507,6 +542,8 @@ class ManufacturingAgent:
                 )
             }
 
+        except chat_guard.ChatRefused as refused:  # TASKS-501 A4
+            return {"success": False, "error": str(refused)}
         except frappe.DoesNotExistError:
             return {"success": False, "error": f"Work Order '{wo_name}' not found."}
         except Exception as e:
@@ -557,6 +594,8 @@ class ManufacturingAgent:
                 "message": msg
             }
 
+        except chat_guard.ChatRefused as refused:  # TASKS-501 A4
+            return {"success": False, "error": str(refused)}
         except frappe.DoesNotExistError:
             return {"success": False, "error": f"Work Order '{wo_name}' not found."}
         except Exception as e:
@@ -772,53 +811,9 @@ class ManufacturingAgent:
             expiry_date: Optional expiry date (YYYY-MM-DD)
             manufacturing_date: Optional manufacturing date
         """
-        try:
-            if not frappe.db.exists("Item", item_code):
-                return {"success": False, "error": f"Item '{item_code}' not found."}
-            
-            has_batch = frappe.db.get_value("Item", item_code, "has_batch_no")
-            if not has_batch:
-                return {"success": False, "error": f"Item '{item_code}' does not have batch tracking enabled."}
-            
-            # Check if batch already exists
-            if frappe.db.exists("Batch", batch_name):
-                existing_item = frappe.db.get_value("Batch", batch_name, "item")
-                if existing_item == item_code:
-                    return {
-                        "success": True,
-                        "batch_name": batch_name,
-                        "message": f"✅ Batch **{batch_name}** already exists for item {item_code}"
-                    }
-                else:
-                    return {"success": False, "error": f"Batch '{batch_name}' exists but belongs to item '{existing_item}', not '{item_code}'."}
-            
-            batch_data = {
-                "doctype": "Batch",
-                "batch_id": batch_name,
-                "item": item_code,
-            }
-            if expiry_date:
-                batch_data["expiry_date"] = expiry_date
-            if manufacturing_date:
-                batch_data["manufacturing_date"] = manufacturing_date
-            
-            batch = frappe.get_doc(batch_data)
-            batch.insert(ignore_permissions=True)
-            frappe.db.commit()
-            
-            return {
-                "success": True,
-                "batch_name": batch.name,
-                "message": (
-                    f"✅ Batch created: **{batch.name}**\n\n"
-                    f"  Item: {item_code}\n"
-                    f"  Batch ID: {batch_name}"
-                    + (f"\n  Expiry: {expiry_date}" if expiry_date else "")
-                    + (f"\n  Mfg Date: {manufacturing_date}" if manufacturing_date else "")
-                )
-            }
-        except Exception as e:
-            return {"success": False, "error": f"Error creating batch: {str(e)}"}
+        # TASKS-501 A4: stock Batches are not made by chat (or by this agent)
+        # any more: the lot app owns lots.
+        return {"success": False, "error": chat_guard.BATCH_REFUSAL}
 
     # ========== SO ALLOCATION CHECK (GAP-03) ==========
 
@@ -838,6 +833,7 @@ class ManufacturingAgent:
             if resolved_so:
                 so_name = resolved_so
             
+            chat_guard.require("Sales Order", "read", so_name)  # TASKS-501 A4
             so = frappe.get_doc("Sales Order", so_name)
             if so.docstatus != 1:
                 return {"success": False, "error": f"Sales Order '{so_name}' must be submitted first."}
@@ -867,6 +863,8 @@ class ManufacturingAgent:
                 "fully_allocated": remaining_qty <= 0,
                 "work_orders": existing_wos
             }
+        except chat_guard.ChatRefused as refused:  # TASKS-501 A4
+            return {"success": False, "error": str(refused)}
         except frappe.DoesNotExistError:
             return {"success": False, "error": f"Sales Order '{so_name}' not found."}
         except Exception as e:
@@ -945,6 +943,7 @@ class ManufacturingAgent:
             Dict with all created WOs
         """
         try:
+            chat_guard.require("Sales Order", "read", so_name)  # TASKS-501 A4
             so = frappe.get_doc("Sales Order", so_name)
             if so.docstatus != 1:
                 return {"success": False, "error": f"Sales Order '{so_name}' must be submitted first."}
@@ -1017,13 +1016,8 @@ class ManufacturingAgent:
                     errors.append(f"WO{idx+1}: No BOM found for '{item_code}'")
                     continue
                 
-                # Create named batch if specified and doesn't exist
-                if batch_name:
-                    has_batch = frappe.db.get_value("Item", item_code, "has_batch_no")
-                    if has_batch and not frappe.db.exists("Batch", batch_name):
-                        batch_result = self.create_named_batch(batch_name, item_code)
-                        if not batch_result["success"]:
-                            errors.append(f"WO{idx+1}: Batch error — {batch_result['error']}")
+                # TASKS-501 A4: no stock Batch is made here any more; a
+                # named lote is kept as the WO's label only (custom_lote).
                 
                 # Create WO
                 result = self.create_work_order(
@@ -1050,7 +1044,8 @@ class ManufacturingAgent:
                             wo_doc = frappe.get_doc("Work Order", result["wo_name"])
                             if hasattr(wo_doc, "custom_lote"):
                                 wo_doc.custom_lote = batch_name
-                                wo_doc.save(ignore_permissions=True)
+                                chat_guard.guard("Work Order", "write", wo_doc)
+                                wo_doc.save()
                         except Exception:
                             pass  # custom field may not exist yet
                     
@@ -1079,6 +1074,8 @@ class ManufacturingAgent:
             else:
                 return {"success": False, "error": "No Work Orders created.\n" + "\n".join(errors)}
         
+        except chat_guard.ChatRefused as refused:  # TASKS-501 A4
+            return {"success": False, "error": str(refused)}
         except frappe.DoesNotExistError:
             return {"success": False, "error": f"Sales Order '{so_name}' not found."}
         except Exception as e:
@@ -1202,26 +1199,50 @@ class ManufacturingAgent:
 
     # ========== MAIN COMMAND HANDLER ==========
 
+    # TASKS-501 A4: the commands that write, as whole commands (any case,
+    # words separated by spaces). Anything else reads or shows the help.
+    _WO = r"(?P<wo>MFG-WO-\d+|WO-\S+)"
+    _QTY = r"(?: (?:qty|quantity|cantidad) (?P<qty>\d+(?:\.\d+)?))"
+    WRITE_GRAMMAR = (
+        ("create_wo_from_so", r"create (?:wo|work order) from (?:so|sales order) (?P<so>(?:SO-|SAL-ORD-)\S+(?: \S+)*?)(?: bom (?P<bom>BOM-\S+))?"),
+        ("create_wo", r"create (?:wo|work order) (?:for|item|para) (?P<item>\S+)" + _QTY + r"?(?: bom (?P<bom>BOM-\S+))?"),
+        ("wo_plan", r"(?:create )?(?:wo|work order) plan (?:for )?(?P<so>SO-\d{3,5}|SAL-ORD-[\d-]+)\S*?:? (?P<spec>each \d+(?:\.\d+)? ?(?:kg)?|(?:WO\d* )?qty .+)"),
+        ("submit_wo", r"submit (?:wo|work order) " + _WO),
+        ("manufacture", r"(?P<verb>manufacture|finish|produce|fabricar|terminar) " + _WO + _QTY + r"?(?: (?:lot|lote) (?P<lot>\S+))?(?P<nt> no[_ ]transfer)?"),
+        ("transfer", r"(?:transfer|issue) (?:materials? )?(?:for )?" + _WO + _QTY + r"?"),
+    )
+
+    @chat_guard.refusing
     def process_command(self, message: str) -> str:
         """Process incoming Raven command and return formatted response.
         
-        Commands:
+        Commands (TASKS-501 A4: the write commands are whole commands, see
+        ``WRITE_GRAMMAR``; each asks the author's rights, then answers its
+        plan and acts on ``confirm`` / ``confirmar`` or the ``!`` prefix):
             @manufacturing show work orders [for SO-NAME | for ITEM]
-            @manufacturing create wo [item] qty [qty] bom [bom]
-            @manufacturing create wo from so [SO-NAME]
-            @manufacturing create wo plan for [SO-NAME] ...
-            @manufacturing create batch [NAME] for [ITEM]
+            @manufacturing create wo for [item] qty [qty] [bom [bom]]
+            @manufacturing create wo from so [SO-NAME] [bom [bom]]
+            @manufacturing wo plan [SO-NAME] each [qty] | : qty [qty] [lote L], ...
             @manufacturing submit wo [WO-NAME]
-            @manufacturing manufacture [WO-NAME] qty [qty]
-            @manufacturing transfer materials [WO-NAME] [batch BATCH]
+            @manufacturing manufacture|finish [WO-NAME] [qty N] [lot LOT] [no_transfer]
+            @manufacturing transfer materials [WO-NAME] [qty N]
             @manufacturing status [WO-NAME]
             @manufacturing check materials [WO-NAME]
             @manufacturing help
         """
+        confirmed, message = chat_guard.split_confirm(message)
         message_lower = message.lower().strip()
 
-        # Extract Work Order name
-        wo_pattern = r'(MFG-WO-\d+|WO-[^\s]+)'
+        # ---- CREATE BATCH: refused (TASKS-501 A4, the lot app owns lots) ----
+        if re.search(r"\bcreate\s+batch\b|\bcrear\s+lote\b", message_lower):
+            return chat_guard.BATCH_REFUSAL
+
+        written = self._write_command(confirmed, message)
+        if written is not None:
+            return written
+
+        # Extract Work Order name (reads)
+        wo_pattern = r'(MFG-WO-\d+|WO-[^\s?.,!]+)'
         wo_match = re.search(wo_pattern, message, re.IGNORECASE)
         wo_name = wo_match.group(1) if wo_match else None
 
@@ -1240,118 +1261,6 @@ class ManufacturingAgent:
         if "help" in message_lower or "capabilities" in message_lower:
             return self._help_text()
 
-        # ---- CREATE NAMED BATCH (GAP-04) ----
-        if "create batch" in message_lower:
-            # @ai create batch 0803034251 for ITEM-CODE [expiry 2027-03-07]
-            batch_match = re.search(r'create\s+batch\s+([\w-]+)', message, re.IGNORECASE)
-            item_match = re.search(r'(?:for|item)\s+(.+?)(?:\s+qty\b|\s+bom\b|\s+expiry\b|\s+mfg\b|\s+each\b|\s+from\b|$)', message, re.IGNORECASE)
-            expiry_match = re.search(r'expiry\s+([\d-]+)', message, re.IGNORECASE)
-            mfg_date_match = re.search(r'mfg[_-]?date\s+([\d-]+)', message, re.IGNORECASE)
-            
-            if not batch_match:
-                return "❌ Specify batch name. Example: `@ai create batch 0803034251 for 0803-VARIANT`"
-            if not item_match:
-                return "❌ Specify item. Example: `@ai create batch 0803034251 for 0803-VARIANT`"
-            
-            batch_name = batch_match.group(1).strip()
-            item_code = item_match.group(1).strip()
-            expiry = expiry_match.group(1) if expiry_match else None
-            mfg_date = mfg_date_match.group(1) if mfg_date_match else None
-            
-            result = self.create_named_batch(batch_name, item_code, 
-                                              expiry_date=expiry,
-                                              manufacturing_date=mfg_date)
-            return result.get("message", result.get("error", "Unknown error"))
-
-        # ---- CREATE WO PLAN (GAP-03) ----
-        # Format: @ai create wo plan for SO-00763: WO1 qty 1055 lote 0803034251, WO2 qty 600 lote 0803080241
-        # Or: @ai wo plan SO-00763 each 500
-        if ("wo plan" in message_lower or "work order plan" in message_lower) and so_name:
-            plan = []
-            
-            # Check for "each QTY" shortcut: splits SO qty into equal WOs
-            each_match = re.search(r'each\s+(\d+\.?\d*)\s*(?:kg)?', message, re.IGNORECASE)
-            if each_match:
-                each_qty = flt(each_match.group(1))
-                if each_qty > 0:
-                    try:
-                        so = frappe.get_doc("Sales Order", so_name)
-                        # Sum all SO items (same item may appear on multiple lines)
-                        total_qty = sum(flt(i.qty) for i in so.items) if so.items else 0
-                        
-                        # GAP-03: Use remaining capacity, not total SO qty
-                        alloc = self.get_so_allocation(so_name)
-                        if alloc.get("success"):
-                            if alloc.get("fully_allocated"):
-                                return self.show_so_allocation_dashboard(so_name)
-                            available_qty = alloc.get("remaining_qty", total_qty)
-                        else:
-                            available_qty = total_qty
-                        
-                        num_wos = int(available_qty / each_qty)
-                        remainder = available_qty - (num_wos * each_qty)
-                        
-                        for i in range(num_wos):
-                            plan.append({"qty": each_qty})
-                        if remainder > 0:
-                            plan.append({"qty": remainder})
-                    except Exception as e:
-                        return f"❌ Error reading SO: {str(e)}"
-            else:
-                # Parse detailed plan: WO1 qty 1055 lote ABC, WO2 qty 600 lote DEF
-                wo_specs = re.findall(
-                    r'(?:WO\d*)?\s*qty\s+(\d+\.?\d*)(?:\s+(?:lote|batch)\s+([\w-]+))?',
-                    message, re.IGNORECASE
-                )
-                for spec in wo_specs:
-                    entry = {"qty": flt(spec[0])}
-                    if spec[1]:
-                        entry["lote"] = spec[1]
-                    plan.append(entry)
-            
-            if not plan:
-                return (
-                    "❌ Could not parse WO plan. Examples:\n\n"
-                    f"`@ai wo plan {so_name} each 500`\n"
-                    f"`@ai wo plan {so_name}: qty 1055 lote ABC, qty 600 lote DEF`"
-                )
-            
-            result = self.create_wo_plan(so_name, plan)
-            return result.get("message", result.get("error", "Unknown error"))
-
-        # ---- CREATE WO FROM SO (Step 4) ----
-        has_wo_keyword = ("wo" in message_lower or "work order" in message_lower)
-        has_so_ref = ("from so" in message_lower or "from sales" in message_lower or so_name is not None)
-        if has_wo_keyword and has_so_ref and ("create" in message_lower or so_name is not None):
-            if not so_name:
-                return "❌ Please specify a Sales Order. Example: `@manufacturing create wo from so SO-00752-LEGOSAN AB`"
-            bom_match = re.search(r'bom\s+(BOM-[\w-]+)', message, re.IGNORECASE)
-            bom = bom_match.group(1) if bom_match else None
-            result = self.create_work_order_from_so(so_name, bom=bom)
-            return result.get("message", result.get("error", "Unknown error"))
-
-        # ---- CREATE WO (Step 1) ----
-        if "create" in message_lower and ("wo" in message_lower or "work order" in message_lower):
-            item_match = re.search(r'(?:for|item|para)\s+(.+?)(?:\s+qty\b|\s+bom\b|\s+from\b|\s+each\b|$)', message, re.IGNORECASE)
-            qty_match = re.search(r'(?:qty|quantity|cantidad)\s+(\d+\.?\d*)', message, re.IGNORECASE)
-            bom_match = re.search(r'bom\s+(BOM-[\w-]+)', message, re.IGNORECASE)
-
-            if not item_match:
-                return "❌ Please specify an item. Example: `@manufacturing create wo for 0307 qty 150 bom BOM-0307-005`"
-
-            item_code = item_match.group(1).strip()
-            qty = float(qty_match.group(1)) if qty_match else 1
-            bom = bom_match.group(1) if bom_match else None
-
-            result = self.create_work_order(item_code, qty, bom=bom,
-                                            sales_order=so_name)
-            return result.get("message", result.get("error", "Unknown error"))
-
-        # ---- SUBMIT WO (Step 1) ----
-        if ("submit" in message_lower) and wo_name:
-            result = self.submit_work_order(wo_name)
-            return result.get("message", result.get("error", "Unknown error"))
-
         # ---- MFG STATUS DASHBOARD (GAP-06) ----
         if ("mfg status" in message_lower or "mfg dashboard" in message_lower
                 or "manufacturing status" in message_lower
@@ -1363,36 +1272,146 @@ class ManufacturingAgent:
                     so_name = resolved_so
             return self.mfg_status_dashboard(so_name=so_name)
 
-        # ---- MANUFACTURE / FINISH (Steps 2, 5) ----
-        # GAP-05: Support "!finish no_transfer" to skip auto-transfer
-        skip_transfer = "no_transfer" in message_lower or "no transfer" in message_lower
-        if ("manufacture" in message_lower or "finish" in message_lower
-                or "produce" in message_lower) and wo_name:
-            qty_match = re.search(r'(?:qty|quantity|cantidad)\s+(\d+\.?\d*)', message, re.IGNORECASE)
-            qty = float(qty_match.group(1)) if qty_match else None
-            result = self.create_stock_entry_manufacture(wo_name, qty, skip_transfer=skip_transfer)
-            return result.get("message", result.get("error", "Unknown error"))
-
-        # ---- TRANSFER MATERIALS ----
-        if ("transfer" in message_lower or "issue" in message_lower) and wo_name:
-            qty_match = re.search(r'(?:qty|quantity|cantidad)\s+(\d+\.?\d*)', message, re.IGNORECASE)
-            qty = float(qty_match.group(1)) if qty_match else None
-            result = self.create_material_transfer(wo_name, qty)
-            return result.get("message", result.get("error", "Unknown error"))
-
-        # ---- STATUS ----
-        if ("status" in message_lower or "estado" in message_lower) and wo_name:
+        # ---- STATUS (read) ----
+        if re.search(r"\b(?:status|estado)\b", message_lower) and wo_name:
             result = self.get_wo_status(wo_name)
             return result.get("message", result.get("error", "Unknown error"))
 
-        # ---- CHECK MATERIALS ----
-        if ("check" in message_lower or "verify" in message_lower
-                or "material" in message_lower) and wo_name:
+        # ---- CHECK MATERIALS (read) ----
+        if re.search(r"\b(?:check|verify|materials?)\b", message_lower) and wo_name:
             result = self.check_materials_availability(wo_name)
             return result.get("message", result.get("error", "Unknown error"))
 
         # ---- FALLBACK ----
         return self._help_text()
+
+    def _write_command(self, confirmed: bool, message: str):
+        """TASKS-501 A4: one write command of the grammar, or None. Rights
+        first, then the plan / the confirmation, then the act."""
+        cmd, m = None, None
+        for cmd_id, pattern in self.WRITE_GRAMMAR:
+            m = chat_guard.fullmatch(pattern, message)
+            if m:
+                cmd = cmd_id
+                break
+        if cmd is None:
+            return None
+
+        def text(result):
+            return result.get("message", result.get("error", "Unknown error"))
+
+        if cmd == "create_wo":
+            item, qty, bom = m.group("item"), flt(m.group("qty") or 1), m.group("bom")
+            chat_guard.require("Item", "read", item)
+            bom = bom or self.resolve_bom(item)
+            rights = [("Work Order", "create", None)] + ([("BOM", "read", bom)] if bom else [])
+            canonical = f"create wo for {item} qty {qty:g}" + (f" bom {bom}" if bom else "")
+            return chat_guard.run(
+                confirmed, cmd, {"item": item, "qty": qty, "bom": bom}, canonical,
+                f"Plan: create a draft Work Order for {item}, qty {qty:g}, BOM {bom or '-'}. / "
+                f"Plan: crear una orden de trabajo (borrador) para {item}, cantidad {qty:g}, LdM {bom or '-'}.",
+                rights, lambda: text(self.create_work_order(item, qty, bom=bom)))
+
+        if cmd == "create_wo_from_so":
+            so = chat_guard.resolved(resolve_document_name_safe("Sales Order", m.group("so")), m.group("so"))
+            bom = m.group("bom")
+            return chat_guard.run(
+                confirmed, cmd, {"so": so, "bom": bom}, f"create wo from so {so}" + (f" bom {bom}" if bom else ""),
+                f"Plan: create draft Work Orders for Sales Order {so}. / "
+                f"Plan: crear órdenes de trabajo (borrador) para la orden de venta {so}.",
+                [("Sales Order", "read", so), ("Work Order", "create", None)]
+                + ([("BOM", "read", bom)] if bom else []),
+                lambda: text(self.create_work_order_from_so(so, bom=bom)))
+
+        if cmd == "wo_plan":
+            so = chat_guard.resolved(resolve_document_name_safe("Sales Order", m.group("so")), m.group("so"))
+            spec = m.group("spec")
+            return chat_guard.run(
+                confirmed, cmd, {"so": so, "spec": spec}, f"wo plan {so}: {spec}",
+                f"Plan: create draft Work Orders for Sales Order {so} as: {spec} (no stock Batch is "
+                f"made). / Plan: crear órdenes de trabajo (borrador) para la orden de venta {so} "
+                f"así: {spec} (no se crea ningún Batch).",
+                [("Sales Order", "read", so), ("Work Order", "create", None)],
+                lambda: self._run_wo_plan(so, spec))
+
+        if cmd == "submit_wo":
+            wo = m.group("wo").upper()
+            return chat_guard.run(
+                confirmed, cmd, {"wo": wo}, f"submit wo {wo}",
+                f"Plan: submit Work Order {wo}. / Plan: validar la orden de trabajo {wo}.",
+                [("Work Order", "read", wo), ("Work Order", "submit", wo)],
+                lambda: text(self.submit_work_order(wo)))
+
+        if cmd == "manufacture":
+            wo = m.group("wo").upper()
+            qty = flt(m.group("qty")) if m.group("qty") else None
+            lot, skip = m.group("lot"), bool(m.group("nt"))
+            chat_guard.require("Work Order", "read", wo)
+            item = frappe.db.get_value("Work Order", wo, "production_item")
+            if frappe.db.get_value("Item", item, "has_batch_no"):
+                if not lot:
+                    return chat_guard.LOT_NEEDED
+                chat_guard.require_lot(lot, item)
+            canonical = f"manufacture {wo}" + (f" qty {qty:g}" if qty else "") + (
+                f" lot {lot}" if lot else "") + (" no_transfer" if skip else "")
+            moves = f"qty {qty:g}" if qty else "the remaining quantity / la cantidad pendiente"
+            return chat_guard.run(
+                confirmed, cmd, {"wo": wo, "qty": qty, "lot": lot, "no_transfer": skip}, canonical,
+                f"Plan: Stock Entry (Manufacture) for Work Order {wo}, item {item}, {moves}"
+                + (f", into lot {lot}" if lot else "")
+                + ("" if skip else ", after a Material Transfer of the same quantity") + ", submitted (stock moves). / "
+                f"Plan: entrada de inventario (fabricación) para la orden {wo}, artículo {item}, {moves}"
+                + (f", en el lote {lot}" if lot else "")
+                + ("" if skip else ", tras un traspaso de material de la misma cantidad") + ", validada (se mueve inventario).",
+                [("Stock Entry", "create", None), ("Stock Entry", "submit", None)],
+                lambda: text(self.create_stock_entry_manufacture(wo, qty, skip_transfer=skip, lot=lot)))
+
+        if cmd == "transfer":
+            wo = m.group("wo").upper()
+            qty = flt(m.group("qty")) if m.group("qty") else None
+            moves = f"qty {qty:g}" if qty else "the remaining quantity / la cantidad pendiente"
+            return chat_guard.run(
+                confirmed, cmd, {"wo": wo, "qty": qty}, f"transfer materials {wo}" + (f" qty {qty:g}" if qty else ""),
+                f"Plan: Stock Entry (Material Transfer for Manufacture) for Work Order {wo}, {moves}, "
+                f"submitted (stock moves to WIP). / Plan: entrada de inventario (traspaso para "
+                f"fabricación) de la orden {wo}, {moves}, validada (el inventario pasa a WIP).",
+                [("Work Order", "read", wo), ("Stock Entry", "create", None), ("Stock Entry", "submit", None)],
+                lambda: text(self.create_material_transfer(wo, qty)))
+        return None
+
+    def _run_wo_plan(self, so_name: str, spec: str) -> str:
+        """The WO plan as the old command parsed it (each N | qty N [lote L], ...)."""
+        plan = []
+        each_match = re.match(r"each\s+(\d+\.?\d*)", spec, re.IGNORECASE)
+        if each_match:
+            each_qty = flt(each_match.group(1))
+            if each_qty <= 0:
+                return "❌ Invalid qty."
+            so = frappe.get_doc("Sales Order", so_name)
+            total_qty = sum(flt(i.qty) for i in so.items) if so.items else 0
+            alloc = self.get_so_allocation(so_name)
+            if alloc.get("success"):
+                if alloc.get("fully_allocated"):
+                    return self.show_so_allocation_dashboard(so_name)
+                available_qty = alloc.get("remaining_qty", total_qty)
+            else:
+                available_qty = total_qty
+            num_wos = int(available_qty / each_qty)
+            remainder = available_qty - (num_wos * each_qty)
+            plan = [{"qty": each_qty} for _ in range(num_wos)]
+            if remainder > 0:
+                plan.append({"qty": remainder})
+        else:
+            for q, lote in re.findall(r'(?:WO\d*)?\s*qty\s+(\d+\.?\d*)(?:\s+(?:lote|batch)\s+([\w-]+))?',
+                                      spec, re.IGNORECASE):
+                entry = {"qty": flt(q)}
+                if lote:
+                    entry["lote"] = lote
+                plan.append(entry)
+        if not plan:
+            return f"❌ Could not parse WO plan. Example: `@ai wo plan {so_name} each 500`"
+        result = self.create_wo_plan(so_name, plan)
+        return result.get("message", result.get("error", "Unknown error"))
 
     def _help_text(self) -> str:
         return (
@@ -1405,15 +1424,15 @@ class ManufacturingAgent:
             "`@ai wo plan [SO-NAME] each 500` — Split remaining SO qty into WOs of 500 each\n"
             "`@ai wo plan [SO-NAME]: qty 1055 lote ABC, qty 600 lote DEF` — Custom split with batches\n"
             "_Smart: auto-detects existing allocation, shows dashboard if fully allocated, trims plan to remaining capacity_\n\n"
-            "**Batch Management (GAP-04)**\n"
-            "`@ai create batch [NAME] for [ITEM]` — Create named batch/lote\n"
-            "`@ai create batch [NAME] for [ITEM] expiry 2027-12-31` — With expiry date\n\n"
+            "**Lots / Lotes**: made by the lot app, not by chat (TASKS-501). "
+            "`finish [WO] lot [LOT]` names the lot to finish into.\n\n"
             "**Work Order Actions**\n"
             "`@ai submit wo [WO-NAME]` — Submit Work Order\n"
             "`@ai transfer materials [WO-NAME]` — Transfer materials to WIP\n"
             "`@ai manufacture [WO-NAME]` — Auto-transfer + Manufacture (GAP-05)\n"
             "`@ai manufacture [WO-NAME] qty [QTY]` — Partial manufacture\n"
-            "`@ai !finish [WO-NAME] no_transfer` — Manufacture without auto-transfer\n\n"
+            "`@ai finish [WO-NAME] lot [LOT] no_transfer` — Manufacture without auto-transfer\n"
+            "Every write answers its plan first; reply `confirm` / `confirmar` (or start with `!`).\n\n"
             "**Manufacturing Dashboard (GAP-06)**\n"
             "`@ai mfg status` — Overview of all SOs with WO status\n"
             "`@ai mfg status [SO-NAME]` — Detailed dashboard for specific SO\n\n"

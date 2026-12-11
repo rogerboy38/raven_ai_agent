@@ -25,6 +25,8 @@ import json
 from datetime import datetime, timedelta
 from typing import Dict, List, Optional
 
+from raven_ai_agent.api import chat_guard
+
 
 class QualityManagementMixin:
     """
@@ -33,6 +35,13 @@ class QualityManagementMixin:
     """
 
     def _handle_quality_commands(self, query: str, query_lower: str, is_confirm: bool = False) -> Optional[Dict]:
+        """TASKS-501 A4: a refusal (rights, confirmation) answers its sentence."""
+        try:
+            return self._handle_quality_commands_checked(query, query_lower, is_confirm)
+        except chat_guard.ChatRefused as refused:
+            return {"success": False, "error": str(refused)}
+
+    def _handle_quality_commands_checked(self, query: str, query_lower: str, is_confirm: bool = False) -> Optional[Dict]:
         """Route quality management commands"""
 
         if not any(kw in query_lower for kw in [
@@ -47,7 +56,7 @@ class QualityManagementMixin:
             return self._quality_setup_status()
 
         # ── Non-Conformity Commands ──────────────────────────────────
-        if "create nc" in query_lower or "crear no conformidad" in query_lower or "log nc" in query_lower:
+        if chat_guard.word(query_lower, "create nc", "crear no conformidad", "log nc"):
             return self._create_non_conformance(query, is_confirm)
 
         if ("nc status" in query_lower or "nc list" in query_lower or
@@ -61,11 +70,11 @@ class QualityManagementMixin:
         if "capa" in query_lower and ("overdue" in query_lower or "pending" in query_lower or "vencid" in query_lower):
             return self._capa_status()
 
-        if "create capa" in query_lower or "crear capa" in query_lower:
+        if chat_guard.word(query_lower, "create capa", "crear capa"):
             return self._create_quality_action(query, is_confirm)
 
         # ── SOP / Quality Procedure Commands ─────────────────────────
-        if "create sop" in query_lower or "crear sop" in query_lower or "create procedure" in query_lower:
+        if chat_guard.word(query_lower, "create sop", "crear sop", "create procedure"):
             return self._create_quality_procedure(query, is_confirm)
 
         if "list sop" in query_lower or "show sop" in query_lower or "show procedure" in query_lower:
@@ -75,7 +84,7 @@ class QualityManagementMixin:
         if "audit schedule" in query_lower or "programa auditoría" in query_lower:
             return self._audit_schedule()
 
-        if "create audit" in query_lower or "crear auditoría" in query_lower:
+        if chat_guard.word(query_lower, "create audit", "crear auditoría"):
             return self._create_audit(query, is_confirm)
 
         if "audit finding" in query_lower or "hallazgo" in query_lower:
@@ -89,7 +98,7 @@ class QualityManagementMixin:
         if "training matrix" in query_lower or "matriz capacitación" in query_lower:
             return self._training_matrix()
 
-        if "create training" in query_lower or "crear capacitación" in query_lower:
+        if chat_guard.word(query_lower, "create training", "crear capacitación"):
             return self._create_training_program(query, is_confirm)
 
         if "training status" in query_lower or "estado capacitación" in query_lower:
@@ -198,6 +207,7 @@ class QualityManagementMixin:
         procedures = frappe.get_list("Quality Procedure", limit=1, fields=["name"])
         procedure = procedures[0]["name"] if procedures else None
 
+        chat_guard.require("Non Conformance", "create")  # TASKS-501 A4
         if not is_confirm:
             preview = f"📋 **Create Non-Conformance?**\n"
             preview += f"  Subject: {subject}\n"
@@ -217,7 +227,8 @@ class QualityManagementMixin:
                 "procedure": procedure,
                 "details": f"Non-conformance logged via AI Agent on {datetime.now().strftime('%Y-%m-%d %H:%M')}",
             })
-            nc_doc.insert(ignore_permissions=True)
+            chat_guard.guard("Non Conformance", "create")  # TASKS-501 A4
+            nc_doc.insert()
             frappe.db.commit()
 
             site = frappe.local.site
@@ -332,6 +343,7 @@ class QualityManagementMixin:
         nc_match = re.search(r'(?:for|para)\s+(QA-NC-\d+|NC-\d+|[\w-]+)', query, re.IGNORECASE)
         nc_ref = nc_match.group(1) if nc_match else None
 
+        chat_guard.require("Quality Action", "create")  # TASKS-501 A4
         if not is_confirm:
             preview = f"📋 **Create Quality Action (CAPA)?**\n"
             preview += f"  Type: Corrective\n"
@@ -348,7 +360,8 @@ class QualityManagementMixin:
             })
             if nc_ref and frappe.db.exists("Non Conformance", nc_ref):
                 action_doc.non_conformance = nc_ref
-            action_doc.insert(ignore_permissions=True)
+            chat_guard.guard("Quality Action", "create")  # TASKS-501 A4
+            action_doc.insert()
             frappe.db.commit()
 
             site = frappe.local.site
@@ -375,6 +388,7 @@ class QualityManagementMixin:
         name_match = re.search(r'(?:create sop|create procedure|crear sop)\s+(.+)', query, re.IGNORECASE)
         proc_name = self._sanitize_name(name_match.group(1)) if name_match else "New SOP"
 
+        chat_guard.require("Quality Procedure", "create")  # TASKS-501 A4
         if not is_confirm:
             preview = f"📋 **Create Quality Procedure?**\n"
             preview += f"  Name: {proc_name}\n"
@@ -386,7 +400,8 @@ class QualityManagementMixin:
                 "doctype": "Quality Procedure",
                 "procedure_name": proc_name,
             })
-            proc_doc.insert(ignore_permissions=True)
+            chat_guard.guard("Quality Procedure", "create")  # TASKS-501 A4
+            proc_doc.insert()
             frappe.db.commit()
 
             site = frappe.local.site
@@ -465,6 +480,7 @@ class QualityManagementMixin:
         name_match = re.search(r'(?:create audit|crear auditoría)\s+(.+)', query, re.IGNORECASE)
         audit_name = self._sanitize_name(name_match.group(1)) if name_match else "Internal Audit"
 
+        chat_guard.require("Quality Meeting", "create")  # TASKS-501 A4
         if not is_confirm:
             preview = f"📅 **Create Internal Audit?**\n"
             preview += f"  Subject: {audit_name}\n"
@@ -480,7 +496,8 @@ class QualityManagementMixin:
             meeting_doc.append("agenda", {
                 "agenda": audit_name,
             })
-            meeting_doc.insert(ignore_permissions=True)
+            chat_guard.guard("Quality Meeting", "create")  # TASKS-501 A4
+            meeting_doc.insert()
             frappe.db.commit()
 
             site = frappe.local.site
@@ -633,6 +650,7 @@ class QualityManagementMixin:
         name_match = re.search(r'(?:create training|crear capacitación)\s+(.+)', query, re.IGNORECASE)
         prog_name = self._sanitize_name(name_match.group(1)) if name_match else "New Training Program"
 
+        chat_guard.require("Training Program", "create")  # TASKS-501 A4
         if not is_confirm:
             preview = f"📚 **Create Training Program?**\n"
             preview += f"  Name: {prog_name}\n"
@@ -649,7 +667,8 @@ class QualityManagementMixin:
                 "company": company,
                 "description": f"Training program: {prog_name}. Created via AI Agent.",
             })
-            prog_doc.insert(ignore_permissions=True)
+            chat_guard.guard("Training Program", "create")  # TASKS-501 A4
+            prog_doc.insert()
             frappe.db.commit()
 
             site = frappe.local.site

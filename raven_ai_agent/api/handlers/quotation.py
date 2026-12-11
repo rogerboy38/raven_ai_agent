@@ -8,6 +8,7 @@ import re
 import requests
 from typing import Optional, Dict, List
 
+from raven_ai_agent.api import chat_guard
 
 class QuotationMixin:
     """Mixin for _handle_quotation_commands"""
@@ -17,111 +18,26 @@ class QuotationMixin:
         # ==================== FIX QUOTATION (Cancelled → Draft) ====================
         
         # Fix quotation range: @ai !fix quotation from SAL-QTN-2024-00752 to SAL-QTN-2024-00760
-        if "fix" in query_lower and "quotation" in query_lower and "from" in query_lower and "to" in query_lower:
-            range_match = re.search(r'from\s+(SAL-QTN-(\d+)-(\d+))\s+to\s+(SAL-QTN-(\d+)-(\d+))', query, re.IGNORECASE)
-            if range_match:
-                start_name = range_match.group(1).upper()
-                start_year = range_match.group(2)
-                start_num = int(range_match.group(3))
-                end_name = range_match.group(4).upper()
-                end_year = range_match.group(5)
-                end_num = int(range_match.group(6))
-                
-                # Validate same year
-                if start_year != end_year:
-                    return {"success": False, "error": "Range must be within the same year."}
-                
-                if start_num > end_num:
-                    return {"success": False, "error": f"Invalid range: start ({start_num}) > end ({end_num})"}
-                
-                if end_num - start_num > 50:
-                    return {"success": False, "error": "Range too large (max 50 quotations at once)."}
-                
-                site_name = frappe.local.site
-                fixed = []
-                skipped = []
-                errors = []
-                
-                for num in range(start_num, end_num + 1):
-                    qtn_name = f"SAL-QTN-{start_year}-{num:05d}"
-                    try:
-                        qtn = frappe.get_doc("Quotation", qtn_name)
-                        if qtn.docstatus == 2:  # Cancelled
-                            frappe.db.sql("""
-                                UPDATE `tabQuotation` 
-                                SET docstatus = 0, status = 'Draft'
-                                WHERE name = %s
-                            """, qtn_name)
-                            frappe.db.sql("UPDATE `tabQuotation Item` SET docstatus = 0 WHERE parent = %s", qtn_name)
-                            fixed.append(f"[{qtn_name}](https://{site_name}/app/quotation/{qtn_name})")
-                        elif qtn.docstatus == 0:
-                            skipped.append(f"{qtn_name} (already Draft)")
-                        elif qtn.docstatus == 1:
-                            skipped.append(f"{qtn_name} (Submitted)")
-                    except frappe.DoesNotExistError:
-                        errors.append(f"{qtn_name} (not found)")
-                    except Exception as e:
-                        errors.append(f"{qtn_name} ({str(e)[:30]})")
-                
-                frappe.db.commit()
-                frappe.clear_cache(doctype="Quotation")
-                
-                msg = f"🔧 **BATCH FIX QUOTATIONS** ({start_name} → {end_name})\n\n"
-                if fixed:
-                    msg += f"✅ **Fixed ({len(fixed)}):**\n" + "\n".join([f"  • {q}" for q in fixed]) + "\n\n"
-                if skipped:
-                    msg += f"⏭️ **Skipped ({len(skipped)}):**\n" + "\n".join([f"  • {q}" for q in skipped]) + "\n\n"
-                if errors:
-                    msg += f"❌ **Errors ({len(errors)}):**\n" + "\n".join([f"  • {q}" for q in errors])
-                
-                return {"success": True, "message": msg}
+        if (chat_guard.word(query_lower, "fix") and chat_guard.word(query_lower, "quotation")
+                and re.search(r'from\s+SAL-QTN-\d+-\d+\s+to\s+SAL-QTN-\d+-\d+', query, re.IGNORECASE)):
+            # TASKS-501 A4: the range un-cancel wrote docstatus by raw SQL; not by chat.
+            return {"success": False, "error": chat_guard.NOT_BY_CHAT}
         
         # Fix single quotation: @ai fix quotation SAL-QTN-XXXX or @ai !fix quotation SAL-QTN-XXXX
-        if "fix" in query_lower and "quotation" in query_lower:
+        if chat_guard.word(query_lower, "fix") and chat_guard.word(query_lower, "quotation"):
             qtn_match = re.search(r'(SAL-QTN-\d+-\d+)', query, re.IGNORECASE)
             if qtn_match:
                 qtn_name = qtn_match.group(1).upper()
                 try:
+                    chat_guard.require("Quotation", "read", qtn_name)  # TASKS-501 A4
                     qtn = frappe.get_doc("Quotation", qtn_name)
                     site_name = frappe.local.site
                     qtn_link = f"https://{site_name}/app/quotation/{qtn_name}"
                     
                     # Case 1: Quotation is cancelled - revert to draft
                     if qtn.docstatus == 2:
-                        if not is_confirm:
-                            return {
-                                "requires_confirmation": True,
-                                "preview": f"🔧 **FIX QUOTATION {qtn_name}?**\n\n  Customer: {qtn.party_name}\n  Status: Cancelled (docstatus=2)\n  Total: ${qtn.grand_total:,.2f}\n\nThis will reset the quotation to Draft so you can modify it.\n\n⚠️ Use `@ai !fix quotation {qtn_name}` or say 'confirm' to proceed."
-                            }
-                        
-                        # Reset quotation to draft via SQL
-                        frappe.db.sql("""
-                            UPDATE `tabQuotation` 
-                            SET docstatus = 0, status = 'Draft'
-                            WHERE name = %s
-                        """, qtn_name)
-                        
-                        # Reset child tables
-                        frappe.db.sql("UPDATE `tabQuotation Item` SET docstatus = 0 WHERE parent = %s", qtn_name)
-                        
-                        frappe.db.commit()
-                        frappe.clear_cache(doctype="Quotation")
-                        
-                        # Verify the fix persisted
-                        verify = frappe.db.sql(
-                            "SELECT docstatus, status FROM `tabQuotation` WHERE name=%s",
-                            qtn_name, as_dict=1
-                        )
-                        if not verify or verify[0].docstatus != 0:
-                            return {
-                                "success": False,
-                                "error": f"Fix failed! DB still shows docstatus={verify[0].docstatus if verify else 'NOT FOUND'}"
-                            }
-                        
-                        return {
-                            "success": True,
-                            "message": f"✅ Quotation **[{qtn_name}]({qtn_link})** fixed!\n\n  Customer: {qtn.party_name}\n  Status: Draft (verified ✓)\n  Total: ${qtn.grand_total:,.2f}\n\n📝 You can now edit the quotation in ERPNext.\n⚠️ Hard-refresh your browser (Ctrl+Shift+R) to see the change."
-                        }
+                        # TASKS-501 A4: the un-cancel wrote docstatus by raw SQL; not by chat.
+                        return {"success": False, "error": chat_guard.NOT_BY_CHAT}
                     
                     # Case 2: Already in draft
                     elif qtn.docstatus == 0:
@@ -134,11 +50,11 @@ class QuotationMixin:
                     elif qtn.docstatus == 1:
                         return {
                             "success": False,
-                            "error": f"Quotation **[{qtn_name}]({qtn_link})** is Submitted.\n\nTo fix it:\n1. Cancel it first in ERPNext\n2. Then run `@ai !fix quotation {qtn_name}`"
+                            "error": f"Quotation **[{qtn_name}]({qtn_link})** is Submitted. Amend it in ERPNext. / Está validada: modifíquela en ERPNext."
                         }
                     
-                except frappe.DoesNotExistError:
-                    return {"success": False, "error": f"Quotation **{qtn_name}** not found."}
+                except chat_guard.ChatRefused as refused:
+                    return {"success": False, "error": str(refused)}
                 except Exception as e:
                     return {"success": False, "error": f"Failed to fix quotation: {str(e)}"}
         
@@ -155,8 +71,8 @@ class QuotationMixin:
         }
         
         # Update quotation item: @ai !update quotation SAL-QTN-XXXX item ITEM-CODE [customer CUSTOMER]
-        if ("update" in query_lower and "quotation" in query_lower and "item" in query_lower) or \
-           ("actualizar" in query_lower and "cotizacion" in query_lower):
+        if (chat_guard.word(query_lower, "update") and chat_guard.word(query_lower, "quotation") and chat_guard.word(query_lower, "item")) or \
+           (chat_guard.word(query_lower, "actualizar") and chat_guard.word(query_lower, "cotizacion")):
             qtn_match = re.search(r'(SAL-QTN-\d+-\d+)', query, re.IGNORECASE)
             item_match = re.search(r'item\s+(\S+)', query, re.IGNORECASE)
             customer_match = re.search(r'customer\s+(.+?)(?:\s*$)', query, re.IGNORECASE)
@@ -173,9 +89,11 @@ class QuotationMixin:
                     if new_item_code in TEMPLATE_VARIANTS:
                         new_item_code = TEMPLATE_VARIANTS[new_item_code]
                     
-                    # Verify item exists
-                    if not frappe.db.exists("Item", new_item_code):
-                        return {"success": False, "error": f"Item **{new_item_code}** not found."}
+                    # TASKS-501 A4: read on the Item and the Quotation, write on
+                    # the Quotation (missing and refused alike)
+                    chat_guard.require("Item", "read", new_item_code)
+                    chat_guard.require("Quotation", "read", qtn_name)
+                    chat_guard.require("Quotation", "write", qtn_name)
                     
                     # Get quotation
                     qtn = frappe.get_doc("Quotation", qtn_name)
@@ -184,7 +102,7 @@ class QuotationMixin:
                     
                     # Must be in draft
                     if qtn.docstatus != 0:
-                        return {"success": False, "error": f"Quotation **{qtn_name}** must be in Draft. Use `@ai !fix quotation {qtn_name}` first."}
+                        return {"success": False, "error": f"Quotation **{qtn_name}** must be in Draft. / La cotización debe estar en borrador."}
                     
                     # Get customer name for TDS lookup
                     customer_name = customer_override or qtn.party_name or ""
@@ -248,6 +166,7 @@ class QuotationMixin:
                         qtn.custom_tds_amb = tds_name
                     
                     qtn.flags.ignore_validate = True
+                    chat_guard.guard("Quotation", "write", qtn)
                     qtn.save()
                     frappe.db.commit()
                     
@@ -256,8 +175,8 @@ class QuotationMixin:
                         "message": f"✅ Quotation **[{qtn_name}]({qtn_link})** updated!\n\n  Item: {new_item_code}\n  TDS: {tds_name or 'Not set'}\n  Customer: {customer_name}"
                     }
                     
-                except frappe.DoesNotExistError:
-                    return {"success": False, "error": f"Quotation **{qtn_name}** not found."}
+                except chat_guard.ChatRefused as refused:
+                    return {"success": False, "error": str(refused)}
                 except Exception as e:
                     frappe.db.rollback()
                     return {"success": False, "error": f"Failed to update quotation: {str(e)}"}
@@ -271,7 +190,7 @@ class QuotationMixin:
         # ==================== END UPDATE QUOTATION ITEM & TDS ====================
         
         # Create Supplier from research: @ai create supplier [name]
-        if "create supplier" in query_lower or "crear proveedor" in query_lower:
+        if chat_guard.word(query_lower, "create supplier", "crear proveedor"):
             # Extract supplier name from query (remove suffixes)
             name_match = re.search(r'(?:create supplier|crear proveedor)\s+["\']?(.+?)["\']?\s*$', query, re.IGNORECASE)
             if name_match:
@@ -293,6 +212,23 @@ class QuotationMixin:
                         return {
                             "success": False,
                             "error": f"Supplier '{supplier_name}' already exists. Add 'if exist update' to update it."
+                        }
+                    # TASKS-501 A4: the author's rights, then the one confirmation
+                    if existing_supplier:
+                        chat_guard.require("Supplier", "write", existing_supplier)
+                    else:
+                        chat_guard.require("Supplier", "create")
+                    if not is_confirm:
+                        return {
+                            "requires_confirmation": True,
+                            "preview": (
+                                f"Plan: {'update' if existing_supplier else 'create'} Supplier '{supplier_name}'"
+                                + (" and its address (from a web search)" if "with address" in query_lower or "con direccion" in query_lower else "")
+                                + f". / Plan: {'actualizar' if existing_supplier else 'crear'} el proveedor "
+                                f"'{supplier_name}'"
+                                + (" y su dirección (de una búsqueda web)" if "with address" in query_lower or "con direccion" in query_lower else "")
+                                + "."
+                            ),
                         }
                     
                     # Search for company address info
@@ -361,7 +297,8 @@ class QuotationMixin:
                     if existing_supplier:
                         supplier = frappe.get_doc("Supplier", existing_supplier)
                         supplier.country = country
-                        supplier.save(ignore_permissions=False)
+                        chat_guard.guard("Supplier", "write", supplier)
+                        supplier.save()
                         result_msg = f"✅ Updated Supplier: **{supplier_name}** (ID: {supplier.name})\n"
                     else:
                         supplier = frappe.get_doc({
@@ -371,7 +308,8 @@ class QuotationMixin:
                             "supplier_type": "Company",
                             "country": country
                         })
-                        supplier.insert(ignore_permissions=False)
+                        chat_guard.guard("Supplier", "create")
+                        supplier.insert()
                         result_msg = f"✅ Created Supplier: **{supplier_name}** (ID: {supplier.name})\n"
                     
                     result_msg += f"📍 Country: {country}\n"
@@ -403,7 +341,8 @@ class QuotationMixin:
                                     address_doc.phone = addr_phone
                                 if addr_email and addr_email != 'update@needed.com':
                                     address_doc.email_id = addr_email
-                                address_doc.save(ignore_permissions=False)
+                                chat_guard.guard("Address", "write", address_doc)
+                                address_doc.save()
                                 result_msg += f"📧 Address updated:\n  📍 {addr_line1}\n  🏙️ {addr_city}, {addr_pincode}\n  📞 {addr_phone}\n"
                             else:
                                 address_doc = frappe.get_doc({
@@ -421,7 +360,8 @@ class QuotationMixin:
                                         "link_name": supplier.name
                                     }]
                                 })
-                                address_doc.insert(ignore_permissions=False)
+                                chat_guard.guard("Address", "create")
+                                address_doc.insert()
                                 result_msg += f"📧 Address created:\n  📍 {addr_line1}\n  🏙️ {addr_city}, {addr_pincode}\n  📞 {addr_phone}\n"
                             
                             result_msg += f"\n**Web Search Results (update address manually):**\n{address_info['raw_search'][:500]}..."

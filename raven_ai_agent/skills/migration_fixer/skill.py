@@ -70,11 +70,13 @@ class MigrationFixerSkill(SkillBase):
     def __init__(self, agent=None):
         super().__init__(agent)
         self.fixer = MigrationFixer()
+        self._confirmed = False  # TASKS-501 A4
 
     # ------------------------------------------------------------------ #
     def handle(self, query: str, context: Dict = None) -> Optional[Dict]:
         q = (query or "").strip()
         ql = q.lower().lstrip("!").strip()
+        self._confirmed = q.startswith("!")  # TASKS-501 A4: the prefix only
 
         try:
             if re.search(r"\bmigrate\s+help\b|\bayuda\s+migraci[oó]n\b", ql):
@@ -98,7 +100,7 @@ class MigrationFixerSkill(SkillBase):
             # ---- legacy v1 handlers (unchanged behavior) ---------------- #
             if "scan migration" in ql:
                 return self._handle_scan(ql)
-            if "fix folio" in ql:
+            if re.search(r"\bfix\s+folio\b", ql):
                 return self._handle_fix(ql)
             if "compare folio" in ql:
                 return self._handle_compare(ql)
@@ -116,11 +118,17 @@ class MigrationFixerSkill(SkillBase):
 
     # ---- v2 handlers --------------------------------------------------- #
     def _scan_folio(self, folio: int) -> Dict:
+        refused = self._system_manager_refusal()  # TASKS-501 A4: census is SM only
+        if refused:
+            return refused
         from raven_ai_agent.skills.migration_fixer import census
         c = census.census_folio(folio)
         return self._reply(census.format_folio_census_md(c), data=c)
 
     def _scan_section(self, year: int) -> Dict:
+        refused = self._system_manager_refusal()  # TASKS-501 A4: census is SM only
+        if refused:
+            return refused
         from raven_ai_agent.skills.migration_fixer import census
         from raven_ai_agent.skills.migration_fixer.sources import get_sources
         src = get_sources()
@@ -140,6 +148,14 @@ class MigrationFixerSkill(SkillBase):
     def _folio_command(self, raw_query: str, folio: int) -> Dict:
         from raven_ai_agent.skills.migration_fixer import executor
         parsed = executor.parse_stage_command(raw_query)
+        if parsed and parsed["stage"] and not parsed["execute"]:
+            # TASKS-501 A4: the dry run is the plan; the one shared
+            # confirmation (`confirm` / `confirmar`) replays it with `!`.
+            from raven_ai_agent.api import chat_guard
+
+            if chat_guard.current() is not None:
+                chat_guard.store("migrate_stage", {"folio": folio, "stage": parsed["stage"]},
+                                 raw_query.lstrip("!").strip())
         if parsed and parsed["stage"]:
             text = executor.execute_stage(
                 folio, parsed["stage"], execute=parsed["execute"],
@@ -216,8 +232,15 @@ class MigrationFixerSkill(SkillBase):
         parts = query.split()
         try:
             folio = parts[parts.index("folio") + 1]
-            confirm = "confirm" in parts
+            # TASKS-501 A4: only the one shared confirmation applies (the `!`
+            # prefix, or `confirm` / `confirmar` replaying this command); the
+            # word "confirm" inside the text confirms nothing.
+            from raven_ai_agent.api import chat_guard
+
+            confirm = self._confirmed
             result = self.fixer.fix_quotation(folio, dry_run=not confirm)
+            if not confirm and chat_guard.current() is not None and result.get("changes"):
+                chat_guard.store("fix_folio", {"folio": folio}, f"fix folio {folio}")
             if result.get("error"):
                 return self._reply(f"❌ **Error:** {result['error']}", confidence=0.9)
             if not result.get("changes"):
@@ -228,10 +251,10 @@ class MigrationFixerSkill(SkillBase):
                 return self._reply(f"✅ **Fixed folio {folio}:**\n{changes_text}", data=result)
             return self._reply(
                 f"🔍 **Preview for folio {folio}:**\n{changes_text}\n\n"
-                f"*Say `fix folio {folio} confirm` to apply*", data=result)
+                f"*Reply `confirm` / `confirmar` (or `!fix folio {folio}`) to apply*", data=result)
         except (ValueError, IndexError):
             return self._reply(
-                "📋 **Usage:** `fix folio 00752` or `fix folio 00752 confirm`", confidence=0.7)
+                "📋 **Usage:** `fix folio 00752` (then `confirm`) or `!fix folio 00752`", confidence=0.7)
 
     def _handle_compare(self, query: str) -> Dict:
         refused = self._system_manager_refusal()  # TASKS-493 R4

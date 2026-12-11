@@ -62,6 +62,10 @@ _SENTENCES = {
     "submit": agent_role.SUBMIT_REFUSAL,
     "cancel": CANCEL_REFUSAL,
     "create": agent_role.CREATE_REFUSAL,
+    "delete": (
+        "You do not have permission to delete this {doctype}. / "
+        "No tiene permiso para eliminar este documento ({doctype})."
+    ),
 }
 NOT_CONFIRMED = (
     "This command changes data and was not confirmed; nothing was changed. "
@@ -149,6 +153,11 @@ def may(doctype: str, ptype: str, doc=None) -> bool:
         agent_role._forget_messages_since(shown)
 
 
+def sentence(doctype: str, ptype: str) -> str:
+    """The one refusal sentence for ``ptype`` (used for missing and refused alike)."""
+    return _SENTENCES.get(ptype, agent_role.WRITE_REFUSAL).format(doctype=doctype)
+
+
 def refusal(doctype: str, ptype: str, doc=None):
     """None when the author may; else the one sentence (missing alike)."""
     if may(doctype, ptype, doc):
@@ -181,6 +190,15 @@ def guard(doctype: str, ptype: str, doc=None) -> None:
     if scope is not None and not scope.confirmed:
         raise ChatRefused(NOT_CONFIRMED)
     require(doctype, ptype, doc)
+    # A Document inserted earlier with ignore_permissions keeps that flag
+    # (reload() does not clear it), so its later submit would go unchecked
+    # by Frappe: after our own check passed, Frappe checks too.
+    flags = getattr(doc, "flags", None) if doc is not None and not isinstance(doc, str) else None
+    if flags is not None:
+        try:
+            flags.ignore_permissions = False
+        except Exception:
+            pass
 
 
 # ---------------------------------------------------------- confirmation ----
@@ -287,4 +305,117 @@ def gate(confirmed: bool, command: str, args: dict, canonical: str, plan: str):
 def fullmatch(pattern: str, text: str):
     """The grammar's one matcher: the whole command, words separated by
     spaces, any case (a command inside other text does not match)."""
-    return re.fullmatch(pattern, re.sub(r"\s+", " ", (text or "").strip()), re.IGNORECASE)
+    text = re.sub(r"\s+", " ", (text or "").strip())
+    # the handle's own mention (``@workflow run …``) addresses, it is not
+    # part of the command
+    text = re.sub(r"^(?:@[\w-]+ )+", "", text)
+    return re.fullmatch(pattern, text, re.IGNORECASE)
+
+
+def run(confirmed: bool, command: str, args: dict, canonical: str, plan: str, rights, action):
+    """One chat write: every right in ``rights`` ((doctype, ptype, doc)
+    triples; ``doc`` None asks the DocType) first, then the confirmation,
+    then ``action()``. Returns the plan text while it waits, else what
+    ``action`` returns. A refusal raises ``ChatRefused``."""
+    for doctype, ptype, doc in rights:
+        require(doctype, ptype, doc)
+    reply = gate(confirmed, command, args, canonical, plan)
+    if reply is not None:
+        return reply
+    return action()
+
+
+def refusing(fn):
+    """Decorator for a chat ``process_command``-style method that answers
+    text: a ``ChatRefused`` becomes its sentence."""
+    import functools
+
+    @functools.wraps(fn)
+    def wrapper(*a, **k):
+        try:
+            return fn(*a, **k)
+        except ChatRefused as refused:
+            return str(refused)
+
+    return wrapper
+
+
+# TASKS-501 A4 (stock Batches by chat): the lot app owns lots now.
+BATCH_REFUSAL = (
+    "Lots are not made or chosen by chat any more: a lot (and its stock Batch) comes "
+    "from the lot app (Lot / Sub-lot made from the Work Order). / Los lotes ya no se "
+    "crean ni se eligen por chat: un lote (y su Batch de inventario) viene de la app de "
+    "lotes (Lote / Sublote creado desde la orden de trabajo)."
+)
+LOT_NEEDED = (
+    "Name the lot to finish into: add `lot <lot>` to the command. The lot comes from the "
+    "lot app (Lot / Sub-lot made from the Work Order); chat does not make or pick one. / "
+    "Indique el lote de destino: agregue `lote <lote>` al comando. El lote viene de la app "
+    "de lotes (Lote / Sublote creado desde la orden de trabajo); el chat no crea ni elige uno."
+)
+LOT_OTHER_ITEM = (
+    "That lot is not a lot of the item this Work Order makes. / "
+    "Ese lote no es del artículo que fabrica esta orden de trabajo."
+)
+
+
+def require_lot(lot: str, item_code: str) -> None:
+    """A named lot must be an existing stock Batch the author may read, of
+    ``item_code``; a plain read, never a create or a pick."""
+    require("Batch", "read", lot)
+    try:
+        batch_item = frappe.db.get_value("Batch", lot, "item")
+    except Exception:
+        batch_item = None
+    if batch_item != item_code:
+        raise ChatRefused(LOT_OTHER_ITEM)
+
+
+def word(text: str, *phrases: str) -> bool:
+    """TASKS-501 A4: True when any phrase stands as whole words in ``text``
+    ("issue" is not in "issues", "submit" is not in "submitted")."""
+    low = (text or "").lower()
+    return any(
+        re.search(r"(?<![\w-])" + re.escape(p.lower()) + r"(?![\w-])", low) for p in phrases
+    )
+
+
+def named_lot(text: str):
+    """The lot a command names (`lot <id>` / `lote <id>`), or None."""
+    m = re.search(r"(?<![\w-])(?:lot|lote)\s+([^\s,;]+)", text or "", re.IGNORECASE)
+    return m.group(1) if m else None
+
+
+def put_into_lot(se, item_code: str, lot: str) -> None:
+    """Set ``lot`` on the finished/received rows of ``item_code``."""
+    for row in (se.get("items") or []):
+        if row.item_code == item_code and not getattr(row, "s_warehouse", None):
+            row.use_serial_batch_fields = 1
+            row.batch_no = lot
+
+
+def lot_for(item_code: str, text: str):
+    """For a lot-tracked item: the lot the command names, checked (an
+    existing Batch of that item the author may read); ``LOT_NEEDED`` raised
+    when none is named. For other items: None."""
+    if not frappe.db.get_value("Item", item_code, "has_batch_no"):
+        return None
+    lot = named_lot(text)
+    if not lot:
+        raise ChatRefused(LOT_NEEDED)
+    require_lot(lot, item_code)
+    return lot
+
+
+# TASKS-501 A4: writes that went straight to the tables (raw SQL) are not
+# done by chat any more.
+NOT_BY_CHAT = (
+    "This change is not done by chat (it wrote straight to the tables, past every "
+    "check). Do it in the document's form. / Este cambio no se hace por chat (escribía "
+    "directo en las tablas, sin ninguna validación). Hágalo en el formulario del documento."
+)
+
+
+def resolved(value, fallback: str) -> str:
+    """A resolver's answer when it is a name, else the typed name."""
+    return value if isinstance(value, str) and value else fallback

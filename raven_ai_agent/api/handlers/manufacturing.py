@@ -7,6 +7,8 @@ import re
 import requests
 from typing import Optional, Dict, List
 
+from raven_ai_agent.api import chat_guard
+
 
 class ManufacturingMixin:
     """Mixin for _handle_manufacturing_commands"""
@@ -39,7 +41,16 @@ class ManufacturingMixin:
         return None
 
     def _handle_manufacturing_commands(self, query: str, query_lower: str, is_confirm: bool = False) -> Optional[Dict]:
-        """Dispatched from execute_workflow_command. is_confirm=True when user uses ! prefix or has privileged role."""
+        """TASKS-501 A4: a refusal (rights, confirmation, lot) answers its sentence."""
+        try:
+            return self._handle_manufacturing_commands_checked(query, query_lower, is_confirm)
+        except chat_guard.ChatRefused as refused:
+            return {"success": False, "error": str(refused)}
+
+    def _handle_manufacturing_commands_checked(self, query: str, query_lower: str, is_confirm: bool = False) -> Optional[Dict]:
+        """Dispatched from execute_workflow_command. is_confirm=True only when the
+        author confirmed (the ``!`` prefix or ``confirm`` / ``confirmar``,
+        TASKS-501 A1); every write asks the author's right first (A4)."""
         # ==================== MANUFACTURING SOP COMMANDS ====================
         
         # Show Work Orders
@@ -67,7 +78,7 @@ class ManufacturingMixin:
                 return {"success": False, "error": str(e)}
         
         # Create Work Order
-        if "create work order" in query_lower or "crear orden de produccion" in query_lower:
+        if chat_guard.word(query_lower, "create work order", "crear orden de produccion"):
             # Extract item and quantity: @ai create work order for ITEM-001 qty 100
             item_match = re.search(r'(?:for|para)\s+(.+?)(?:\s+qty\b|\s+bom\b|\s+from\b|$)', query, re.IGNORECASE)
             qty_match = re.search(r'(?:qty|quantity|cantidad)\s+(\d+)', query, re.IGNORECASE)
@@ -77,13 +88,14 @@ class ManufacturingMixin:
                 qty = int(qty_match.group(1)) if qty_match else 1
                 
                 try:
-                    # Check if item exists and has BOM
-                    if not frappe.db.exists("Item", item_code):
-                        return {"success": False, "error": f"Item '{item_code}' not found."}
+                    # Check if item exists and has BOM (TASKS-501 A4: read rights)
+                    chat_guard.require("Item", "read", item_code)
                     
                     bom = self._resolve_bom(item_code)
                     if not bom:
                         return {"success": False, "error": f"No active BOM found for '{item_code}' (also checked template). Create a BOM first."}
+                    chat_guard.require("BOM", "read", bom)
+                    chat_guard.require("Work Order", "create")
                     
                     if not is_confirm:
                         return {
@@ -99,6 +111,7 @@ class ManufacturingMixin:
                         "wip_warehouse": frappe.db.get_single_value("Manufacturing Settings", "default_wip_warehouse"),
                         "fg_warehouse": frappe.db.get_single_value("Manufacturing Settings", "default_fg_warehouse")
                     })
+                    chat_guard.guard("Work Order", "create")
                     wo.insert()
                     site_name = frappe.local.site
                     wo_link = f"https://{site_name}/app/work-order/{wo.name}"
@@ -111,9 +124,10 @@ class ManufacturingMixin:
         
         # Reserve Stock for Work Order
         wo_match = re.search(r'(MFG-WO-\d+|LOTE-\d+|P-VTA-\d+|WO-[^\s]+)', query, re.IGNORECASE)
-        if wo_match and ("reserve stock" in query_lower or "reservar" in query_lower):
+        if wo_match and chat_guard.word(query_lower, "reserve stock", "reservar"):
             try:
                 wo_name = wo_match.group(1)
+                chat_guard.require("Work Order", "read", wo_name)  # TASKS-501 A4
                 wo = frappe.get_doc("Work Order", wo_name)
                 
                 if wo.docstatus != 1:
@@ -147,9 +161,10 @@ class ManufacturingMixin:
                 return {"success": False, "error": str(e)}
         
         # Start Production / Submit Work Order
-        if wo_match and ("start production" in query_lower or "submit work order" in query_lower or "submit wo" in query_lower or "iniciar produccion" in query_lower or "release" in query_lower or "submit" in query_lower):
+        if wo_match and chat_guard.word(query_lower, "start production", "submit work order", "submit wo", "iniciar produccion", "release", "submit"):
             try:
                 wo_name = wo_match.group(1)
+                chat_guard.require("Work Order", "read", wo_name)  # TASKS-501 A4
                 wo = frappe.get_doc("Work Order", wo_name)
                 
                 if wo.status == "In Process":
@@ -171,11 +186,13 @@ class ManufacturingMixin:
                         }
                 
                 if wo.docstatus == 0:
+                    chat_guard.require("Work Order", "submit", wo_name)
                     if not is_confirm:
                         return {
                             "requires_confirmation": True,
                             "preview": f"🚀 START PRODUCTION FOR {wo_name}?\n\n  Item: {wo.production_item}\n  Qty: {wo.qty}\n  Sales Order: {wo.sales_order or 'None'}\n\nThis will submit the Work Order. Say 'confirm' or use `!` prefix to proceed."
                         }
+                    chat_guard.guard("Work Order", "submit", wo)
                     wo.submit()
                     return {
                         "success": True,
@@ -183,6 +200,8 @@ class ManufacturingMixin:
                     }
                 
                 return {"success": True, "message": f"Work Order **{wo_name}** status: {wo.status}"}
+            except chat_guard.ChatRefused:
+                raise
             except Exception as e:
                 error_msg = str(e)
                 if "cancelled" in error_msg.lower():
@@ -190,9 +209,11 @@ class ManufacturingMixin:
                 return {"success": False, "error": str(e)}
         
         # Unlink Sales Order from Work Order
-        if wo_match and ("unlink" in query_lower and "sales order" in query_lower):
+        if wo_match and chat_guard.word(query_lower, "unlink") and chat_guard.word(query_lower, "sales order"):
             try:
                 wo_name = wo_match.group(1)
+                chat_guard.require("Work Order", "read", wo_name)  # TASKS-501 A4
+                chat_guard.require("Work Order", "write", wo_name)
                 wo = frappe.get_doc("Work Order", wo_name)
                 
                 if not wo.sales_order:
@@ -211,6 +232,7 @@ class ManufacturingMixin:
                 
                 wo.sales_order = None
                 wo.sales_order_item = None
+                chat_guard.guard("Work Order", "write", wo)
                 wo.save()
                 frappe.db.commit()
                 
@@ -246,16 +268,20 @@ class ManufacturingMixin:
                 return {"success": False, "error": str(e)}
         
         # Update Progress for Work Order
-        if wo_match and ("update progress" in query_lower or "report progress" in query_lower or "actualizar avance" in query_lower):
+        if wo_match and chat_guard.word(query_lower, "update progress", "report progress", "actualizar avance"):
             qty_match = re.search(r'(?:qty|quantity|cantidad)\s+(\d+)', query, re.IGNORECASE)
             if qty_match:
                 produced_qty = int(qty_match.group(1))
                 try:
                     wo_name = wo_match.group(1)
+                    chat_guard.require("Work Order", "read", wo_name)  # TASKS-501 A4
                     wo = frappe.get_doc("Work Order", wo_name)
                     
                     if wo.docstatus != 1:
                         return {"success": False, "error": f"Work Order {wo_name} must be submitted first."}
+                    lot = chat_guard.lot_for(wo.production_item, query)
+                    chat_guard.require("Stock Entry", "create")
+                    chat_guard.require("Stock Entry", "submit")
                     
                     remaining = wo.qty - (wo.produced_qty or 0)
                     if produced_qty > remaining:
@@ -272,7 +298,11 @@ class ManufacturingMixin:
                     
                     se_dict = make_stock_entry(wo_name, "Manufacture", produced_qty)
                     se = frappe.get_doc(se_dict)
-                    se.insert(ignore_permissions=True)
+                    if lot:
+                        chat_guard.put_into_lot(se, wo.production_item, lot)
+                    chat_guard.guard("Stock Entry", "create")
+                    se.insert()
+                    chat_guard.guard("Stock Entry", "submit", se)
                     se.submit()
                     
                     return {
@@ -288,6 +318,7 @@ class ManufacturingMixin:
         if wo_match and ("material status" in query_lower or "component" in query_lower or "disponibilidad" in query_lower):
             try:
                 wo_name = wo_match.group(1)
+                chat_guard.require("Work Order", "read", wo_name)  # TASKS-501 A4
                 wo = frappe.get_doc("Work Order", wo_name)
                 items_status = []
                 for item in wo.required_items:
@@ -305,9 +336,12 @@ class ManufacturingMixin:
                 return {"success": False, "error": str(e)}
         
         # Issue Materials for Work Order
-        if wo_match and ("issue material" in query_lower or "emitir material" in query_lower):
+        if wo_match and chat_guard.word(query_lower, "issue material", "issue materials", "emitir material", "emitir materiales"):
             try:
                 wo_name = wo_match.group(1)
+                chat_guard.require("Work Order", "read", wo_name)  # TASKS-501 A4
+                chat_guard.require("Stock Entry", "create")
+                chat_guard.require("Stock Entry", "submit")
                 wo = frappe.get_doc("Work Order", wo_name)
                 
                 if not is_confirm:
@@ -322,29 +356,11 @@ class ManufacturingMixin:
                 
                 se_dict = make_stock_entry(wo_name, "Material Transfer for Manufacture", wo.qty)
                 se = frappe.get_doc(se_dict)
-                se.insert(ignore_permissions=True)
-                
-                # Add batch handling for batch-tracked items
-                for item in se.items:
-                    if item.item_code:
-                        has_batch = frappe.db.get_value("Item", item.item_code, "has_batch_no")
-                        if has_batch and not item.batch_no:
-                            existing_batches = frappe.get_all("Batch",
-                                filters={"item": item.item_code},
-                                fields=["name"],
-                                order_by="creation desc",
-                                limit=1
-                            )
-                            if existing_batches:
-                                item.batch_no = existing_batches[0]["name"]
-                            else:
-                                batch = frappe.get_doc({
-                                    "doctype": "Batch",
-                                    "item": item.item_code
-                                })
-                                batch.insert(ignore_permissions=True)
-                                item.batch_no = batch.name
-                
+                # TASKS-501 A4: no lot is picked (newest) or made here any more;
+                # rows keep what ERPNext sets.
+                chat_guard.guard("Stock Entry", "create")
+                se.insert()
+                chat_guard.guard("Stock Entry", "submit", se)
                 se.submit()
                 
                 return {
@@ -355,10 +371,14 @@ class ManufacturingMixin:
                 return {"success": False, "error": str(e)}
         
         # Finish Work Order / Complete Production (Manufacture Entry)
-        if wo_match and ("finish work order" in query_lower or "complete production" in query_lower or "finalizar" in query_lower or "completar" in query_lower):
+        if wo_match and chat_guard.word(query_lower, "finish work order", "complete production", "finalizar", "completar"):
             try:
                 wo_name = wo_match.group(1)
+                chat_guard.require("Work Order", "read", wo_name)  # TASKS-501 A4
                 wo = frappe.get_doc("Work Order", wo_name)
+                lot = chat_guard.lot_for(wo.production_item, query)
+                chat_guard.require("Stock Entry", "create")
+                chat_guard.require("Stock Entry", "submit")
                 
                 remaining = wo.qty - (wo.produced_qty or 0)
                 if remaining <= 0:
@@ -376,29 +396,13 @@ class ManufacturingMixin:
                 
                 se_dict = make_stock_entry(wo_name, "Manufacture", remaining)
                 se = frappe.get_doc(se_dict)
-                se.insert(ignore_permissions=True)
-                
-                # Add batch handling for batch-tracked items
-                for item in se.items:
-                    if item.item_code:
-                        has_batch = frappe.db.get_value("Item", item.item_code, "has_batch_no")
-                        if has_batch and not item.batch_no:
-                            existing_batches = frappe.get_all("Batch",
-                                filters={"item": item.item_code},
-                                fields=["name"],
-                                order_by="creation desc",
-                                limit=1
-                            )
-                            if existing_batches:
-                                item.batch_no = existing_batches[0]["name"]
-                            else:
-                                batch = frappe.get_doc({
-                                    "doctype": "Batch",
-                                    "item": item.item_code
-                                })
-                                batch.insert(ignore_permissions=True)
-                                item.batch_no = batch.name
-                
+                # TASKS-501 A4: the finished goods go into the lot the command
+                # named; no lot is picked (newest) or made here any more.
+                if lot:
+                    chat_guard.put_into_lot(se, wo.production_item, lot)
+                chat_guard.guard("Stock Entry", "create")
+                se.insert()
+                chat_guard.guard("Stock Entry", "submit", se)
                 se.submit()
                 
                 return {
@@ -449,7 +453,7 @@ class ManufacturingMixin:
                 return {"success": False, "error": str(e)}
         
         # Troubleshooting Guide
-        if "troubleshoot" in query_lower or "problem" in query_lower or "issue" in query_lower:
+        if chat_guard.word(query_lower, "troubleshoot", "problem", "problems", "issue", "issues"):
             troubleshoot_guide = """🔧 **MANUFACTURING TROUBLESHOOTING GUIDE**
 
 📦 **INSUFFICIENT STOCK**
@@ -475,7 +479,7 @@ class ManufacturingMixin:
         if not item_match:
             item_match = re.search(r'(ITEM[_-]?\d+|LBL\d+|\d{3,4}(?:-\w+)?)', query, re.IGNORECASE)
         
-        if ("material receipt" in query_lower or "receive material" in query_lower or "add stock" in query_lower) and item_match:
+        if chat_guard.word(query_lower, "material receipt", "receive material", "add stock") and item_match and not chat_guard.word(query_lower, "convert"):
             try:
                 item_code = item_match.group(1).upper().replace("-", "_")
                 warehouse_match = re.search(r'warehouse[:\s]+([^\n,]+)', query, re.IGNORECASE)
@@ -486,9 +490,12 @@ class ManufacturingMixin:
                 qty = float(qty_match.group(1)) if qty_match else 1
                 price = float(price_match.group(1) or price_match.group(2) or price_match.group(3)) if price_match else None
                 
-                # Check if item exists
-                if not frappe.db.exists("Item", item_code):
-                    return {"success": False, "error": f"Item {item_code} not found"}
+                # TASKS-501 A4: read on the Item (missing and refused alike),
+                # the rights, and the lot (named, never picked or made)
+                chat_guard.require("Item", "read", item_code)
+                chat_guard.require("Stock Entry", "create")
+                chat_guard.require("Stock Entry", "submit")
+                batch_id = chat_guard.lot_for(item_code, query)
                 
                 # Get item valuation rate if no price specified
                 if not price:
@@ -501,27 +508,6 @@ class ManufacturingMixin:
                         "preview": f"📥 MATERIAL RECEIPT?\n\n  Item: {item_code}\n  Qty: {qty}\n{price_info}\n  Warehouse: {target_warehouse}\n\nSay 'confirm' or use '!' prefix to proceed. (Tip: Use `@ai !command` to skip confirmation)"
                     }
                 
-                # Only handle batches if item supports them
-                has_batch = frappe.db.get_value("Item", item_code, "has_batch_no")
-                batch_id = None
-                
-                if has_batch:
-                    existing_batches = frappe.get_all("Batch",
-                        filters={"item": item_code},
-                        fields=["name"],
-                        order_by="creation desc",
-                        limit=1
-                    )
-                    
-                    if existing_batches:
-                        batch_id = existing_batches[0]["name"]
-                    else:
-                        batch = frappe.get_doc({
-                            "doctype": "Batch",
-                            "item": item_code
-                        })
-                        batch.insert(ignore_permissions=True)
-                        batch_id = batch.name
                 
                 # Create Material Receipt
                 se = frappe.get_doc({
@@ -542,13 +528,16 @@ class ManufacturingMixin:
                 
                 if batch_id:
                     item_entry["batch_no"] = batch_id
+                    item_entry["use_serial_batch_fields"] = 1
                 
                 if price:
                     item_entry["basic_rate"] = price
                     item_entry["valuation_rate"] = price
                 
                 se.append("items", item_entry)
-                se.insert(ignore_permissions=True)
+                chat_guard.guard("Stock Entry", "create")
+                se.insert()
+                chat_guard.guard("Stock Entry", "submit", se)
                 se.submit()
                 
                 total_value = qty * price if price else 0
@@ -561,9 +550,12 @@ class ManufacturingMixin:
                 return {"success": False, "error": str(e)}
         
         # Convert Stock Entry to Material Receipt
-        if se_match and ("convert" in query_lower and "material receipt" in query_lower):
+        if se_match and chat_guard.word(query_lower, "convert") and chat_guard.word(query_lower, "material receipt"):
             try:
                 se_name = se_match.group(1)
+                chat_guard.require("Stock Entry", "read", se_name)  # TASKS-501 A4
+                chat_guard.require("Stock Entry", "write", se_name)
+                chat_guard.require("Stock Entry", "submit", se_name)
                 se = frappe.get_doc("Stock Entry", se_name)
                 
                 if se.docstatus != 0:
@@ -587,31 +579,22 @@ class ManufacturingMixin:
                     item.s_warehouse = None  # Clear source warehouse
                     if not item.t_warehouse:
                         item.t_warehouse = "FG to Sell Warehouse - AMB-W"
-                    # Find existing batch or create new one
-                    if item.item_code and not item.batch_no:
-                        existing_batches = frappe.get_all("Batch",
-                            filters={"item": item.item_code},
-                            fields=["name"],
-                            order_by="creation desc",
-                            limit=1
-                        )
-                        if existing_batches:
-                            item.batch_no = existing_batches[0]["name"]
-                        else:
-                            batch = frappe.get_doc({
-                                "doctype": "Batch",
-                                "item": item.item_code
-                            })
-                            batch.insert(ignore_permissions=True)
-                            item.batch_no = batch.name
-                
+                    # TASKS-501 A4: a lot-tracked row must already carry its
+                    # lot; none is picked (newest) or made here any more.
+                    if item.item_code and not item.batch_no and frappe.db.get_value(
+                            "Item", item.item_code, "has_batch_no"):
+                        return {"success": False, "error": chat_guard.LOT_NEEDED}
+                chat_guard.guard("Stock Entry", "write", se)
                 se.save()
+                chat_guard.guard("Stock Entry", "submit", se)
                 se.submit()
                 
                 return {
                     "success": True,
                     "message": f"✅ Converted to Material Receipt: **{se_name}**\n\n  Type: Material Receipt\n  Items: {len(se.items)}\n  Status: Submitted"
                 }
+            except chat_guard.ChatRefused:
+                raise
             except Exception as e:
                 frappe.db.rollback()
                 return {"success": False, "error": str(e)}

@@ -692,12 +692,27 @@ def handle_raven_message_internal(doc=None, method=None):
         if _mentions(plain_text, "ai"):
             query = _ai_query(plain_text)
             q_lower = query.lower()
+            # TASKS-501 A4: the two pre-processor skills write only inside the
+            # author's chat scope (their own routes), so the one shared
+            # confirmation holds there too; a bare confirmation replays a
+            # command this pre-processor queued, and only that.
+            _pre_route = None
+            if chat_guard.is_bare_confirm(query):
+                for _r in ("pre:coa", "pre:dqs"):
+                    _pending = chat_guard.take(doc.owner, doc.channel_id, _r)
+                    if _pending:
+                        _pre_route = _r
+                        query = chat_guard.CONFIRM_PREFIX + _pending["canonical"]
+                        q_lower = query.lower()
+                        break
             
             # T141: COA validation -> coa_validator skill (before DQS grabs "validate")
-            if re.search(r"coa[-\s]?\d{2}[-\s]?\d{3,4}", q_lower) or "validate coa" in q_lower or "validar coa" in q_lower:
+            if _pre_route == "pre:coa" or (_pre_route is None and (
+                    re.search(r"coa[-\s]?\d{2}[-\s]?\d{3,4}", q_lower) or "validate coa" in q_lower or "validar coa" in q_lower)):
                 try:
                     from raven_ai_agent.skills.router import SkillRouter
-                    _coa = SkillRouter().route(query)
+                    with chat_guard.chat_scope(doc.owner, doc.channel_id, "pre:coa"):
+                        _coa = SkillRouter().route(query)
                     if _coa and _coa.get("handled"):
                         frappe.get_doc({
                             "doctype": "Raven Message",
@@ -712,11 +727,16 @@ def handle_raven_message_internal(doc=None, method=None):
             scanner_keywords = ["scan", "validate", "pre-flight", "preflight", "repair", "solve"]
             # TASKS-501 A2: the BOM agent's repair command is not a scan
             _bom_repair = re.search(r"\b(?:bom\s+repair|repair\s+wo|reparar\s+(?:wo|orden))\b", q_lower)
-            if any(kw in q_lower for kw in scanner_keywords) and not _bom_repair:
+            # TASKS-501 A4 (point 11): the migration skill's commands are not
+            # scans either, so `scan migration` is answered once, by that skill
+            _migration = re.search(r"\bscan\s+migration\b|\bmigrate\b|\bmigrar\b|\bcenso\s+migraci|\bfix\s+folio\b", q_lower)
+            if _pre_route == "pre:dqs" or (_pre_route is None and any(kw in q_lower for kw in scanner_keywords)
+                                            and not _bom_repair and not _migration):
                 try:
                     from raven_ai_agent.skills.data_quality_scanner.skill import DataQualityScannerSkill
                     scanner = DataQualityScannerSkill()
-                    scanner_result = scanner.handle(query, {"channel_id": doc.channel_id})
+                    with chat_guard.chat_scope(doc.owner, doc.channel_id, "pre:dqs"):
+                        scanner_result = scanner.handle(query, {"channel_id": doc.channel_id})
                     
                     if scanner_result and scanner_result.get("handled"):
                         response_text = scanner_result.get("response", "Scan complete.")

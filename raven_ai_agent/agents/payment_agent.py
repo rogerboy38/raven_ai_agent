@@ -23,6 +23,7 @@ Exchange Gain/Loss Flow (per Luis P AMB):
 Author: raven_ai_agent
 """
 import frappe
+from raven_ai_agent.api import chat_guard
 import re
 from typing import Dict, List, Optional
 from frappe.utils import nowdate, getdate, flt
@@ -162,35 +163,22 @@ class PaymentAgent:
             # Save if we made changes - use db.set_value to bypass full document validation
             # (Customer may have broken CRM link fields that cause LinkValidationError)
             if fixed:
-                try:
-                    # Update customer_primary_address if set
-                    if getattr(customer_doc, 'customer_primary_address', None):
-                        frappe.db.set_value("Customer", customer_name,
-                            "customer_primary_address",
-                            customer_doc.customer_primary_address,
-                            update_modified=False)
-                    # Update customer_primary_contact if set
-                    if getattr(customer_doc, 'customer_primary_contact', None):
-                        frappe.db.set_value("Customer", customer_name,
-                            "customer_primary_contact",
-                            customer_doc.customer_primary_contact,
-                            update_modified=False)
-                    frappe.db.commit()
-                except Exception as db_set_err:
-                    # Fallback: direct SQL update if db.set_value fails
-                    if getattr(customer_doc, 'customer_primary_address', None):
-                        frappe.db.sql(
-                            "UPDATE `tabCustomer` SET customer_primary_address=%s WHERE name=%s",
-                            (customer_doc.customer_primary_address, customer_name)
-                        )
-                        frappe.db.commit()
-                    if getattr(customer_doc, 'customer_primary_contact', None):
-                        frappe.db.sql(
-                            "UPDATE `tabCustomer` SET customer_primary_contact=%s WHERE name=%s",
-                            (customer_doc.customer_primary_contact, customer_name)
-                        )
-                        frappe.db.commit()
-                    fixed.append("(via SQL fallback)")
+                # TASKS-501 A4: the author's write right on the Customer first;
+                # the raw-SQL fallback is gone (it wrote with no check).
+                chat_guard.guard("Customer", "write", customer_name)
+                # Update customer_primary_address if set
+                if getattr(customer_doc, 'customer_primary_address', None):
+                    frappe.db.set_value("Customer", customer_name,
+                        "customer_primary_address",
+                        customer_doc.customer_primary_address,
+                        update_modified=False)
+                # Update customer_primary_contact if set
+                if getattr(customer_doc, 'customer_primary_contact', None):
+                    frappe.db.set_value("Customer", customer_name,
+                        "customer_primary_contact",
+                        customer_doc.customer_primary_contact,
+                        update_modified=False)
+                frappe.db.commit()
             
             if errors and not fixed:
                 # Construct helpful error message
@@ -212,7 +200,8 @@ class PaymentAgent:
                     # Export customer - postal code must be 00000
                     if getattr(addr, 'pincode', None) and addr.pincode != '00000':
                         addr.pincode = '00000'
-                        addr.save(ignore_permissions=True)
+                        chat_guard.guard("Address", "write", addr)
+                        addr.save()
                         frappe.db.commit()
                         fixed.append(f"export customer address pincode -> 00000 ({country})")
             
@@ -232,7 +221,8 @@ class PaymentAgent:
             
             # Save PE if party_address or contact_person changed
             if pe_changed:
-                pe.save(ignore_permissions=True)
+                chat_guard.guard("Payment Entry", "write", pe)
+                pe.save()
                 frappe.db.commit()
             
             # --- Multi-currency fix for Mexican companies ---
@@ -250,11 +240,14 @@ class PaymentAgent:
             
             # Save if we made currency changes
             if 'paid_from_account_currency' in str(fixed) or 'paid_to_account_currency' in str(fixed):
-                pe.save(ignore_permissions=True)
+                chat_guard.guard("Payment Entry", "write", pe)
+                pe.save()
                 frappe.db.commit()
             
             return {"success": True, "fixed": fixed, "error": None}
             
+        except chat_guard.ChatRefused as refused:
+            return {"success": False, "fixed": [], "error": str(refused)}  # TASKS-501 A4
         except frappe.DoesNotExistError:
             return {"success": True, "fixed": [], "error": None}  # Customer doesn't exist, let ERPNext handle it
         except Exception as e:
@@ -283,10 +276,12 @@ class PaymentAgent:
             Dict with Payment Entry details including exchange gain/loss info
         """
         try:
+            chat_guard.require("Sales Invoice", "read", si_name)  # TASKS-501 A4
             si = frappe.get_doc("Sales Invoice", si_name)
 
             # Intelligent: if SI is Draft, auto-submit it first
             if si.docstatus == 0:
+                chat_guard.guard("Sales Invoice", "submit", si)
                 try:
                     si.submit()
                     frappe.db.commit()
@@ -464,7 +459,8 @@ class PaymentAgent:
                 except Exception:
                     pass  # Banxico not available, let ERPNext use its default rate
 
-            pe.insert(ignore_permissions=True)
+            chat_guard.guard("Payment Entry", "create")
+            pe.insert()
             frappe.db.commit()
 
             # Get company currency for the payment (outstanding_amount is in company currency)
@@ -503,6 +499,8 @@ class PaymentAgent:
                 )
             }
 
+        except chat_guard.ChatRefused as refused:  # TASKS-501 A4
+            return {"success": False, "error": str(refused)}
         except frappe.DoesNotExistError:
             return {"success": False, "error": f"Sales Invoice '{si_name}' not found."}
         except Exception as e:
@@ -527,6 +525,7 @@ class PaymentAgent:
             Dict with submission status
         """
         try:
+            chat_guard.require("Payment Entry", "read", pe_name)  # TASKS-501 A4
             pe = frappe.get_doc("Payment Entry", pe_name)
 
             if pe.docstatus == 1:
@@ -549,6 +548,7 @@ class PaymentAgent:
                 frappe.db.commit()
                 pe.reload()
 
+            chat_guard.guard("Payment Entry", "submit", pe)
             pe.submit()
             frappe.db.commit()
 
@@ -571,8 +571,8 @@ class PaymentAgent:
                 )
             }
 
-        except frappe.DoesNotExistError:
-            return {"success": False, "error": f"Payment Entry '{pe_name}' not found."}
+        except chat_guard.ChatRefused as refused:
+            return {"success": False, "error": str(refused)}
         except Exception as e:
             error_msg = str(e)
             error_lower = error_msg.lower()
@@ -597,11 +597,13 @@ class PaymentAgent:
                 if customer_name:
                     try:
                         old_tax_system = frappe.db.get_value("Customer", customer_name, "tax_system") or "not set"
+                        chat_guard.guard("Customer", "write", customer_name)  # TASKS-501 A4
                         frappe.db.set_value("Customer", customer_name, "tax_system", required_tax_system, update_modified=False)
                         frappe.db.commit()
                         
                         # Retry the payment entry submission
                         pe.reload()
+                        chat_guard.guard("Payment Entry", "submit", pe)
                         pe.submit()
                         frappe.db.commit()
                         
@@ -726,6 +728,7 @@ class PaymentAgent:
             Dict with cancellation status
         """
         try:
+            chat_guard.require("Payment Entry", "read", pe_name)  # TASKS-501 A4
             pe = frappe.get_doc("Payment Entry", pe_name)
 
             if pe.docstatus == 2:
@@ -735,6 +738,7 @@ class PaymentAgent:
                 }
             if pe.docstatus == 0:
                 # Draft - delete the document directly since cancel() doesn't work on drafts
+                chat_guard.guard("Payment Entry", "delete", pe)
                 frappe.delete_doc("Payment Entry", pe_name)
                 frappe.db.commit()
                 return {
@@ -747,6 +751,7 @@ class PaymentAgent:
                 }
             if pe.docstatus == 1:
                 # Submitted - cancel normally
+                chat_guard.guard("Payment Entry", "cancel", pe)
                 pe.cancel()
                 frappe.db.commit()
                 return {
@@ -761,6 +766,8 @@ class PaymentAgent:
                     )
                 }
 
+        except chat_guard.ChatRefused as refused:  # TASKS-501 A4
+            return {"success": False, "error": str(refused)}
         except frappe.DoesNotExistError:
             return {"success": False, "error": f"Payment Entry '{pe_name}' not found."}
         except Exception as e:
@@ -776,6 +783,7 @@ class PaymentAgent:
             Dict with reconciliation details
         """
         try:
+            chat_guard.require("Payment Entry", "read", pe_name)  # TASKS-501 A4
             pe = frappe.get_doc("Payment Entry", pe_name)
 
             if pe.docstatus != 1:
@@ -820,6 +828,8 @@ class PaymentAgent:
                 "message": msg
             }
 
+        except chat_guard.ChatRefused as refused:  # TASKS-501 A4
+            return {"success": False, "error": str(refused)}
         except frappe.DoesNotExistError:
             return {"success": False, "error": f"Payment Entry '{pe_name}' not found."}
         except Exception as e:
@@ -885,6 +895,7 @@ class PaymentAgent:
     def get_payment_status(self, pe_name: str) -> Dict:
         """Get detailed status of a Payment Entry."""
         try:
+            chat_guard.require("Payment Entry", "read", pe_name)  # TASKS-501 A4
             pe = frappe.get_doc("Payment Entry", pe_name)
 
             status_text = "Draft" if pe.docstatus == 0 else ("Submitted" if pe.docstatus == 1 else "Cancelled")
@@ -908,6 +919,8 @@ class PaymentAgent:
                 "message": msg
             }
 
+        except chat_guard.ChatRefused as refused:  # TASKS-501 A4
+            return {"success": False, "error": str(refused)}
         except frappe.DoesNotExistError:
             return {"success": False, "error": f"Payment Entry '{pe_name}' not found."}
         except Exception as e:
@@ -915,24 +928,37 @@ class PaymentAgent:
 
     # ========== MAIN COMMAND HANDLER ==========
 
+    # TASKS-501 A4: the commands that write, as whole commands.
+    _SI = r"(?P<si>ACC-SINV-\d+-\d+|SINV-\d+|SI-[\w-]+|SAL-INV-[\d-]+)"
+    _PE = r"(?P<pe>ACC-PAY-\d+-\d+|PE-[\w-]+|PAY-[\w-]+)"
+    WRITE_GRAMMAR = (
+        ("create", r"(?:create(?: payment)?(?: for| from)?|pay|pagar|pago(?: de)?) " + _SI
+         + r"(?: (?:amount|monto) (?P<amount>\d+(?:\.\d+)?))?(?: (?:mode|modo) (?P<mode>\S+))?(?: (?:form|forma) (?P<form>\d+))?"),
+        ("submit", r"submit " + _PE),
+        ("cancel", r"cancel " + _PE),
+    )
+
+    @chat_guard.refusing
     def process_command(self, message: str) -> str:
         """Process incoming Raven command and return formatted response.
         
-        Commands:
-            @ai payment create [SI-NAME]
-            @ai payment create [SI-NAME] amount [AMOUNT]
+        Commands (TASKS-501 A4: create/submit/cancel are whole commands; each
+        asks the author's rights, answers its plan, and acts on ``confirm`` /
+        ``confirmar`` or the ``!`` prefix):
+            @ai payment create [SI-NAME] [amount N] [mode M] [form NN]
             @ai payment submit [PE-NAME]
+            @ai payment cancel [PE-NAME]
             @ai payment reconcile [PE-NAME]
             @ai payment outstanding [CUSTOMER]
             @ai payment status [PE-NAME]
             @ai payment help
         """
+        confirmed, message = chat_guard.split_confirm(message)
         message_lower = message.lower().strip()
 
-        # Extract document names - Updated to match ACC-SINV-2026-00001 format
-        si_pattern = r'(ACC-SINV-\d+-\d+|SINV-\d+|SI-[\w-]+|SAL-INV-[\d-]+)'
-        si_match = re.search(si_pattern, message, re.IGNORECASE)
-        si_name = si_match.group(1) if si_match else None
+        written = self._write_command(confirmed, message)
+        if written is not None:
+            return written
 
         pe_pattern = r'(ACC-PAY-\d+-\d+|PE-[\w-]+|PAY-[\w-]+)'
         pe_match = re.search(pe_pattern, message, re.IGNORECASE)
@@ -942,40 +968,8 @@ class PaymentAgent:
         if "help" in message_lower or "capabilities" in message_lower:
             return self._help_text()
 
-        # ---- CREATE PAYMENT ----
-        # Match: explicit "create" OR just having an SI name (default action for SI = create payment)
-        # Also matches: "payment from ACC-SINV-XXX", "pay ACC-SINV-XXX", "pago ACC-SINV-XXX"
-        # Handle "create payment for ACC-SINV-XXX" pattern
-        if "for" in message_lower and si_name:
-            # Extract SI from "create payment for ACC-SINV-XXX"
-            for_match = re.search(r'for\s+(ACC-SINV-\d+-\d+|SINV-\d+)', message, re.IGNORECASE)
-            if for_match:
-                si_name = for_match.group(1)
-        
-        # BUG-88: Add "cancel" to the exclusion list so cancel command is not treated as create
-        if si_name and not any(kw in message_lower for kw in ["submit", "reconcile", "status", "estado", "cancel"]):
-            amount_match = re.search(r'(?:amount|monto)\s+(\d+\.?\d*)', message, re.IGNORECASE)
-            amount = float(amount_match.group(1)) if amount_match else None
-            mode_match = re.search(r'(?:mode|modo)\s+(.+?)(?:\s|$)', message, re.IGNORECASE)
-            mode = mode_match.group(1).strip() if mode_match else None
-            # Parse payment_form (SAT code: 01, 02, 03, 04, 28)
-            form_match = re.search(r'(?:form|forma)\s+(\d+)', message, re.IGNORECASE)
-            payment_form = form_match.group(1) if form_match else None
-            result = self.create_payment_entry(si_name, amount=amount, mode_of_payment=mode, payment_form=payment_form)
-            return result.get("message", result.get("error", "Unknown error"))
-
-        # ---- SUBMIT PAYMENT ----
-        if "submit" in message_lower and pe_name:
-            result = self.submit_payment_entry(pe_name)
-            return result.get("message", result.get("error", "Unknown error"))
-
-        # ---- CANCEL PAYMENT ----
-        if "cancel" in message_lower and pe_name:
-            result = self.cancel_payment_entry(pe_name)
-            return result.get("message", result.get("error", "Unknown error"))
-
-        # ---- RECONCILE ----
-        if "reconcile" in message_lower and pe_name:
+        # ---- RECONCILE (read) ----
+        if re.search(r"\breconcile\b", message_lower) and pe_name:
             result = self.reconcile_payment(pe_name)
             return result.get("message", result.get("error", "Unknown error"))
 
@@ -994,6 +988,59 @@ class PaymentAgent:
 
         # ---- FALLBACK ----
         return self._help_text()
+
+    def _write_command(self, confirmed: bool, message: str):
+        """TASKS-501 A4: one write command of the grammar, or None."""
+        cmd, m = None, None
+        for cmd_id, pattern in self.WRITE_GRAMMAR:
+            m = chat_guard.fullmatch(pattern, message)
+            if m:
+                cmd = cmd_id
+                break
+        if cmd is None:
+            return None
+
+        def text(result):
+            return result.get("message", result.get("error", "Unknown error"))
+
+        if cmd == "create":
+            si = m.group("si").upper()
+            amount = float(m.group("amount")) if m.group("amount") else None
+            mode, form = m.group("mode"), m.group("form")
+            chat_guard.require("Sales Invoice", "read", si)
+            draft = frappe.db.get_value("Sales Invoice", si, "docstatus") == 0
+            rights = [("Payment Entry", "create", None)] + ([("Sales Invoice", "submit", si)] if draft else [])
+            canonical = f"create {si}" + (f" amount {amount:g}" if amount else "") + (
+                f" mode {mode}" if mode else "") + (f" form {form}" if form else "")
+            plan = (f"Plan: create a draft Payment Entry for Sales Invoice {si}"
+                    + (f", amount {amount:g}" if amount else ", the outstanding amount") + ". / "
+                    f"Plan: crear un pago (borrador) para la factura {si}"
+                    + (f", monto {amount:g}" if amount else ", por el saldo pendiente") + ".")
+            if draft:
+                plan += (f"\nThe Sales Invoice {si} is a draft: it is submitted first. / La factura {si} "
+                         f"es un borrador: primero se valida.\n{chat_guard.STAMPING_NOTE}")
+            return chat_guard.run(
+                confirmed, cmd, {"si": si, "amount": amount, "mode": mode, "form": form}, canonical, plan,
+                rights, lambda: text(self.create_payment_entry(si, amount=amount, mode_of_payment=mode, payment_form=form)))
+
+        pe = m.group("pe").upper()
+        if cmd == "submit":
+            return chat_guard.run(
+                confirmed, cmd, {"pe": pe}, f"submit {pe}",
+                f"Plan: submit Payment Entry {pe} (it may first correct the customer's primary "
+                f"address, contact or tax system, with your write right on them). / Plan: validar el "
+                f"pago {pe} (antes puede corregir la dirección, el contacto o el régimen fiscal del "
+                f"cliente, con su permiso de escritura).\n{chat_guard.STAMPING_NOTE}",
+                [("Payment Entry", "read", pe), ("Payment Entry", "submit", pe)],
+                lambda: text(self.submit_payment_entry(pe)))
+        draft = frappe.db.get_value("Payment Entry", pe, "docstatus") == 0 if chat_guard.may("Payment Entry", "read", pe) else False
+        return chat_guard.run(
+            confirmed, cmd, {"pe": pe}, f"cancel {pe}",
+            (f"Plan: delete the draft Payment Entry {pe}. / Plan: eliminar el pago (borrador) {pe}."
+             if draft else
+             f"Plan: cancel Payment Entry {pe}. / Plan: cancelar el pago {pe}."),
+            [("Payment Entry", "read", pe), ("Payment Entry", "delete" if draft else "cancel", pe)],
+            lambda: text(self.cancel_payment_entry(pe)))
 
     def _help_text(self) -> str:
         return (
