@@ -288,22 +288,31 @@ def _forget(key):
         pass
 
 
+def drop(user, channel) -> None:
+    """Forget this author's pending command in this channel (TASKS-501 F3:
+    the confirmation must be the NEXT message of the author there; any other
+    message of theirs drops the plan)."""
+    if user:
+        _forget(_key(user, channel))
+
+
 def without_mentions(text) -> str:
     """The text without its leading @mentions (as ``fullmatch`` reads it)."""
     return re.sub(r"^(?:@[\w-]+\s+)+", "", (text or "").strip())
 
 
 def entry(user, channel, route, message):
-    """At a chat entry, before routing (TASKS-501 F1). Returns
+    """At a chat entry, before routing (TASKS-501 F1, F3). Returns
     ``(message, pending, reply)``: a bare confirmation becomes the pending
     command of this author, channel and route (with the prefix), or, with
-    none, ``reply`` is ``NOTHING_TO_CONFIRM``; any other message is routed
-    unchanged."""
+    none, ``reply`` is ``NOTHING_TO_CONFIRM``; any other message first drops
+    the author's pending command of this channel, then is routed unchanged."""
     if is_bare_confirm(without_mentions(message)):
         pending = take(user, channel, route)
         if pending is None:
             return None, None, NOTHING_TO_CONFIRM
         return CONFIRM_PREFIX + pending["canonical"], pending, None
+    drop(user, channel)
     return message, None, None
 
 

@@ -240,6 +240,9 @@ def process_command(
             if chat_guard.is_bare_confirm(_without_mentions(query)):
                 pending = chat_guard.take(user, channel_id, route)
                 routed = (chat_guard.CONFIRM_PREFIX + pending["canonical"]) if pending else None
+            else:
+                # TASKS-501 F3: the confirmation must be the next message
+                chat_guard.drop(user, channel_id)
             if routed is None:
                 result = {"success": True, "response": chat_guard.NOTHING_TO_CONFIRM}
             else:

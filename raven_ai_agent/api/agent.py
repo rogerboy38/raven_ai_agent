@@ -596,11 +596,10 @@ def process_message(message: str, conversation_history: str = None) -> Dict:
     # the same rights, grammar and confirmation (route "api"; a bare
     # confirmation replays the caller's pending command of this route).
     with chat_guard.chat_scope(user, "api", "api"):
-        if chat_guard.is_bare_confirm(message):
-            pending = chat_guard.take(user, "api", "api")
-            if pending is None:
-                return {"success": True, "response": chat_guard.NOTHING_TO_CONFIRM}
-            message = chat_guard.CONFIRM_PREFIX + pending["canonical"]
+        # TASKS-501 F3: any other message drops the pending command
+        message, _pending, reply = chat_guard.entry(user, "api", "api", message)
+        if reply is not None:
+            return {"success": True, "response": reply}
         return agent.process_query(message, history)
 
 
@@ -635,6 +634,12 @@ def handle_raven_message_internal(doc=None, method=None):
         # Strip HTML to get plain text (Raven wraps messages in <p> tags); a
         # line break between paragraphs (TASKS-473 second read, finding 2).
         plain_text = _message_plain_text(doc.text)
+
+        # TASKS-501 F3: a confirmation must be the author's NEXT message in
+        # this channel: any other message of theirs here (to an agent or not)
+        # drops their pending command before anything else runs.
+        if not chat_guard.is_bare_confirm(chat_guard.without_mentions(_ai_query(plain_text))):
+            chat_guard.drop(doc.owner, doc.channel_id)
 
         # TASKS-472 E.2: the on/off switch. A message that no agent would take
         # leaves here as before, without reading any settings. A message for

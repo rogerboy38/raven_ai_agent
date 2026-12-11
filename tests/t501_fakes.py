@@ -203,3 +203,39 @@ def fake_module(monkeypatch, dotted, **attrs):
     for k, v in attrs.items():
         setattr(mod, k, v)
     return mod
+
+
+# ------------------------------------------------ V1 chat entry harness ----
+
+class V1Chat:
+    """Drives ``api.agent.handle_raven_message_internal`` (the Raven Message
+    hook) end to end for the author, with the settings, role and V2 switch
+    stubbed and the replies recorded (TASKS-501 F3/F4/F11)."""
+
+    def __init__(self, world, monkeypatch, v2=False):
+        from raven_ai_agent.api import agent as agent_mod
+        from raven_ai_agent.api import agent_role, ai_settings, pipeline_v2
+
+        self.agent_mod = agent_mod
+        self.sent = []
+        m = monkeypatch
+        m.setattr(ai_settings, "is_enabled", lambda *a, **k: True)
+        m.setattr(ai_settings, "load_settings", lambda *a, **k: None)
+        m.setattr(agent_role, "user_may_chat", lambda *a, **k: True)
+        m.setattr(pipeline_v2, "is_enabled", lambda *a, **k: v2)
+        self.dispatched = []
+        m.setattr(pipeline_v2, "dispatch", lambda **kw: self.dispatched.append(kw))
+        bot = MagicMock(name="bot")
+        bot.send_message.side_effect = lambda **kw: self.sent.append(kw.get("text"))
+        m.setattr(agent_mod, "_answering_bot", lambda *a, **k: bot)
+
+    def say(self, text, channel="CH-1", owner=AUTHOR):
+        doc = MagicMock()
+        doc.name = f"MSG-{len(self.sent) + 1}"
+        doc.text = f"<p>{text}</p>"
+        doc.is_bot_message = 0
+        doc.channel_id = channel
+        doc.owner = owner
+        before = len(self.sent)
+        self.agent_mod.handle_raven_message_internal(doc, "after_insert")
+        return self.sent[-1] if len(self.sent) > before else None
