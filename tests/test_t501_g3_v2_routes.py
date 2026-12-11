@@ -1,8 +1,7 @@
 """TASKS-501 G3: process_message_v2 and route_to_skill are two routes
 ("api-v2:process", "api-v2:skill") on one channel ("api-v2"): a plan made
 through one entry is not replayed by a confirmation on the other, which
-answers "nothing to confirm" (as on V1, a confirmation for another route
-leaves that route's plan in place, chat_guard.take).
+answers "nothing to confirm" (and, since TASKS-501 G9, drops that plan).
 
 DB-free (tests/conftest.py, tests/t501_fakes.py); no network, no provider.
 """

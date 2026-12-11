@@ -671,6 +671,9 @@ def handle_raven_message_internal(doc=None, method=None):
         # an agent goes no further unless AI Agent Settings.enabled is 1:
         # off means no routing, no provider call, nothing posted.
         if not _agent_addressed(plain_text):
+            # TASKS-501 G9: a bare confirmation addressed to no agent is not
+            # the confirmation of any plan: it drops the author's plan here
+            chat_guard.drop(doc.owner, doc.channel_id)
             return
         reply_bot = addressed_bot_name(plain_text)
         # TASKS-472 E.4: on, the settings must load (strictly, before any
@@ -736,7 +739,9 @@ def handle_raven_message_internal(doc=None, method=None):
             _pre_route = None
             if chat_guard.is_bare_confirm(query):
                 for _r in ("pre:coa", "pre:dqs"):
-                    _pending = chat_guard.take(doc.owner, doc.channel_id, _r)
+                    # G9: tried in turn; the route's own take below drops a
+                    # plan of any other route
+                    _pending = chat_guard.take(doc.owner, doc.channel_id, _r, keep_other=True)
                     if _pending:
                         _pre_route = _r
                         query = chat_guard.CONFIRM_PREFIX + _pending["canonical"]

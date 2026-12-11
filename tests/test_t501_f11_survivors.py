@@ -101,8 +101,8 @@ def test_v1_another_route_replays_nothing(w, monkeypatch):
     chat = V1Chat(w, monkeypatch)
     chat.say(f"@manufacturing submit wo {WO}")
     assert chat.say("@payment confirm") == _cg().NOTHING_TO_CONFIRM and w.submitted == []
-    chat.say("@manufacturing confirm")
-    assert w.submitted == [WO]
+    # TASKS-501 G9: that confirmation dropped the plan
+    assert chat.say("@manufacturing confirm") == _cg().NOTHING_TO_CONFIRM and w.submitted == []
 
 
 # ----------------------------------------------------------- V2 end to end ----
@@ -137,8 +137,8 @@ def test_v2_confirm_please_confirms_nothing(w, v2):
     assert v2("confirm") == _cg().NOTHING_TO_CONFIRM and w.submitted == []
 
 
-def test_v2_another_route_replays_nothing_and_the_right_one_does(w, v2):
+def test_v2_another_route_replays_nothing_and_drops_the_plan(w, v2):
     v2(f"submit wo {WO}")
     assert v2("confirm", bot="other_bot") == _cg().NOTHING_TO_CONFIRM and w.submitted == []
-    v2("confirm")
-    assert w.submitted == [WO]
+    # TASKS-501 G9: that confirmation dropped the plan
+    assert v2("confirm") == _cg().NOTHING_TO_CONFIRM and w.submitted == []

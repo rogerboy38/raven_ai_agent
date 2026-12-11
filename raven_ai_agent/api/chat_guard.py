@@ -328,10 +328,12 @@ def _forget_if_ours(key, message) -> None:
         _forget(key)
 
 
-def take(user, channel, route):
+def take(user, channel, route, keep_other=False):
     """The pending entry of this author, channel and route, consumed; None
-    when there is none, it expired, or it was queued by another route (that
-    one is left in place for its own route)."""
+    when there is none, it expired, or it was queued by another route.
+    TASKS-501 G9: a confirmation for another route is not the confirmation
+    of that plan, so the plan is dropped too; ``keep_other`` leaves it in
+    place (only for a caller that tries several routes in turn)."""
     key = _key(user, channel)
     try:
         raw = _cache().get_value(key)
@@ -349,6 +351,8 @@ def take(user, channel, route):
     if entry.get("user") != user or (entry.get("channel") or "") != (channel or ""):
         return None
     if entry.get("route") != route:
+        if not keep_other:
+            _forget(key)
         return None
     _forget(key)
     try:

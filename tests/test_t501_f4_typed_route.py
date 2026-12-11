@@ -39,5 +39,5 @@ def test_iot_confirm_does_not_confirm_an_ai_plan(w, monkeypatch):
     chat = V1Chat(w, monkeypatch)
     assert "confirm" in chat.say(f"@ai submit wo {WO}") and w.submitted == []
     assert chat.say("@iot confirm") == chat_guard.NOTHING_TO_CONFIRM and w.submitted == []
-    chat.say("@ai confirm")
-    assert w.submitted == [WO]
+    # TASKS-501 G9: the confirmation for another route dropped the plan
+    assert chat.say("@ai confirm") == chat_guard.NOTHING_TO_CONFIRM and w.submitted == []

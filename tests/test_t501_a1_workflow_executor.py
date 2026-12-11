@@ -362,7 +362,7 @@ def test_pending_is_tied_to_author_channel_and_route_and_consumed_once(w):
     assert reply.startswith("PLAN") and "confirm" in reply and "confirmar" in reply
     assert chat_guard.take(OTHER, "CH-1", "bot") is None
     assert chat_guard.take(AUTHOR, "CH-2", "bot") is None
-    assert chat_guard.take(AUTHOR, "CH-1", "other-route") is None
+    assert chat_guard.take(AUTHOR, "CH-1", "other-route", keep_other=True) is None  # G9: kept only on request
     entry = chat_guard.take(AUTHOR, "CH-1", "bot")
     assert entry["canonical"] == "canonical command" and entry["bot"] == "b"
     assert chat_guard.take(AUTHOR, "CH-1", "bot") is None
