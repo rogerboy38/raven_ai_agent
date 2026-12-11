@@ -26,6 +26,7 @@ import frappe
 from raven_ai_agent.api.app_log import app_logger  # TASKS-490 A1
 from raven_ai_agent.api import agent_role
 from raven_ai_agent.api import chat_guard
+from raven_ai_agent.api import reply_labels
 from raven_ai_agent.api import error_rows
 import json
 import re
@@ -195,17 +196,22 @@ class RaymondLucyAgent(
     @staticmethod
     def _workflow_reply(workflow_result: Dict) -> Dict:
         """A workflow command's answer: its plan, its result or its error."""
+        # TASKS-502 A7.3: labels from the result (reply_labels), not constants
+        from raven_ai_agent.api import reply_labels
+
+        level = reply_labels.autonomy(workflow_result)
+        head = reply_labels.prefix(workflow_result)
         if workflow_result.get("success"):
             return {
                 "success": True,
-                "response": f"[CONFIDENCE: HIGH] [AUTONOMY: LEVEL 2]\n\n{workflow_result.get('message') or workflow_result.get('preview') or 'Operation completed.'}",
-                "autonomy_level": 2,
+                "response": f"{head}{workflow_result.get('message') or workflow_result.get('preview') or 'Operation completed.'}",
+                "autonomy_level": level,
                 "context_used": {"workflow": True}
             }
         return {
             "success": False,
-            "response": f"[CONFIDENCE: HIGH] [AUTONOMY: LEVEL 2]\n\n❌ Error: {workflow_result.get('error') or workflow_result.get('message')}",
-            "autonomy_level": 2,
+            "response": f"{head}❌ Error: {workflow_result.get('error') or workflow_result.get('message')}",
+            "autonomy_level": level,
             "context_used": {"workflow": True}
         }
 
@@ -229,7 +235,7 @@ class RaymondLucyAgent(
         if any(h in query_lower for h in ["help", "capabilities", "what can you do", "que puedes hacer", "ayuda"]):
             return {
                 "success": True,
-                "response": f"[CONFIDENCE: HIGH] [AUTONOMY: LEVEL 1]\n{CAPABILITIES_LIST}",
+                "response": CAPABILITIES_LIST,  # TASKS-502 A7.3: a trigger word, no label
                 "autonomy_level": 1,
                 "context_used": {"help": True}
             }
@@ -341,7 +347,8 @@ class RaymondLucyAgent(
 
             return {
                 "success": True,
-                "response": answer,
+                # TASKS-502 A7.3: the model's own labels are computed by nothing
+                "response": reply_labels.strip_self_labels(answer),
                 "autonomy_level": suggested_autonomy,
                 "context_used": {
                     "memories": len(relevant_memories),

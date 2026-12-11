@@ -166,7 +166,7 @@ def pre_supervise(query: str, user: str, bot_name: Optional[str]) -> Dict[str, A
                 base["short_circuit"] = {
                     "success": True,
                     "response": (
-                        "[CONFIDENCE: HIGH] [PATTERN: RAG]\n\n" + rag_result.answer
+                        "[PATTERN: RAG]\n\n" + rag_result.answer  # TASKS-502 A7.3
                     ),
                     "supervisor": {
                         "pattern": "rag",

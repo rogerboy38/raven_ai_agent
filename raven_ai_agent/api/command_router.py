@@ -89,8 +89,13 @@ class CommandRouterMixin:
                 chat_guard.require(doctype, ptype, doc)
             reply = chat_guard.gate(confirmed, cmd_id, args, canonical, plan)
             if reply is not None:
-                return {"success": True, "plan": True, "message": reply}
-            return run()
+                return {"success": True, "plan": True, "exact": True, "message": reply}
+            result = run()
+            # TASKS-502 A7.3: a whole command of the grammar, on the document
+            # it names: the one route that may be labelled HIGH
+            if isinstance(result, dict):
+                result = dict(result, exact=True)
+            return result
         except chat_guard.ChatRefused as refused:
             return {"success": False, "error": str(refused)}
 

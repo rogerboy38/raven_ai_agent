@@ -48,7 +48,7 @@ def route(query: str, user: str) -> Dict:
                 skill = res.get("skill") or matches[0][0]
                 return {
                     "success": True,
-                    "response": f"[CONFIDENCE: HIGH] [SKILL: {skill}]\n\n{res.get('response', '')}",
+                    "response": f"[SKILL: {skill}]\n\n{res.get('response', '')}",  # TASKS-502 A7.3
                     "autonomy_level": 1,
                     "context_used": {"skill": skill},
                     "provider": "skill",

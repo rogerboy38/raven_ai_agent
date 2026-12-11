@@ -4,6 +4,7 @@ Drop-in replacement for the original agent.py with provider abstraction
 and auto-learning skill system.
 """
 
+from raven_ai_agent.api import reply_labels  # TASKS-502 A7.3
 import frappe
 from raven_ai_agent.api import agent_role
 from raven_ai_agent.api.app_log import app_logger  # TASKS-475e ruling 6
@@ -302,7 +303,7 @@ class RaymondLucyAgentV2:
             skills_help = self.skill_router.get_skills_help()
             return {
                 "success": True,
-                "response": f"[CONFIDENCE: HIGH] [AUTONOMY: LEVEL 1]\n{CAPABILITIES_LIST}\n\n{skills_help}",
+                "response": f"{CAPABILITIES_LIST}\n\n{skills_help}",  # TASKS-502 A7.3: no label
                 "autonomy_level": 1,
                 "context_used": {"help": True},
                 "provider": self._provider_name()
@@ -314,7 +315,7 @@ class RaymondLucyAgentV2:
             skill_name = skill_result.get("skill") or "skill"
             return {
                 "success": True,
-                "response": f"[CONFIDENCE: HIGH] [SKILL: {skill_name}]\n\n{skill_result.get('response', '')}",
+                "response": f"[SKILL: {skill_name}]\n\n{skill_result.get('response', '')}",  # TASKS-502 A7.3
                 "autonomy_level": 1,
                 "context_used": {"skill": skill_name},
                 "provider": "skill",
@@ -358,7 +359,7 @@ class RaymondLucyAgentV2:
                         return {
                             "success": True,
                             "response": (
-                                f"[CONFIDENCE: HIGH] [PATTERN: RAG]\n\n"
+                                f"[PATTERN: RAG]\n\n"  # TASKS-502 A7.3: no computed confidence
                                 f"{rag_result.answer}"
                             ),
                             "autonomy_level": 1,
@@ -501,7 +502,7 @@ class RaymondLucyAgentV2:
 
         return {
             "success": True,
-            "response": answer,
+            "response": reply_labels.strip_self_labels(answer),  # TASKS-502 A7.3
             "autonomy_level": suggested_autonomy,
             "context_used": {
                 "memories": len(relevant_memories),
@@ -515,27 +516,31 @@ class RaymondLucyAgentV2:
 
     def _format_workflow_result(self, result: Dict) -> Dict:
         """Format workflow result to match V1 API"""
+        # TASKS-502 A7.3: labels from the result (reply_labels), not constants
+        from raven_ai_agent.api import reply_labels
+
+        head, level = reply_labels.prefix(result), reply_labels.autonomy(result)
         if result.get("requires_confirmation"):
             return {
                 "success": True,
-                "response": f"[CONFIDENCE: HIGH] [AUTONOMY: LEVEL 2]\n\n{result['preview']}",
-                "autonomy_level": 2,
+                "response": f"{head}{result['preview']}",
+                "autonomy_level": level,
                 "context_used": {"workflow": True},
                 "provider": self._provider_name()
             }
         elif result.get("success"):
             return {
                 "success": True,
-                "response": f"[CONFIDENCE: HIGH] [AUTONOMY: LEVEL 2]\n\n{result.get('message', 'Done.')}",
-                "autonomy_level": 2,
+                "response": f"{head}{result.get('message', 'Done.')}",
+                "autonomy_level": level,
                 "context_used": {"workflow": True},
                 "provider": self._provider_name()
             }
         else:
             return {
                 "success": False,
-                "response": f"[CONFIDENCE: HIGH] [AUTONOMY: LEVEL 2]\n\n❌ {result.get('error')}",
-                "autonomy_level": 2,
+                "response": f"{head}❌ {result.get('error')}",
+                "autonomy_level": level,
                 "context_used": {"workflow": True},
                 "provider": self._provider_name()
             }
