@@ -453,6 +453,17 @@ class WorkflowOrchestrator:
 
     # ========== STATUS DASHBOARD ==========
 
+    NOT_READABLE_STEP = "exists, not readable by you / existe, sin permiso de lectura"
+
+    @staticmethod
+    def _readable(doctype: str, rows, key: str = "name") -> list:
+        """TASKS-501 G5: the rows whose document the author may read."""
+        return [r for r in rows or [] if chat_guard.may(doctype, "read", getattr(r, key, None))]
+
+    @classmethod
+    def _unreadable_step(cls, step: int, name: str) -> Dict:
+        return {"step": step, "name": name, "status": cls.NOT_READABLE_STEP, "complete": False}
+
     def get_pipeline_status(self, so_name: str) -> Dict:
         """Show where a Sales Order is in the 8-step pipeline.
         
@@ -479,11 +490,17 @@ class WorkflowOrchestrator:
                 fields=["name", "bom_no", "status", "qty", "produced_qty", "sales_order"],
                 order_by="creation asc")
 
-            mfg_wos = [w for w in work_orders if not w.sales_order]
-            sales_wos = [w for w in work_orders if w.sales_order == so_name]
+            # TASKS-501 G5: a linked document's name and status only when the
+            # author may read it; one that exists unreadable says so, no name
+            all_mfg = [w for w in work_orders if not w.sales_order]
+            all_sales = [w for w in work_orders if w.sales_order == so_name]
+            mfg_wos = self._readable("Work Order", all_mfg)
+            sales_wos = self._readable("Work Order", all_sales)
 
             # Step 1: Manufacturing WO
-            if mfg_wos:
+            if all_mfg and not mfg_wos:
+                dashboard.append(self._unreadable_step(1, "Manufacturing WO"))
+            elif mfg_wos:
                 wo = mfg_wos[-1]
                 dashboard.append({
                     "step": 1, "name": "Manufacturing WO",
@@ -495,14 +512,17 @@ class WorkflowOrchestrator:
                 dashboard.append({"step": 1, "name": "Manufacturing WO", "status": "Not Created", "complete": False})
 
             # Step 2: Stock Entry (Manufacture)
-            mfg_ses = []
+            all_mfg_ses = []
             for wo in mfg_wos:
                 ses = frappe.get_all("Stock Entry",
                     filters={"work_order": wo.name, "stock_entry_type": "Manufacture", "docstatus": 1},
                     fields=["name"])
-                mfg_ses.extend(ses)
+                all_mfg_ses.extend(ses)
+            mfg_ses = self._readable("Stock Entry", all_mfg_ses)
 
-            if mfg_ses:
+            if all_mfg_ses and not mfg_ses:
+                dashboard.append(self._unreadable_step(2, "Stock Entry (Manufacture)"))
+            elif mfg_ses:
                 dashboard.append({
                     "step": 2, "name": "Stock Entry (Manufacture)",
                     "status": "Completed",
@@ -521,7 +541,9 @@ class WorkflowOrchestrator:
             })
 
             # Step 4: Sales WO
-            if sales_wos:
+            if all_sales and not sales_wos:
+                dashboard.append(self._unreadable_step(4, "Sales WO"))
+            elif sales_wos:
                 swo = sales_wos[-1]
                 dashboard.append({
                     "step": 4, "name": "Sales WO",
@@ -533,14 +555,17 @@ class WorkflowOrchestrator:
                 dashboard.append({"step": 4, "name": "Sales WO", "status": "Not Created", "complete": False})
 
             # Step 5: Stock Entry (Sales Manufacture)
-            sales_ses = []
+            all_sales_ses = []
             for swo in sales_wos:
                 ses = frappe.get_all("Stock Entry",
                     filters={"work_order": swo.name, "stock_entry_type": "Manufacture", "docstatus": 1},
                     fields=["name"])
-                sales_ses.extend(ses)
+                all_sales_ses.extend(ses)
+            sales_ses = self._readable("Stock Entry", all_sales_ses)
 
-            if sales_ses:
+            if all_sales_ses and not sales_ses:
+                dashboard.append(self._unreadable_step(5, "Stock Entry (Sales)"))
+            elif sales_ses:
                 dashboard.append({
                     "step": 5, "name": "Stock Entry (Sales)",
                     "status": "Completed",
@@ -554,8 +579,11 @@ class WorkflowOrchestrator:
             dns = frappe.get_all("Delivery Note Item",
                 filters={"against_sales_order": so_name, "docstatus": ["!=", 2]},
                 fields=["parent"], distinct=True)
-            if dns:
-                dn_name = dns[-1].parent
+            readable_dns = self._readable("Delivery Note", dns, key="parent")
+            if dns and not readable_dns:
+                dashboard.append(self._unreadable_step(6, "Delivery Note"))
+            elif readable_dns:
+                dn_name = readable_dns[-1].parent
                 dn_status = frappe.db.get_value("Delivery Note", dn_name, "docstatus")
                 dashboard.append({
                     "step": 6, "name": "Delivery Note",
@@ -581,8 +609,7 @@ class WorkflowOrchestrator:
                     "complete": si_doc.docstatus == 1
                 })
             elif sis:
-                dashboard.append({"step": 7, "name": "Sales Invoice", "complete": False,
-                                  "status": "exists, not readable by you / existe, sin permiso de lectura"})
+                dashboard.append(self._unreadable_step(7, "Sales Invoice"))
             else:
                 dashboard.append({"step": 7, "name": "Sales Invoice", "status": "Not Created", "complete": False})
 
@@ -591,8 +618,11 @@ class WorkflowOrchestrator:
                 pes = frappe.get_all("Payment Entry Reference",
                     filters={"reference_doctype": "Sales Invoice", "reference_name": sis[-1].parent, "docstatus": ["!=", 2]},
                     fields=["parent"], distinct=True)
-                if pes:
-                    pe_name = pes[-1].parent
+                readable_pes = self._readable("Payment Entry", pes, key="parent")
+                if pes and not readable_pes:
+                    dashboard.append(self._unreadable_step(8, "Payment Entry"))
+                elif readable_pes:
+                    pe_name = readable_pes[-1].parent
                     pe_status = frappe.db.get_value("Payment Entry", pe_name, "docstatus")
                     dashboard.append({
                         "step": 8, "name": "Payment Entry",

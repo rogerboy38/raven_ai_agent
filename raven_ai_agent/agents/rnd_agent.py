@@ -3,6 +3,7 @@ R&D (Research & Development) AI Agent
 Assists with formulation, TDS management, and product development in ERPNext
 """
 import frappe
+from raven_ai_agent.api import chat_guard
 from typing import Dict, List, Optional
 from frappe.utils import nowdate, getdate
 import re
@@ -65,7 +66,7 @@ class RnDAgent:
     def get_tds_details(self, tds_name: str) -> Dict:
         """Get detailed TDS Product Specification"""
         try:
-            tds = frappe.get_doc("TDS Product Specification", tds_name)
+            tds = chat_guard.read_doc("TDS Product Specification", tds_name)  # TASKS-501 G5
             
             # Get quality inspection parameters
             parameters = []
@@ -98,6 +99,8 @@ class RnDAgent:
                 "storage": tds.storage_and_handling_conditions or "",
                 "parameters": parameters
             }
+        except chat_guard.ChatRefused as refused:  # TASKS-501 G5: refused or missing
+            return {"success": False, "error": str(refused)}
         except frappe.DoesNotExistError:
             return {"success": False, "error": f"TDS '{tds_name}' not found"}
         except Exception as e:
@@ -163,7 +166,7 @@ class RnDAgent:
                     bom = bom_search[0]
             
             if bom:
-                bom_doc = frappe.get_doc("BOM", bom.name)
+                bom_doc = chat_guard.read_doc("BOM", bom.name)  # TASKS-501 G5
                 ingredients = []
                 for item in bom_doc.items:
                     ingredients.append({
@@ -569,7 +572,12 @@ class RnDAgent:
         """Get BOM or BOM Creator details with table formatting"""
         try:
             from raven_ai_agent.api.bom_fixer import get_bom_details
-            
+
+            # TASKS-501 G5: read on the BOM (or the BOM Creator) of that name
+            # first; refused and missing answer the same sentence
+            if not (chat_guard.may("BOM", "read", bom_name) or chat_guard.may("BOM Creator", "read", bom_name)):
+                return "🚫 " + chat_guard.sentence("BOM", "read")
+
             # First try regular BOM
             result = get_bom_details(bom_name)
             
@@ -613,7 +621,7 @@ class RnDAgent:
                     bc_result = bc_agent.get_bom_creator(bom_name)
                     
                     if bc_result["success"]:
-                        bc = frappe.get_doc("BOM Creator", bom_name)
+                        bc = chat_guard.read_doc("BOM Creator", bom_name)  # TASKS-501 G5
                         
                         bc_link = self.make_link("BOM Creator", bom_name)
                         item_link = self.make_link("Item", bc.item_code)

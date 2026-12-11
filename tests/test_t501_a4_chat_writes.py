@@ -297,6 +297,7 @@ def test_payment_cancel_of_a_draft_asks_delete(w, monkeypatch):
 def test_payment_helper_needs_write_on_the_customer_and_has_no_raw_sql(w):
     pe = FakeDoc(w, "Payment Entry", PE, party="CUST-1", references=[], company="C")
     w.add("Customer", "CUST-1", customer_primary_address=None)
+    w.allow("Customer", "read", "CUST-1")  # TASKS-501 G5: the customer is read as the author
     agent = _pay()
     agent._trace_to_quotation = MagicMock(return_value=FakeDoc(w, "Quotation", "Q", customer_address="ADDR-1"))
     with _cg().chat_scope(AUTHOR, "CH-1", "bot") as scope:

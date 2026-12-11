@@ -195,6 +195,15 @@ def require_system_manager() -> None:
         raise ChatRefused(agent_role.SYSTEM_MANAGER_REFUSAL)
 
 
+def read_or_none(doctype: str, name: str):
+    """TASKS-501 G5: a linked document a chat command may use only when the
+    author may read it: the document, or None (unreadable or missing)."""
+    try:
+        return read_doc(doctype, name)
+    except ChatRefused:
+        return None
+
+
 def read_doc(doctype: str, name: str):
     """TASKS-501 F13: a document a chat answer shows: the author's read right
     first, then the load; a missing document answers the same refusal

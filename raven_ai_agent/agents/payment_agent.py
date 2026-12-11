@@ -30,6 +30,24 @@ from frappe.utils import nowdate, getdate, flt
 from raven_ai_agent.utils.doc_resolver import resolve_document_name_safe
 
 
+def _read_doc(doctype: str, name: str):
+    """TASKS-501 G5: chat_guard.read_doc with this module's loader: the
+    author's read right first; refused and missing answer the one sentence."""
+    chat_guard.require(doctype, "read", name)
+    try:
+        return frappe.get_doc(doctype, name)
+    except frappe.DoesNotExistError:
+        raise chat_guard.ChatRefused(chat_guard.sentence(doctype, "read"))
+
+
+def _read_or_none(doctype: str, name: str):
+    """TASKS-501 G5: a linked document only when the author may read it."""
+    try:
+        return _read_doc(doctype, name)
+    except chat_guard.ChatRefused:
+        return None
+
+
 class PaymentAgent:
     """AI Agent for payment operations: Payment Entries and reconciliation"""
 
@@ -42,6 +60,8 @@ class PaymentAgent:
     def __init__(self, user: str = None):
         self.user = user or frappe.session.user
         self.site_name = frappe.local.site
+
+    NOT_READABLE = "not readable by you / sin permiso de lectura"  # TASKS-501 G5
 
     def make_link(self, doctype: str, name: str) -> str:
         """Generate clickable markdown link for ERPNext documents"""
@@ -58,18 +78,25 @@ class PaymentAgent:
             for ref in payment_entry.references:
                 if ref.reference_doctype == "Sales Invoice":
                     si_name = ref.reference_name
-                    si = frappe.get_doc("Sales Invoice", si_name)
-                    
+                    # TASKS-501 G5: each linked document only when readable
+                    si = _read_or_none("Sales Invoice", si_name)
+                    if si is None:
+                        continue
+
                     # Trace SI -> SO -> QTN
                     for item in si.items or []:
                         so_name = getattr(item, 'sales_order', None)
                         if so_name:
-                            so = frappe.get_doc("Sales Order", so_name)
+                            so = _read_or_none("Sales Order", so_name)
+                            if so is None:
+                                continue
                             # Trace SO -> QTN
                             for so_item in so.items or []:
                                 qtn_name = getattr(so_item, 'prevdoc_docname', None)
                                 if qtn_name:
-                                    return frappe.get_doc("Quotation", qtn_name)
+                                    qtn = _read_or_none("Quotation", qtn_name)
+                                    if qtn is not None:
+                                        return qtn
         except Exception:
             pass
         return None
@@ -89,7 +116,10 @@ class PaymentAgent:
             if not customer_name:
                 return {"success": True, "fixed": [], "error": None}  # Nothing to fix
             
-            customer_doc = frappe.get_doc("Customer", customer_name)
+            # TASKS-501 G5: the customer is read as the author (refused or
+            # missing: the one sentence); a linked SI / SO / Address is used
+            # only when readable
+            customer_doc = _read_doc("Customer", customer_name)
             
             fixed = []
             errors = []
@@ -105,12 +135,16 @@ class PaymentAgent:
                     # Try getting from Sales Order directly
                     for ref in pe.references:
                         if ref.reference_doctype == "Sales Invoice":
-                            si = frappe.get_doc("Sales Invoice", ref.reference_name)
+                            si = _read_or_none("Sales Invoice", ref.reference_name)
+                            if si is None:
+                                continue
                             # Check SO for address
                             for item in si.items or []:
                                 so_name = getattr(item, 'sales_order', None)
                                 if so_name:
-                                    so = frappe.get_doc("Sales Order", so_name)
+                                    so = _read_or_none("Sales Order", so_name)
+                                    if so is None:
+                                        continue
                                     if getattr(so, 'customer_address', None):
                                         customer_doc.customer_primary_address = so.customer_address
                                         fixed.append(f"customer_primary_address (from SO) -> {so.customer_address}")
@@ -143,12 +177,16 @@ class PaymentAgent:
                     # Try getting from Sales Order directly
                     for ref in pe.references:
                         if ref.reference_doctype == "Sales Invoice":
-                            si = frappe.get_doc("Sales Invoice", ref.reference_name)
+                            si = _read_or_none("Sales Invoice", ref.reference_name)
+                            if si is None:
+                                continue
                             # Check SO for contact
                             for item in si.items or []:
                                 so_name = getattr(item, 'sales_order', None)
                                 if so_name:
-                                    so = frappe.get_doc("Sales Order", so_name)
+                                    so = _read_or_none("Sales Order", so_name)
+                                    if so is None:
+                                        continue
                                     if getattr(so, 'contact_person', None):
                                         customer_doc.customer_primary_contact = so.contact_person
                                         fixed.append(f"customer_primary_contact (from SO) -> {so.contact_person}")
@@ -193,9 +231,9 @@ class PaymentAgent:
             # --- Fix postal code for export customers (CP = 00000) ---
             # For foreign/export customers, SAT requires postal code "00000"
             if getattr(customer_doc, 'customer_primary_address', None):
-                addr = frappe.get_doc("Address", customer_doc.customer_primary_address)
+                addr = _read_or_none("Address", customer_doc.customer_primary_address)
                 # Check if this is a foreign address (not Mexico)
-                country = getattr(addr, 'country', '')
+                country = getattr(addr, 'country', '') if addr is not None else ''
                 if country and country != 'Mexico':
                     # Export customer - postal code must be 00000
                     if getattr(addr, 'pincode', None) and addr.pincode != '00000':
@@ -276,8 +314,7 @@ class PaymentAgent:
             Dict with Payment Entry details including exchange gain/loss info
         """
         try:
-            chat_guard.require("Sales Invoice", "read", si_name)  # TASKS-501 A4
-            si = frappe.get_doc("Sales Invoice", si_name)
+            si = _read_doc("Sales Invoice", si_name)  # TASKS-501 A4, G5: read right first
 
             # Intelligent: if SI is Draft, auto-submit it first
             if si.docstatus == 0:
@@ -525,8 +562,7 @@ class PaymentAgent:
             Dict with submission status
         """
         try:
-            chat_guard.require("Payment Entry", "read", pe_name)  # TASKS-501 A4
-            pe = frappe.get_doc("Payment Entry", pe_name)
+            pe = _read_doc("Payment Entry", pe_name)  # TASKS-501 A4, G5: read right first
 
             if pe.docstatus == 1:
                 return {
@@ -587,7 +623,7 @@ class PaymentAgent:
                 # Get the customer name from the PE
                 customer_name = ""
                 try:
-                    pe = frappe.get_doc("Payment Entry", pe_name)
+                    pe = _read_doc("Payment Entry", pe_name)  # TASKS-501 G5
                     customer_name = pe.party or ""
                 except:
                     pass
@@ -657,7 +693,7 @@ class PaymentAgent:
                 # Get the referenced Sales Invoice
                 invoice_name = ""
                 try:
-                    pe = frappe.get_doc("Payment Entry", pe_name)
+                    pe = _read_doc("Payment Entry", pe_name)  # TASKS-501 G5
                     if pe.references:
                         for ref in pe.references:
                             if ref.reference_doctype == "Sales Invoice":
@@ -695,7 +731,7 @@ class PaymentAgent:
                 # Get the referenced Sales Invoice
                 invoice_name = ""
                 try:
-                    pe = frappe.get_doc("Payment Entry", pe_name)
+                    pe = _read_doc("Payment Entry", pe_name)  # TASKS-501 G5
                     if pe.references:
                         for ref in pe.references:
                             if ref.reference_doctype == "Sales Invoice":
@@ -728,8 +764,7 @@ class PaymentAgent:
             Dict with cancellation status
         """
         try:
-            chat_guard.require("Payment Entry", "read", pe_name)  # TASKS-501 A4
-            pe = frappe.get_doc("Payment Entry", pe_name)
+            pe = _read_doc("Payment Entry", pe_name)  # TASKS-501 A4, G5: read right first
 
             if pe.docstatus == 2:
                 return {
@@ -783,8 +818,7 @@ class PaymentAgent:
             Dict with reconciliation details
         """
         try:
-            chat_guard.require("Payment Entry", "read", pe_name)  # TASKS-501 A4
-            pe = frappe.get_doc("Payment Entry", pe_name)
+            pe = _read_doc("Payment Entry", pe_name)  # TASKS-501 A4, G5: read right first
 
             if pe.docstatus != 1:
                 return {"success": False, "error": f"Payment Entry '{pe_name}' must be submitted first."}
@@ -792,7 +826,18 @@ class PaymentAgent:
             references = []
             for ref in pe.references:
                 if ref.reference_doctype == "Sales Invoice":
-                    si = frappe.get_doc("Sales Invoice", ref.reference_name)
+                    # TASKS-501 G5: the invoice's figures only when readable
+                    si = _read_or_none("Sales Invoice", ref.reference_name)
+                    if si is None:
+                        references.append({
+                            "invoice": ref.reference_name,
+                            "invoice_link": self.make_link("Sales Invoice", ref.reference_name),
+                            "allocated_amount": ref.allocated_amount,
+                            "outstanding": self.NOT_READABLE,
+                            "fully_paid": False,
+                            "readable": False,
+                        })
+                        continue
                     references.append({
                         "invoice": ref.reference_name,
                         "invoice_link": self.make_link("Sales Invoice", ref.reference_name),
@@ -811,7 +856,8 @@ class PaymentAgent:
                 msg += "| Invoice | Allocated | Outstanding | Status |\n"
                 msg += "|---------|-----------|-------------|--------|\n"
                 for ref in references:
-                    status = "✅ Paid" if ref["fully_paid"] else f"⏳ {ref['outstanding']} remaining"
+                    status = ("✅ Paid" if ref["fully_paid"] else
+                              "—" if ref.get("readable") is False else f"⏳ {ref['outstanding']} remaining")
                     msg += (
                         f"| {ref['invoice_link']} | {ref['allocated_amount']} | "
                         f"{ref['outstanding']} | {status} |\n"
@@ -861,6 +907,8 @@ class PaymentAgent:
                          "currency", "posting_date", "due_date"],
                 order_by="due_date asc",
                 limit=limit)
+            # TASKS-501 G5: only the invoices the author may read
+            invoices = [inv for inv in invoices if chat_guard.may("Sales Invoice", "read", inv.name)]
 
             if not invoices:
                 msg = "✅ No outstanding invoices found."
@@ -895,8 +943,7 @@ class PaymentAgent:
     def get_payment_status(self, pe_name: str) -> Dict:
         """Get detailed status of a Payment Entry."""
         try:
-            chat_guard.require("Payment Entry", "read", pe_name)  # TASKS-501 A4
-            pe = frappe.get_doc("Payment Entry", pe_name)
+            pe = _read_doc("Payment Entry", pe_name)  # TASKS-501 A4, G5: read right first
 
             status_text = "Draft" if pe.docstatus == 0 else ("Submitted" if pe.docstatus == 1 else "Cancelled")
 
