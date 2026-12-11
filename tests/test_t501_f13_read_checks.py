@@ -115,3 +115,12 @@ def test_follow_up_bare_message_shows_nothing_unreadable(w):
         for text in (f"{SO} status", f"{SO} next", f"{SO} diagnose", SO, f"!create work orders from {SO}"):
             out = SalesOrderFollowupAgent(AUTHOR).process_command(text)
             assert SECRET not in str(out) and "To Deliver and Bill" not in str(out), text
+
+
+def test_read_doc_answers_a_missing_document_with_the_refusal(w, monkeypatch):
+    # the right is granted, the load finds nothing: the same sentence, not the
+    # framework's "not found" text
+    monkeypatch.setattr(_cg(), "may", lambda *a, **k: True)
+    with pytest.raises(_cg().ChatRefused) as refused:
+        _cg().read_doc("Sales Order", "SO-00404")
+    assert str(refused.value) == _cg().sentence("Sales Order", "read")
