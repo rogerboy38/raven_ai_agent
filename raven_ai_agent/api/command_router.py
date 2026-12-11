@@ -215,8 +215,11 @@ class CommandRouterMixin:
                 f"validar una nota de entrega (sale inventario), crear una factura (borrador).",
                 [("Quotation", "read", qtn), ("Quotation", "submit", qtn),
                  ("Sales Order", "create", None), ("Sales Order", "submit", None),
+                 ("Work Order", "create", None), ("BOM", "read", None),
                  ("Delivery Note", "create", None), ("Delivery Note", "submit", None),
                  ("Sales Invoice", "create", None)],
+                # TASKS-501 F9: every step's right (the Work Orders and the
+                # BOMs they read included) before step 1
                 lambda: complete_workflow_to_invoice(qtn, dry_run=False))
 
         # Workflow status (read)
