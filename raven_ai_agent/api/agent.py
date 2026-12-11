@@ -513,6 +513,13 @@ def _raven_bot(name: str):
         return None
 
 
+def typed_route(plain_text: str) -> str:
+    """TASKS-501 F4: the V1 chat route of a message: every agent handle it
+    mentions (sorted, joined), e.g. ``v1:ai`` or ``v1:iot``; ``v1:-`` none."""
+    handles = sorted({h for h in _START_MENTIONS + _BOT_MENTIONS if _mentions(plain_text, h)})
+    return "v1:" + ("+".join(handles) or "-")
+
+
 def addressed_bot_name(plain_text: str):
     """TASKS-493 A7: the Raven Bot a message addressed, by its mentions only
     (no settings read), in the order of the routing below: @ai, the named
@@ -1000,7 +1007,10 @@ def handle_raven_message_internal(doc=None, method=None):
         # A bare confirmation replays the one pending command of this author,
         # channel and route (the addressed bot), as its canonical command
         # with the confirm prefix; with none, it says so and does nothing.
-        route = reply_bot or "-"
+        # TASKS-501 F4: the route is the handle(s) the author typed, not the
+        # bot that replies (@ai and @iot both reply as iot_sensor_bot), so
+        # "@iot confirm" cannot confirm a plan queued by "@ai …".
+        route = typed_route(plain_text)
         scope = chat_guard.chat_scope(user, doc.channel_id, route, bot=bot_name)
         result = None
         if chat_guard.is_bare_confirm(query):
