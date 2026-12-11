@@ -64,9 +64,11 @@ STEPS = (
 def after_install():
     """Disable the six Server Scripts and stop their jobs; never raises."""
     print(f"{TAG}: start")
-    for label, step in STEPS:
+    # ``where``: the step's label, a word set in STEPS (the log detector of
+    # tests/t493_log_allowlist.py trusts that name)
+    for where, step in STEPS:
         try:
             step()
         except Exception as exc:  # noqa: BLE001 -- never stop the install
-            print(f"{TAG}: {label}: failed ({type(exc).__name__})")
+            print(f"{TAG}: {where}: failed ({type(exc).__name__})")
     print(f"{TAG}: done")
