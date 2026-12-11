@@ -513,10 +513,25 @@ def _raven_bot(name: str):
         return None
 
 
+# TASKS-501 G7: handles that are aliases of one agent share one route (the
+# routing below sends each group to the same agent). Every other handle is
+# its own route: @ai, @payment, @sales_order_bot, @sales_order_follow_up,
+# @rnd_bot, @executive. @ai and @iot stay apart (F4), though both reply as
+# iot_sensor_bot.
+HANDLE_ROUTE = {
+    "iot_sensor_bot": "iot",        # @iot = @iot_sensor_bot
+    "mfg": "manufacturing",         # @mfg = @manufacturing
+    "orchestrator": "workflow",     # @workflow = @orchestrator = @pipeline
+    "pipeline": "workflow",
+}
+
+
 def typed_route(plain_text: str) -> str:
     """TASKS-501 F4: the V1 chat route of a message: every agent handle it
-    mentions (sorted, joined), e.g. ``v1:ai`` or ``v1:iot``; ``v1:-`` none."""
-    handles = sorted({h for h in _START_MENTIONS + _BOT_MENTIONS if _mentions(plain_text, h)})
+    mentions (sorted, joined), e.g. ``v1:ai`` or ``v1:iot``; ``v1:-`` none.
+    G7: an alias counts as its agent's handle (``HANDLE_ROUTE``)."""
+    handles = sorted({HANDLE_ROUTE.get(h, h) for h in _START_MENTIONS + _BOT_MENTIONS
+                      if _mentions(plain_text, h)})
     return "v1:" + ("+".join(handles) or "-")
 
 

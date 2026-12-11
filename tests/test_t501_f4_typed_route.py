@@ -30,7 +30,7 @@ def test_ai_and_iot_are_two_routes():
 
     assert typed_route("@ai submit wo MFG-WO-1") == typed_route("@ai confirm") == "v1:ai"
     assert typed_route("@iot confirm") == "v1:iot" != typed_route("@ai confirm")
-    assert typed_route("@mfg confirm") != typed_route("@manufacturing confirm")
+    assert typed_route("@iot_sensor_bot confirm") != typed_route("@ai confirm")  # G7: aliases share one
 
 
 def test_iot_confirm_does_not_confirm_an_ai_plan(w, monkeypatch):
