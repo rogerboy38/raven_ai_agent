@@ -80,6 +80,12 @@ INTENTS: List[Tuple[str, str, str]] = [
 ]
 
 
+# TASKS-501 F15: the answer to a move with an unknown status
+STAGE_USAGE = (
+    "Unknown status '{stage}'. Usage: `move <Opportunity> to <status>`, status one of: {valid}. / "
+    "Estado desconocido '{stage}'. Uso: `move <Oportunidad> to <estado>`, estado entre: {valid}."
+)
+
 class CRMAgentSkill(SkillBase):
     """Agentic CRM skill — humans supervise agents.
 
@@ -239,6 +245,14 @@ class CRMAgentSkill(SkillBase):
         new_stage = match.group(2).strip().rstrip(".")
         # S5: strip trailing politeness words / extra clauses.
         new_stage = self._STAGE_TRAIL_RE.sub("", new_stage).strip()
+        # TASKS-501 F15: the status is checked at plan time; an unknown one
+        # answers the usage and no plan is stored
+        status = opportunities.normalize_status(new_stage)
+        if status is None:
+            return {"response": STAGE_USAGE.format(
+                stage=new_stage, valid=", ".join(sorted(opportunities._valid_statuses()))),
+                "data": {"ok": False}}
+        new_stage = status
         # TASKS-501 A3+A4: write on that Opportunity first, as the REST twin
         # (missing and refused alike), then the shared confirmation
         # (chat_guard): the plan, and the move only on ``!`` or ``confirm``

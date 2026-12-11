@@ -135,24 +135,32 @@ def move_stage(name: str, status: str) -> Dict:
     return move_stage_internal(name, status)
 
 
+_STATUS_ALIASES = {
+    "Quote": "Quotation",
+    "Cotización": "Quotation",
+    "Cotizacion": "Quotation",
+    "Ganado": "Converted",
+    "Won": "Converted",
+    "Perdido": "Lost",
+}
+
+
+def normalize_status(status) -> Optional[str]:
+    """TASKS-501 F15: the Opportunity status a user's word names (title
+    case, a few aliases), or None when it is not a valid status."""
+    if not isinstance(status, str) or not status.strip():
+        return None
+    status_clean = status.strip().title()
+    status_clean = _STATUS_ALIASES.get(status_clean, status_clean)
+    return status_clean if status_clean in _valid_statuses() else None
+
+
 def move_stage_internal(name: str, status: str) -> Dict:
     """Move opportunity to a new status (ERPNext stage)."""
-    status_clean = status.strip().title()
-    # Normalize a few common aliases
-    aliases = {
-        "Quote": "Quotation",
-        "Cotización": "Quotation",
-        "Cotizacion": "Quotation",
-        "Ganado": "Converted",
-        "Won": "Converted",
-        "Perdido": "Lost",
-    }
-    status_clean = aliases.get(status_clean, status_clean)
-
-    valid = _valid_statuses()
-    if status_clean not in valid:
+    status_clean = normalize_status(status)
+    if status_clean is None:
         return {"ok": False,
-                "error": f"Unknown status '{status}'. Valid: {sorted(valid)}"}
+                "error": f"Unknown status '{status}'. Valid: {sorted(_valid_statuses())}"}
     if chat_guard.current() is not None:  # TASKS-501 A3+A4: chat writes confirmed
         chat_guard.guard("Opportunity", "write", name)
     try:
