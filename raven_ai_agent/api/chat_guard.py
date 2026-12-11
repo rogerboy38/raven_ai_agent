@@ -303,6 +303,22 @@ def store(command: str, args: dict, canonical: str) -> bool:
         return False
 
 
+def superseded() -> bool:
+    """TASKS-501 H6: True when this scope's last ``store`` kept no plan
+    because the author's message was superseded (G4/H5)."""
+    scope = current()
+    return bool(scope is not None and scope.superseded)
+
+
+def after_store(stored: bool) -> str:
+    """TASKS-501 H6: the line a direct ``store`` caller shows under its plan:
+    SUPERSEDED when the plan was not kept for that reason, else the confirm
+    hint (as ``gate``)."""
+    if not stored and superseded():
+        return SUPERSEDED
+    return CONFIRM_HINT.format(minutes=PENDING_TTL // 60)
+
+
 def note_message(user, channel, message_name) -> None:
     """The Raven Message hook, before anything else: ``message_name`` is now
     this author's latest message in this channel (TASKS-501 G4)."""

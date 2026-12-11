@@ -177,9 +177,11 @@ class BOMAgentSkill(SkillBase):
                          f"no se creó nada._ Execute with `@ai !{request_text}`")
                 body += "\n\n" + PIPELINE_WRITES
                 # TASKS-501 A4: the same confirmation as every chat write
-                if self._pipeline_rights_held(request_text, writes=True) and chat_guard.store(
-                        "bom_creator_from_tds", {"request": request_text}, request_text):
-                    body += "\n\n" + chat_guard.CONFIRM_HINT.format(minutes=chat_guard.PENDING_TTL // 60)
+                if self._pipeline_rights_held(request_text, writes=True):
+                    stored = chat_guard.store("bom_creator_from_tds", {"request": request_text}, request_text)
+                    if stored or chat_guard.superseded():
+                        # TASKS-501 H6: SUPERSEDED when the plan was not kept
+                        body += "\n\n" + chat_guard.after_store(stored)
                 return self._reply(body)
             # Principle 1 — HONESTY: trust rows, not labels (#79). Verify.
             verified, name = self._verify_created(result, request_text)

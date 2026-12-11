@@ -160,6 +160,11 @@ class MigrationFixerSkill(SkillBase):
             text = executor.execute_stage(
                 folio, parsed["stage"], execute=parsed["execute"],
                 date_policy=parsed["date_policy"])
+            if not parsed["execute"]:
+                from raven_ai_agent.api import chat_guard
+
+                if chat_guard.superseded():  # TASKS-501 H6: the plan was not kept
+                    text += "\n\n" + chat_guard.SUPERSEDED
             return self._reply(text)
         # no stage -> full-chain plan: census + next-gap pointer (read-only)
         from raven_ai_agent.skills.migration_fixer import census
@@ -241,6 +246,7 @@ class MigrationFixerSkill(SkillBase):
             result = self.fixer.fix_quotation(folio, dry_run=not confirm)
             if not confirm and chat_guard.current() is not None and result.get("changes"):
                 chat_guard.store("fix_folio", {"folio": folio}, f"fix folio {folio}")
+            not_kept = not confirm and chat_guard.superseded()  # TASKS-501 H6
             if result.get("error"):
                 return self._reply(f"❌ **Error:** {result['error']}", confidence=0.9)
             if not result.get("changes"):
@@ -249,6 +255,9 @@ class MigrationFixerSkill(SkillBase):
                 f"  - `{c['field']}`: '{c['old']}' → '{c['new']}'" for c in result["changes"])
             if result.get("applied"):
                 return self._reply(f"✅ **Fixed folio {folio}:**\n{changes_text}", data=result)
+            if not_kept:
+                return self._reply(
+                    f"🔍 **Preview for folio {folio}:**\n{changes_text}\n\n{chat_guard.SUPERSEDED}", data=result)
             return self._reply(
                 f"🔍 **Preview for folio {folio}:**\n{changes_text}\n\n"
                 f"*Reply `confirm` / `confirmar` (or `!fix folio {folio}`) to apply*", data=result)

@@ -268,8 +268,8 @@ class CommandRouterMixin:
                     continue
                 if isinstance(result, dict) and result.get("requires_confirmation") and scope is not None:
                     canonical = re.sub(r"\s+", " ", query).strip()
-                    chat_guard.store("handler", {"handler": name}, canonical)
-                    hint = chat_guard.CONFIRM_HINT.format(minutes=chat_guard.PENDING_TTL // 60)
+                    stored = chat_guard.store("handler", {"handler": name}, canonical)
+                    hint = chat_guard.after_store(stored)  # TASKS-501 H6: SUPERSEDED when not kept
                     result = dict(result)
                     result["preview"] = f"{result.get('preview', '')}\n\n{hint}"
                 return result
