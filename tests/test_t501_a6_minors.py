@@ -375,3 +375,18 @@ def test_the_operator_tools_comment_says_what_imports_them():
     }
     for rel in imported:
         assert os.path.basename(rel)[:-3] in src
+
+
+def test_budget_spent_over_a_timeout_is_still_not_retried():
+    """The whole chain is read: a BudgetSpent raised from a timeout is not
+    a timeout to retry."""
+    from raven_ai_agent.api import retry
+
+    try:
+        try:
+            raise TimeoutError("first")
+        except TimeoutError as inner:
+            raise retry.BudgetSpent("spent") from inner
+    except retry.BudgetSpent as exc:
+        assert retry.is_retryable(exc) is False
+        assert retry.classify_cause(exc) == "budget"
