@@ -331,8 +331,10 @@ class TaskValidator:
                     "error": "**Usage:** `@ai create payment for ACC-SINV-2026-00009`"
                 }
 
-        # Fallback to scanner for other commands
-        result = self.scanner.handle(query)
+        # Fallback to scanner for other commands. TASKS-501 F5: the confirm
+        # prefix taken off above goes back on, so a scanner fix the author
+        # confirmed (``!apply fix …`` or its replay) can be applied.
+        result = self.scanner.handle((chat_guard.CONFIRM_PREFIX if party_confirmed else "") + query)
         if isinstance(result, dict):
             return result
         return {"success": True, "response": str(result)}
