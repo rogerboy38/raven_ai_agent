@@ -331,9 +331,9 @@ def after_store(stored: bool) -> str:
     return CONFIRM_HINT.format(minutes=PENDING_TTL // 60)
 
 
-def failure_reply(sentence: str, where: str, exc: BaseException = None) -> str:
+def failure_reply(sentence: str, route: str, exc: BaseException = None) -> str:
     """TASKS-501 J1: ``sentence`` (COMMAND_FAILED or COMMAND_STOPPED) with a
-    new ref, and one Error Log row holding the place, the exception class
+    new ref, and one Error Log row holding the route, the exception class
     and the ref only (no exception text, no trace of the message)."""
     import uuid
 
@@ -341,10 +341,9 @@ def failure_reply(sentence: str, where: str, exc: BaseException = None) -> str:
     try:
         from raven_ai_agent.api import error_rows
 
-        lines = [f"where: {where}", f"ref: {ref}"]
-        if exc is not None:
-            lines.insert(1, f"exception: {type(exc).__name__}")
-        error_rows.log_error(title="Raven AI Agent chat command", message="\n".join(lines))
+        error_rows.log_error(
+            title="Raven AI Agent chat command",
+            message=f"route: {route}\nexception: {type(exc).__name__ if exc is not None else '-'}\nref: {ref}")
     except Exception:
         pass
     return sentence.format(ref=ref)
