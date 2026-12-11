@@ -104,13 +104,19 @@ def test_outside_frappe_nothing_is_off(monkeypatch):
     assert framework.disabled_skill_codes() == set()
 
 
-def test_the_v2_router_skips_a_skill_off_in_the_other_spelling(reg, monkeypatch):
+@pytest.mark.parametrize(
+    "registered,row",
+    [("migration-fixer", "migration_fixer"), ("migration_fixer", "migration-fixer")],
+)
+def test_the_v2_router_skips_a_skill_off_in_the_other_spelling(
+    reg, monkeypatch, registered, row
+):
     import types
 
     from raven_ai_agent.skills import framework
 
     class Mf(framework.SkillBase):
-        name = "migration-fixer"
+        name = registered
         triggers = ["zebra"]
         patterns = []
 
@@ -118,12 +124,12 @@ def test_the_v2_router_skips_a_skill_off_in_the_other_spelling(reg, monkeypatch)
             return {"handled": True, "response": "x"}
 
     router = framework.SkillRouter.__new__(framework.SkillRouter)
-    router.registry = types.SimpleNamespace(get_all=lambda: {"migration-fixer": Mf})
+    router.registry = types.SimpleNamespace(get_all=lambda: {registered: Mf})
     router._skill_instances = {}
     router._learner = types.SimpleNamespace(get_confidence_boost=lambda q, n: 0.0)
     monkeypatch.setattr(router, "_get_or_create_skill", lambda n: Mf())
-    assert [m[0] for m in router._find_matches("zebra")] == ["migration-fixer"]
-    reg.append(("migration_fixer", 0))
+    assert [m[0] for m in router._find_matches("zebra")] == [registered]
+    reg.append((row, 0))
     assert router._find_matches("zebra") == []
 
 
