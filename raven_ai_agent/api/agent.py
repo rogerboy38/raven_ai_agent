@@ -803,6 +803,19 @@ def handle_raven_message_internal(doc=None, method=None):
                 except Exception:
                     # Continue with normal routing if scanner fails
                     pass
+            # TASKS-501 H4: a confirmation taken for a pre-processor plan
+            # whose skill did not handle it (switched off since, or it
+            # failed) is answered "nothing done" and never reaches the main
+            # router.
+            if _pre_route is not None:
+                frappe.get_doc({
+                    "doctype": "Raven Message",
+                    "channel_id": doc.channel_id,
+                    "text": chat_guard.NOTHING_DONE,
+                    "message_type": "Text",
+                    "is_bot_message": 1
+                }).insert(ignore_permissions=True)
+                return
         # ==================== END PRE-PROCESSOR ====================
 
         # Check for @ai trigger (now on plain text) — route to correct agent by intent

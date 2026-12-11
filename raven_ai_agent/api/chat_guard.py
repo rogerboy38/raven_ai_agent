@@ -80,6 +80,13 @@ NOTHING_TO_CONFIRM = (
     "Nothing to confirm: no command of yours is waiting here. / "
     "No hay nada que confirmar: no tiene ningún comando pendiente aquí."
 )
+# TASKS-501 H4: a confirmation taken for a step that then could not run
+NOTHING_DONE = (
+    "Nothing was done: the step this confirmation was for could not run now "
+    "(it is switched off or it failed). Send the command again. / No se hizo "
+    "nada: el paso que confirmó no pudo ejecutarse ahora (está desactivado o "
+    "falló). Envíe el comando de nuevo."
+)
 SUPERSEDED = (
     "Nothing has been changed, and this plan was not kept: you sent another "
     "message here after this command. Send the command again to plan it. / "
