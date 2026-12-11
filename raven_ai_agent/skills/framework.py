@@ -29,6 +29,61 @@ from pathlib import Path
 
 
 # ===========================================
+# Matching (TASKS-502 A7.1)
+# ===========================================
+
+# TASKS-502 A7.1: a trigger matches a whole word (or whole words, for a
+# trigger of several), never a fragment of another word: "movement" does not
+# match "movements", "pir" not "expiry", "detect" not "detected". A skill
+# lists its own plural and Spanish forms. A regex pattern is searched the
+# same way: it may not start or end inside a word.
+_WORD_START = r"(?<!\w)"
+_WORD_END = r"(?!\w)"
+
+
+def trigger_regex(trigger: str):
+    """The whole-word regex of one trigger (its words joined by spaces or
+    hyphens, case ignored)."""
+    words = [re.escape(w) for w in re.split(r"[\s]+", (trigger or "").strip().lower()) if w]
+    if not words:
+        return None
+    return re.compile(_WORD_START + r"[\s\-]+".join(words) + _WORD_END, re.IGNORECASE)
+
+
+def word_search(pattern: str, text: str):
+    """``re.search`` of a skill pattern that may neither start nor end inside
+    a word."""
+    try:
+        return re.search(_WORD_START + "(?:" + pattern + ")" + _WORD_END, text or "", re.IGNORECASE)
+    except re.error:
+        return None
+
+
+# TASKS-502 A7.1: the sentence names a document, an item, a lot or an order:
+# a document-shaped id (``SO-00752``, ``SAL-QTN-2024-00783``, ``MFG-WO-0001``,
+# ``COA-26-0011``) or one of these words. Then one trigger word of a skill is
+# not enough: the skill needs one of its patterns, or two different trigger
+# words of its own.
+_DOC_ID = re.compile(r"(?<![\w-])[A-Za-z]{2,}(?:-[A-Za-z]{2,})*-\d{2,}")
+_DOC_WORDS = re.compile(
+    _WORD_START
+    + r"(?:items?|art[ií]culos?|productos?|lots?|lotes?|orders?|[oó]rdenes|orden|pedidos?"
+    r"|stock|inventarios?|inventory|batch(?:es)?|expir\w*|caducidad|caduca\w*"
+    r"|invoices?|facturas?|boms?)"
+    + _WORD_END,
+    re.IGNORECASE,
+)
+
+
+def names_a_document(text: str) -> bool:
+    return bool(_DOC_ID.search(text or "") or _DOC_WORDS.search(text or ""))
+
+
+TRIGGER_SCORE = 0.8
+PATTERN_SCORE = 0.9
+
+
+# ===========================================
 # Skill Base Class
 # ===========================================
 
@@ -87,22 +142,34 @@ class SkillBase(ABC):
         Returns:
             (can_handle: bool, confidence: float)
         """
-        query_lower = query.lower()
-        
-        # R3: return the BEST score, not the first hit. Previously a broad
-        # trigger (0.8) returned before precise patterns (0.9) were checked,
-        # so e.g. data-quality-scanner's "validate SO-…" pattern could never
-        # outrank its own bare "validate" trigger in dispatcher ranking.
+        # R3: return the BEST score, not the first hit.
+        # TASKS-502 A7.1: whole words only (``trigger_regex``,
+        # ``word_search``); a sentence that names a document, an item, a lot
+        # or an order needs a pattern or two different trigger words.
+        text = query or ""
         best = 0.0
-        for trigger in self.triggers:
-            if trigger.lower() in query_lower:
-                best = 0.8
-                break
-        for pattern in self.patterns:
-            if re.search(pattern, query_lower, re.IGNORECASE):
-                best = max(best, 0.9)
-                break
+        if any(word_search(p, text) for p in (self.patterns or [])):
+            best = PATTERN_SCORE
+        hits = self.trigger_hits(text)
+        if hits and (len(hits) >= 2 or not names_a_document(text)):
+            best = max(best, TRIGGER_SCORE)
         return (best > 0.0), best
+
+    def trigger_hits(self, query: str) -> List[str]:
+        """TASKS-502 A7.1: the triggers found as whole words, one per place
+        in the text (a trigger found inside the span of a longer one, like
+        "sensor" in "sensor status", is not counted again)."""
+        spans = []
+        for trigger in self.triggers or []:
+            rx = trigger_regex(trigger)
+            m = rx.search(query or "") if rx else None
+            if m:
+                spans.append((m.start(), m.end(), trigger))
+        kept = [
+            s for s in spans
+            if not any(o is not s and o[0] <= s[0] and s[1] <= o[1] and (o[1] - o[0]) > (s[1] - s[0]) for o in spans)
+        ]
+        return sorted({s[2] for s in kept})
     
     def get_help(self) -> str:
         """Return help text for this skill"""
@@ -326,6 +393,7 @@ class SkillRouter:
         self.agent = agent
         self._skill_instances: Dict[str, SkillBase] = {}
         self._learner = SkillLearner()
+        self.declined: List[str] = []
     
     def _get_or_create_skill(self, name: str) -> Optional[SkillBase]:
         """Get or create a skill instance"""
@@ -335,9 +403,12 @@ class SkillRouter:
                 self._skill_instances[name] = instance
         return self._skill_instances.get(name)
     
-    def route(self, query: str, context: Dict = None) -> Optional[Dict]:
+    def route(self, query: str, context: Dict = None, min_confidence: float = 0.0) -> Optional[Dict]:
         """
         Route a query to the best matching skill.
+
+        TASKS-502 A7.1: ``min_confidence``, when given, is a bar: a match
+        scoring below it is not offered.
         
         Returns:
             {
@@ -347,8 +418,9 @@ class SkillRouter:
                 "handled": bool
             }
         """
+        self.declined = []  # TASKS-502 A7.1: skills offered that declined
         # Get all skill matches with confidence
-        matches = self._find_matches(query)
+        matches = [m for m in self._find_matches(query) if m[1] >= min_confidence]
         
         if not matches:
             return None
@@ -364,6 +436,10 @@ class SkillRouter:
             
             try:
                 result = skill.handle(query, context)
+                if not (result and result.get("handled")):
+                    # TASKS-502 A7.1: offered and declined, recorded (no text)
+                    self.declined.append(skill_name)
+                    _note_declined(skill_name)
                 
                 if result and result.get("handled"):
                     # Record successful match for learning
@@ -380,6 +456,8 @@ class SkillRouter:
             except Exception as e:
                 app_logger().error(f"[SkillRouter] Error in skill {skill_name}: {type(e).__name__}")
                 skill.record_usage(success=False)
+                self.declined.append(skill_name)  # TASKS-502 A7.1
+                _note_declined(skill_name)
         
         return None
     
@@ -463,6 +541,17 @@ class SkillRouter:
                 lines.append(skill.get_help())
         
         return "\n".join(lines)
+
+
+def _note_declined(skill_name: str) -> None:
+    """TASKS-502 A7.1: the episode's trace (``api/route_trace.py``) gets
+    "offered, declined" for this skill; never raises."""
+    try:
+        from raven_ai_agent.api import route_trace
+
+        route_trace.note_declined(skill_name)
+    except Exception:
+        pass
 
 
 # ===========================================

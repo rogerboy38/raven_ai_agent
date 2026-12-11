@@ -44,11 +44,7 @@ class {class_name}(SkillBase):
     name = "{name}"
     description = "{description}"
     triggers = {triggers}
-    
-    def can_handle(self, query: str):
-        query_lower = query.lower()
-        hit = any(t in query_lower for t in self.triggers)
-        return (hit, 0.8 if hit else 0.0)
+    # TASKS-502 A7.1: SkillBase.can_handle matches whole words
     
     def execute(self, query: str, context: dict = None) -> dict:
         return {{
@@ -85,14 +81,15 @@ class SkillCreatorSkill(SkillBase):
         super().__init__(agent)
         self.skills_dir = Path(__file__).parent.parent
     
-    def can_handle(self, query: str):
-        query_lower = query.lower()
-        hit = any(t in query_lower for t in self.triggers)
-        return (hit, 0.8 if hit else 0.0)
+    # TASKS-502 A7.1: no ``can_handle`` of its own; SkillBase's matches
+    # whole words ("recreate skill" is not "create skill").
     
     def handle(self, query: str, context: dict = None) -> dict:
         """Handle skill creation requests."""
-        if not self.can_handle(query):
+        # TASKS-502 A7.1: ``can_handle`` returns (bool, score); the old test
+        # of the tuple's truth never declined
+        matched, _score = self.can_handle(query)
+        if not matched:
             return None
         return self._execute(query, context)
     

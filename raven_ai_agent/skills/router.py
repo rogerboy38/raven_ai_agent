@@ -4,10 +4,15 @@ Skill Router for Raven AI Agent
 Routes incoming messages to appropriate skills based on triggers and patterns.
 """
 
-import re
 import frappe
 from raven_ai_agent.api.app_log import app_logger  # TASKS-490 A1
 from typing import Dict, List, Optional, Any
+
+from raven_ai_agent.skills.framework import (  # TASKS-502 A7.1
+    names_a_document,
+    trigger_regex,
+    word_search,
+)
 
 
 class SkillRouter:
@@ -55,25 +60,12 @@ class SkillRouter:
             Response dict from the handling skill, or None if no match
         """
         context = context or {}
-        query_lower = query.lower()
         
         # Find matching skills
         matches = []
         
         for skill in self.skills.values():
-            score = 0
-            
-            # Check triggers
-            for trigger in skill.triggers:
-                if trigger.lower() in query_lower:
-                    score += 10
-            
-            # Check patterns
-            if hasattr(skill, 'patterns'):
-                for pattern in skill.patterns:
-                    if re.search(pattern, query, re.IGNORECASE):
-                        score += 20
-            
+            score = _score(skill, query)
             if score > 0:
                 matches.append((skill, score))
         
@@ -101,16 +93,20 @@ class SkillRouter:
     
     def can_handle(self, query: str) -> bool:
         """Check if any skill can handle this query."""
-        query_lower = query.lower()
-        
-        for skill in self.skills.values():
-            for trigger in skill.triggers:
-                if trigger.lower() in query_lower:
-                    return True
-            
-            if hasattr(skill, 'patterns'):
-                for pattern in skill.patterns:
-                    if re.search(pattern, query, re.IGNORECASE):
-                        return True
-        
-        return False
+        return any(_score(skill, query) > 0 for skill in self.skills.values())
+
+
+def _score(skill, query: str) -> int:
+    """The V1 score: +10 per trigger and +20 per pattern found.
+    TASKS-502 A7.1: the V2 rules apply here too: whole words, and a
+    sentence that names a document, an item, a lot or an order needs a
+    pattern or two different trigger words of the skill."""
+    patterns = sum(1 for p in (getattr(skill, "patterns", None) or []) if word_search(p, query))
+    hits = (
+        skill.trigger_hits(query)
+        if hasattr(skill, "trigger_hits")
+        else [t for t in (skill.triggers or []) if (rx := trigger_regex(t)) and rx.search(query or "")]
+    )
+    if not patterns and len(hits) < 2 and names_a_document(query):
+        return 0
+    return 10 * len(hits) + 20 * patterns

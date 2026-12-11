@@ -12,6 +12,7 @@ Phase R1 of the "raven smarter" remake (see RAVEN_SMARTER_REVIEW.md):
 Enabled per-site via AI Agent Settings.agent_pipeline_v2_enabled.
 """
 
+import contextlib
 import time
 import uuid
 
@@ -151,16 +152,21 @@ def _query_of(message_name: str) -> str:
     return _ai_query(_message_plain_text(text))
 
 
-def audit_text(query_len, exc=None, ref=None, where=None) -> str:
+def audit_text(query_len, exc=None, ref=None, where=None, trace_lines=None) -> str:
     """TASKS-493 A3: the ``error_text`` of a V2 audit row, as the @iot row
     keeps it: the length of the question, the exception class, the ref. No
-    question, no exception text."""
+    question, no exception text.
+
+    TASKS-502 A7.1 / A7.4: then the episode's trace (``route_trace.lines``):
+    each skill offered that declined, each failed provider attempt with its
+    cause word, the provider that answered and the number of calls."""
     lines = [f"length: {query_len if isinstance(query_len, int) else '-'}"]
     if exc is not None:
         lines.append(f"exception: {type(exc).__name__}")
     if where:
         lines.append(f"field: {where}")
     lines.append(f"ref: {ref}")
+    lines += list(trace_lines or [])
     return "\n".join(lines)
 
 
@@ -182,7 +188,7 @@ def process_command(
     TASKS-493 A3: a job queued by this code has no ``query``: the text is
     read again from the Raven Message. A job queued before the deploy still
     carries ``query`` and runs with it."""
-    from raven_ai_agent.api import ai_settings, dispatcher
+    from raven_ai_agent.api import ai_settings, dispatcher, route_trace
 
     # TASKS-472 E.2: the switch is read again when the job runs. A job
     # enqueued before the agent was switched off routes nothing, calls no
@@ -204,6 +210,9 @@ def process_command(
     started = time.monotonic()
     status, intent, skill, error_text, response = "Failed", None, None, None, None
     query_len = len(query) if isinstance(query, str) else None
+    # TASKS-502 A7.1 / A7.4: the trace of this message, for its audit row
+    trace_scope = contextlib.ExitStack()
+    trace = trace_scope.enter_context(route_trace.trace())
 
     try:
         if settings_failure is not None:
@@ -261,6 +270,8 @@ def process_command(
         except Exception:
             pass
 
+    trace_lines = route_trace.lines(trace)
+    trace_scope.close()
     latency_ms = int((time.monotonic() - started) * 1000)
 
     try:
@@ -284,7 +295,9 @@ def process_command(
             # TASKS-493 A3: no question text (raw_input stays empty); length,
             # class and ref, as the @iot row
             "latency_ms": latency_ms,
-            "error_text": error_text or audit_text(query_len, None, request_id),
+            # TASKS-502 A7.1 / A7.4: then the trace's lines (no text)
+            "error_text": (error_text or audit_text(query_len, None, request_id))
+            + "".join("\n" + line for line in trace_lines),
             "reference_doctype": "Raven Message",
             "reference_name": message_name,
         }

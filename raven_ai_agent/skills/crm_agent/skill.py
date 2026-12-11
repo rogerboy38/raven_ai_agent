@@ -26,7 +26,7 @@ from raven_ai_agent.skills.framework import SkillBase
 INTENTS: List[Tuple[str, str, str]] = [
     # --- pipeline / digest ---------------------------------------------------
     ("pipeline_digest",
-     r"(?:morning\s+brief|daily\s+digest|pipeline\s+(?:summary|digest|status|report)|resumen\s+(?:de\s+hoy|del\s+d[ií]a))",
+     r"(?:morning\s+brief(?:ing)?|daily\s+digest|pipeline\s+(?:summary|digest|status|report)|resumen\s+(?:de\s+hoy|del\s+d[ií]a))",
      "_handle_pipeline_digest"),
     ("pipeline_list",
      r"(?:show|list|view)\s+(?:my\s+)?(?:pipeline|leads|opportunities|deals)",

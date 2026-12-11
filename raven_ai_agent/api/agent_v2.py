@@ -17,6 +17,7 @@ from raven_ai_agent.utils.cost_monitor import CostMonitor
 
 # Import the skill system
 from raven_ai_agent.skills import get_router, list_available_skills
+from raven_ai_agent.skills.framework import TRIGGER_SCORE  # TASKS-502 A7.1
 from raven_ai_agent.api import retry  # TASKS-490 review 4
 
 # Import the Agentic Design Patterns intelligence layer (opt-in)
@@ -310,7 +311,12 @@ class RaymondLucyAgentV2:
             }
         
         # TRY SKILLS FIRST - Route to specialized skills
-        skill_result = self.skill_router.route(query, context={"user": self.user})
+        # TASKS-502 A7.1: the bar is the trigger score; a skill reaches it
+        # only under the word rule (whole words; a sentence naming a
+        # document needs a pattern or two trigger words)
+        skill_result = self.skill_router.route(
+            query, context={"user": self.user}, min_confidence=TRIGGER_SCORE
+        )
         if skill_result and skill_result.get("handled"):
             skill_name = skill_result.get("skill") or "skill"
             return {

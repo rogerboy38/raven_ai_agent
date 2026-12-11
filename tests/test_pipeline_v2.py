@@ -293,7 +293,9 @@ class TestFrameworkRouterTolerance:
         router._learner = MagicMock()
         router._learner.get_confidence_boost.return_value = 0.0
 
-        matches = router._find_matches("please validate coa-26-0010")
+        # TASKS-502 A7.1: no document id here; one trigger word does not
+        # answer a sentence that names a document
+        matches = router._find_matches("please validate coa")
         names = [m[0] for m in matches]
         assert "good" in names          # tuple-contract skill matched
         assert "boom" not in names      # exploding skill skipped, no crash
