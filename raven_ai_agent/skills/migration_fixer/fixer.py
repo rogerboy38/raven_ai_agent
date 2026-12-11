@@ -9,6 +9,7 @@ Folio Ranges:
 - 2025: 00980 - 01160
 """
 
+from raven_ai_agent.api import chat_guard  # TASKS-501 F7
 import frappe
 import json
 import os
@@ -408,8 +409,14 @@ class MigrationFixer:
                     if change["type"] == "update":
                         setattr(doc, change["field"], change["new"])
                 
+                # TASKS-501 F7: the author's write right on this Quotation
+                # (and, in chat, a confirmed command) before the save; no
+                # ignore_permissions. ignore_validate stays: migrated
+                # quotations often fail today's validation (missing taxes,
+                # terms, items' current rules), and the fix writes only the real
+                # lot, the party and the date read from the legacy record.
+                chat_guard.guard("Quotation", "write", doc)
                 doc.flags.ignore_validate = True
-                doc.flags.ignore_permissions = True
                 doc.save()
                 
                 result["applied"] = True
