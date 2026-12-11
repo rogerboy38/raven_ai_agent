@@ -12,7 +12,6 @@ DB-free; frappe is faked.
 """
 
 import os
-import sys
 from unittest.mock import MagicMock
 
 import pytest
@@ -30,11 +29,21 @@ def reg(monkeypatch):
 
     def get_all(doctype, filters=None, pluck=None, **kw):
         assert doctype == "AI Skill Registry"
-        out = [r for r in rows if not filters or all(r[1] == v for k, v in filters.items() if k == "is_active")]
+        out = [
+            r
+            for r in rows
+            if not filters
+            or all(r[1] == v for k, v in filters.items() if k == "is_active")
+        ]
         return [r[0] for r in out]
 
     monkeypatch.setattr(frappe, "get_all", get_all, raising=False)
-    monkeypatch.setattr(frappe.db, "exists", lambda dt, name: any(r[0] == name for r in rows), raising=False)
+    monkeypatch.setattr(
+        frappe.db,
+        "exists",
+        lambda dt, name: any(r[0] == name for r in rows),
+        raising=False,
+    )
     return rows
 
 
@@ -58,7 +67,9 @@ def test_the_normal_form(code, norm):
     assert norm_skill_code(code) == norm
 
 
-@pytest.mark.parametrize("spelling", ["migration_fixer", "migration-fixer", "MIGRATION_FIXER"])
+@pytest.mark.parametrize(
+    "spelling", ["migration_fixer", "migration-fixer", "MIGRATION_FIXER"]
+)
 @pytest.mark.parametrize("registered", ["migration-fixer", "migration_fixer"])
 def test_either_spelling_switches_the_skill_off(reg, spelling, registered):
     from raven_ai_agent.skills import framework
@@ -84,7 +95,12 @@ def test_outside_frappe_nothing_is_off(monkeypatch):
 
     from raven_ai_agent.skills import framework
 
-    monkeypatch.setattr(frappe, "get_all", MagicMock(side_effect=RuntimeError("no table")), raising=False)
+    monkeypatch.setattr(
+        frappe,
+        "get_all",
+        MagicMock(side_effect=RuntimeError("no table")),
+        raising=False,
+    )
     assert framework.disabled_skill_codes() == set()
 
 
@@ -135,8 +151,12 @@ def test_the_v1_router_honours_the_switch(reg):
 def test_the_v1_scanner_pre_processor_reads_the_switch():
     src = open(os.path.join(PKG, "api", "agent.py"), encoding="utf-8").read()
     i = src.index('scanner_keywords = ["scan"')
-    block = src[i : i + 1800]  # combined with TASKS-501 A2/A4: their lines come first
-    assert 'skill_switched_off(\n                "data-quality-scanner"\n            )' in block
+    # combined with TASKS-501 A2/A4: their lines come first
+    block = src[i : i + 1800]
+    assert (
+        'skill_switched_off(\n                "data-quality-scanner"\n            )'
+        in block
+    )
     assert "trigger_regex(kw).search(query)" in block
 
 
@@ -162,7 +182,9 @@ def test_sync_makes_no_second_row(reg, monkeypatch):
     import types
 
     router = framework.SkillRouter.__new__(framework.SkillRouter)
-    router.registry = types.SimpleNamespace(get_all=lambda: {"skill-creator": A, "iot_motion": B, "bom-agent": C})
+    router.registry = types.SimpleNamespace(
+        get_all=lambda: {"skill-creator": A, "iot_motion": B, "bom-agent": C}
+    )
     reg.extend([("skill_creator", 0), ("iot-motion", 1)])
     made = []
 
