@@ -265,3 +265,20 @@ def test_skill_creator_declines_what_it_does_not_match(skills, monkeypatch):
 
     assert "def can_handle" not in mod.SKILL_PY_TEMPLATE
     assert "def can_handle" not in open(mod.__file__, encoding="utf-8").read()
+
+
+def test_the_v1_score_keeps_the_document_rule(fw):
+    from raven_ai_agent.skills import router as v1
+
+    class S(fw.SkillBase):
+        name = "s-v1"
+        triggers = ["stock", "movement"]
+        patterns = ["kardex\\s+\\d+"]
+
+        def handle(self, q, c=None):
+            return None
+
+    assert v1._score(S(), "stock of item 0302") == 0
+    assert v1._score(S(), "stock movement of item 0302") == 20
+    assert v1._score(S(), "kardex 12 of item 0302") == 20
+    assert v1._score(S(), "movement today") == 10
