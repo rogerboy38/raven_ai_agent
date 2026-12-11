@@ -137,8 +137,10 @@ class TestStageMovePolitenessStrip(unittest.TestCase):
 
     def setUp(self):
         # TASKS-501 A3: the CRM switches on and the author may write
+        # (A3+A4: the right is asked through chat_guard; the move is a
+        # confirmed command here: outside a chat scope the gate lets it by)
         for target in ("raven_ai_agent.api.ai_settings.crm_off_sentence",
-                       "raven_ai_agent.api.agent_role.refusal"):
+                       "raven_ai_agent.api.chat_guard.require"):
             p = patch(target, return_value=None)
             p.start()
             self.addCleanup(p.stop)

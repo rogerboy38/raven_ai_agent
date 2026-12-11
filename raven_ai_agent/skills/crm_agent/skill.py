@@ -13,7 +13,7 @@ import re
 from typing import Dict, Optional, List, Tuple
 
 import frappe
-from raven_ai_agent.api import agent_role, ai_settings, error_rows
+from raven_ai_agent.api import agent_role, ai_settings, chat_guard, error_rows
 from raven_ai_agent.skills.framework import SkillBase
 
 
@@ -144,6 +144,16 @@ class CRMAgentSkill(SkillBase):
 
             try:
                 result = handler(query=q, match=m, context=context)
+            except chat_guard.ChatRefused as refused:
+                # TASKS-501 A3+A4: a right the author lacks (or a write not
+                # confirmed): the shared sentence, nothing written
+                return {
+                    "handled": True,
+                    "response": f"🚫 {refused}",
+                    "confidence": 0.85,
+                    "skill": self.name,
+                    "intent": intent_id,
+                }
             except Exception as e:
                 ref = ai_settings.new_ref()
                 error_rows.log_error(
@@ -229,12 +239,23 @@ class CRMAgentSkill(SkillBase):
         new_stage = match.group(2).strip().rstrip(".")
         # S5: strip trailing politeness words / extra clauses.
         new_stage = self._STAGE_TRAIL_RE.sub("", new_stage).strip()
-        # TASKS-501 A3: write on that Opportunity first, as the REST twin
-        # (missing and refused alike)
-        refused = agent_role.refusal("Opportunity", opp_id, "write")
-        if refused:
-            return {"response": f"⚠️ {refused}", "data": {"ok": False}}
-        result = opportunities.move_stage_internal(name=opp_id, status=new_stage)
+        # TASKS-501 A3+A4: write on that Opportunity first, as the REST twin
+        # (missing and refused alike), then the shared confirmation
+        # (chat_guard): the plan, and the move only on ``!`` or ``confirm``
+        confirmed, _ = chat_guard.split_confirm(query)
+        reply = chat_guard.run(
+            confirmed,
+            "crm_stage_move",
+            {"name": opp_id, "status": new_stage},
+            f"move {opp_id} to {new_stage}",
+            f"Plan: move Opportunity {opp_id} to {new_stage}. / "
+            f"Plan: mover la oportunidad {opp_id} a {new_stage}.",
+            [("Opportunity", "write", opp_id)],
+            lambda: opportunities.move_stage_internal(name=opp_id, status=new_stage),
+        )
+        if isinstance(reply, str):
+            return {"response": reply, "data": {"ok": False, "pending": True}}
+        result = reply
         return {
             "response": f"✅ Moved `{opp_id}` to **{new_stage}**." if result.get("ok")
                         else f"⚠️ {result.get('error','could not move stage')}",
@@ -252,7 +273,23 @@ class CRMAgentSkill(SkillBase):
         from raven_ai_agent.skills.crm_agent.tools import leads
         from raven_ai_agent.skills.crm_agent.tools.parsing import parse_lead_oneliner
         parsed = parse_lead_oneliner(match.group(1))
-        created = leads.create_lead_internal(**parsed)
+        # TASKS-501 A3+A4: create on Lead, then the shared confirmation
+        confirmed, _ = chat_guard.split_confirm(query)
+        arg = " ".join(match.group(1).split())
+        created = chat_guard.run(
+            confirmed,
+            "crm_create_lead",
+            {"text": arg},
+            f"new lead {arg}",
+            f"Plan: create a Lead for {parsed.get('lead_name') or '?'} "
+            f"({parsed.get('company_name') or '-'}). / "
+            f"Plan: crear un Lead para {parsed.get('lead_name') or '?'} "
+            f"({parsed.get('company_name') or '-'}).",
+            [("Lead", "create", None)],
+            lambda: leads.create_lead_internal(**parsed),
+        )
+        if isinstance(created, str):
+            return {"response": created, "data": {"ok": False, "pending": True}}
         if created.get("ok"):
             # Kick off enrichment asynchronously
             try:
@@ -277,7 +314,21 @@ class CRMAgentSkill(SkillBase):
         from raven_ai_agent.skills.crm_agent.tools import opportunities
         from raven_ai_agent.skills.crm_agent.tools.parsing import parse_opp_oneliner
         parsed = parse_opp_oneliner(match.group(1))
-        created = opportunities.create_opportunity_internal(**parsed)
+        # TASKS-501 A3+A4: create on Opportunity, then the shared confirmation
+        confirmed, _ = chat_guard.split_confirm(query)
+        arg = " ".join(match.group(1).split())
+        created = chat_guard.run(
+            confirmed,
+            "crm_create_opportunity",
+            {"text": arg},
+            f"new opportunity {arg}",
+            f"Plan: create an Opportunity for {parsed.get('party_name') or '?'}. / "
+            f"Plan: crear una oportunidad para {parsed.get('party_name') or '?'}.",
+            [("Opportunity", "create", None)],
+            lambda: opportunities.create_opportunity_internal(**parsed),
+        )
+        if isinstance(created, str):
+            return {"response": created, "data": {"ok": False, "pending": True}}
         if created.get("ok"):
             return {
                 "response": f"✅ Opportunity `{created['name']}` created.",

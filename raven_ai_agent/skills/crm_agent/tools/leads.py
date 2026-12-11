@@ -9,6 +9,7 @@ from typing import Dict, List, Optional
 import frappe
 from raven_ai_agent.api import agent_role
 from raven_ai_agent.api import ai_settings
+from raven_ai_agent.api import chat_guard  # TASKS-501 A3+A4
 from raven_ai_agent.api import error_rows
 from raven_ai_agent.skills.crm_agent.tools.limits import capped
 
@@ -43,6 +44,11 @@ def create_lead_internal(
     territory: Optional[str] = None,
 ) -> Dict:
     """Create a Lead. Returns {ok, name, error}."""
+    # TASKS-501 A3+A4: inside chat, only a confirmed command writes, with the
+    # author's create right (outside chat the REST twin and Frappe's insert
+    # check the caller, as before)
+    if chat_guard.current() is not None:
+        chat_guard.guard("Lead", "create")
     try:
         doc = frappe.get_doc({
             "doctype": "Lead",

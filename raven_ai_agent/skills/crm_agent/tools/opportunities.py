@@ -9,6 +9,7 @@ from typing import Dict, List, Optional
 import frappe
 from raven_ai_agent.api import agent_role
 from raven_ai_agent.api import ai_settings
+from raven_ai_agent.api import chat_guard  # TASKS-501 A3+A4
 from raven_ai_agent.api import error_rows
 from raven_ai_agent.skills.crm_agent.tools.limits import capped
 
@@ -101,6 +102,8 @@ def create_opportunity_internal(
     ``default_currency`` instead of hard-coded "MXN". Pass an explicit
     ``currency=`` to override.
     """
+    if chat_guard.current() is not None:  # TASKS-501 A3+A4: chat writes confirmed
+        chat_guard.guard("Opportunity", "create")
     try:
         opp = frappe.get_doc({
             "doctype": "Opportunity",
@@ -150,6 +153,8 @@ def move_stage_internal(name: str, status: str) -> Dict:
     if status_clean not in valid:
         return {"ok": False,
                 "error": f"Unknown status '{status}'. Valid: {sorted(valid)}"}
+    if chat_guard.current() is not None:  # TASKS-501 A3+A4: chat writes confirmed
+        chat_guard.guard("Opportunity", "write", name)
     try:
         opp = frappe.get_doc("Opportunity", name)
         opp.status = status_clean
