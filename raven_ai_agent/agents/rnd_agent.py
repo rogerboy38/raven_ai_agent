@@ -40,7 +40,7 @@ class RnDAgent:
                 # Filter by name containing the code
                 filters = {"name": ["like", f"%{filter_code}%"]}
             
-            tds_list = frappe.get_all("TDS Product Specification",
+            tds_list = frappe.get_list("TDS Product Specification",
                 filters=filters,
                 fields=["name", "item_code", "item_name", "product_item", "workflow_state", "tds_version", "tds_sequence"],
                 order_by="creation desc",
@@ -112,7 +112,7 @@ class RnDAgent:
             fields = ["name", "item_code", "item_name", "workflow_state"]
             
             # Search by name
-            tds_list = frappe.get_all("TDS Product Specification",
+            tds_list = frappe.get_list("TDS Product Specification",
                 filters={"name": ["like", f"%{query}%"]},
                 fields=fields,
                 limit=10)
@@ -120,7 +120,7 @@ class RnDAgent:
             # Also search by item_code and item_name
             for field in ["item_code", "item_name"]:
                 if len(tds_list) < 10:
-                    more = frappe.get_all("TDS Product Specification",
+                    more = frappe.get_list("TDS Product Specification",
                         filters={field: ["like", f"%{query}%"]},
                         fields=fields,
                         limit=10)
@@ -158,7 +158,7 @@ class RnDAgent:
             
             # Try searching by like pattern if no exact match
             if not bom:
-                bom_search = frappe.get_all("BOM",
+                bom_search = frappe.get_list("BOM",
                     filters={"item": ["like", f"%{item_code}%"], "is_active": 1},
                     fields=["name", "item", "quantity", "total_cost"],
                     limit=1)
@@ -198,7 +198,7 @@ class RnDAgent:
                 tds = frappe.get_value("TDS Product Specification", {"item": item_code}, "name")
             if not tds:
                 # Search by name pattern
-                tds_search = frappe.get_all("TDS Product Specification",
+                tds_search = frappe.get_list("TDS Product Specification",
                     filters={"name": ["like", f"%{item_code}%"]},
                     limit=1)
                 if tds_search:
@@ -246,7 +246,7 @@ class RnDAgent:
     def get_rnd_projects(self, limit: int = 20) -> Dict:
         """List R&D related projects"""
         try:
-            projects = frappe.get_all("Project",
+            projects = frappe.get_list("Project",
                 filters=[
                     ["project_name", "like", "%R&D%"],
                 ],
@@ -261,7 +261,7 @@ class RnDAgent:
             
             # Fallback - get recent projects
             if not projects:
-                projects = frappe.get_all("Project",
+                projects = frappe.get_list("Project",
                     fields=["name", "project_name", "status", "percent_complete"],
                     order_by="creation desc",
                     limit=limit)
@@ -285,7 +285,7 @@ class RnDAgent:
     def search_ingredients(self, query: str) -> Dict:
         """Search raw materials/ingredients"""
         try:
-            items = frappe.get_all("Item",
+            items = frappe.get_list("Item",
                 filters={
                     "item_group": ["in", ["Raw Materials", "RAW M Liquids", "RAW M Solids", "Ingredients"]],
                     "item_code": ["like", f"%{query}%"]
