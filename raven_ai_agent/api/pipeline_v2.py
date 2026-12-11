@@ -216,11 +216,25 @@ def process_command(
 
         # TASKS-490 A5: one retry episode for this message, with the job's
         # budget; the progress line comes from the bot that will answer.
+        from raven_ai_agent.api import chat_guard
+
+        # TASKS-501 A4: the command runs in its author's chat scope (route
+        # "v2:<bot>"); a bare confirmation replays only this author's pending
+        # command of this channel and route, else says there is none.
+        route = f"v2:{bot_name or '-'}"
         with retry.episode(
             budget=retry.JOB_BUDGET,
             progress=retry.ChatProgress(channel_id, lambda: _get_reply_bot_doc(bot_name)),
-        ):
-            result = dispatcher.route(query, user)
+        ), chat_guard.chat_scope(user, channel_id, route, bot=bot_name):
+            routed = query
+            pending = None
+            if chat_guard.is_bare_confirm(_without_mentions(query)):
+                pending = chat_guard.take(user, channel_id, route)
+                routed = (chat_guard.CONFIRM_PREFIX + pending["canonical"]) if pending else None
+            if routed is None:
+                result = {"success": True, "response": chat_guard.NOTHING_TO_CONFIRM}
+            else:
+                result = dispatcher.route(routed, user)
         response = result.get("response") or "I could not produce an answer."
         status = "Routed" if result.get("success") else "Failed"
         skill = result.get("skill_used")
@@ -277,6 +291,14 @@ def process_command(
     )
 
     frappe.db.commit()
+
+
+def _without_mentions(text) -> str:
+    """The text without its @mentions (a V2 job reads the message again,
+    mention included)."""
+    import re
+
+    return re.sub(r"(?<![\w.@])@[\w-]+", " ", text or "").strip()
 
 
 def write_audit_row(fields: dict) -> bool:

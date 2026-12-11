@@ -171,7 +171,12 @@ def create_work_order_from_tds(sales_item: str, quantity: float,
         if sales_order:
             wo.sales_order = sales_order
         
-        wo.insert(ignore_permissions=True)
+        # TASKS-501 A1: the author's create right (inside chat, a confirmed
+        # command), and read on the BOM the resolution found; permissions on.
+        from raven_ai_agent.api import chat_guard
+        chat_guard.require("BOM", "read", bom)
+        chat_guard.guard("Work Order", "create")
+        wo.insert()
         frappe.db.commit()
         
         return {

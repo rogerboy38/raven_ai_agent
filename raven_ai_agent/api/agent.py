@@ -25,6 +25,7 @@ import contextlib
 import frappe
 from raven_ai_agent.api.app_log import app_logger  # TASKS-490 A1
 from raven_ai_agent.api import agent_role
+from raven_ai_agent.api import chat_guard
 from raven_ai_agent.api import error_rows
 import json
 import re
@@ -191,6 +192,23 @@ class RaymondLucyAgent(
         self.model = self.settings.get("model") if self.provider_name == "openai" else None
         self.autonomy_level = 1  # Default to COPILOT
 
+    @staticmethod
+    def _workflow_reply(workflow_result: Dict) -> Dict:
+        """A workflow command's answer: its plan, its result or its error."""
+        if workflow_result.get("success"):
+            return {
+                "success": True,
+                "response": f"[CONFIDENCE: HIGH] [AUTONOMY: LEVEL 2]\n\n{workflow_result.get('message') or workflow_result.get('preview') or 'Operation completed.'}",
+                "autonomy_level": 2,
+                "context_used": {"workflow": True}
+            }
+        return {
+            "success": False,
+            "response": f"[CONFIDENCE: HIGH] [AUTONOMY: LEVEL 2]\n\n❌ Error: {workflow_result.get('error') or workflow_result.get('message')}",
+            "autonomy_level": 2,
+            "context_used": {"workflow": True}
+        }
+
     def _get_settings(self) -> Dict:
         """AI Agent Settings, strictly (TASKS-472 E.4).
 
@@ -219,72 +237,13 @@ class RaymondLucyAgent(
         # Determine autonomy level
         suggested_autonomy = self.determine_autonomy(query)
 
-        # Try workflow command first (Level 2/3 operations)
-        is_force = query.startswith("!")
-        clean_query = query.lstrip("!").strip() if is_force else query
-
-        workflow_result = self.execute_workflow_command(clean_query, channel_id=channel_id)
+        # Try workflow command first. TASKS-501 A1/A4: it confirms, plans and
+        # checks rights itself (chat_guard); nothing is cached here any more
+        # (the old redis ``pending_confirm`` held the raw command text and
+        # replayed it on any confirm-like word).
+        workflow_result = self.execute_workflow_command(query, channel_id=channel_id)
         if workflow_result:
-            # With ! prefix, execute directly without confirmation
-            if is_force:
-                if workflow_result.get("requires_confirmation") or workflow_result.get("preview"):
-                    workflow_result = self.execute_workflow_command(clean_query, channel_id=channel_id, confirm=True)
-
-                if workflow_result.get("success"):
-                    return {
-                        "success": True,
-                        "response": f"[CONFIDENCE: HIGH] [AUTONOMY: LEVEL 2]\n\n{workflow_result.get('message', 'Operation completed.')}",
-                        "autonomy_level": 2,
-                        "context_used": {"workflow": True}
-                    }
-                elif workflow_result.get("error"):
-                    return {
-                        "success": False,
-                        "response": f"[CONFIDENCE: HIGH] [AUTONOMY: LEVEL 2]\n\n❌ Error: {workflow_result['error']}",
-                        "autonomy_level": 2,
-                        "context_used": {"workflow": True}
-                    }
-
-            # Without ! prefix - show preview for confirmation
-            if workflow_result.get("requires_confirmation") or workflow_result.get("preview"):
-                cache_key = f"pending_confirm:{self.user}:{channel_id}"
-                frappe.cache().set_value(cache_key, query, expires_in_sec=300)
-                app_logger().info(f"[Workflow] Stored pending command for confirm ({len(query)} chars)")
-                return {
-                    "success": True,
-                    "response": f"[CONFIDENCE: HIGH] [AUTONOMY: LEVEL 2]\n\n{workflow_result.get('message') or workflow_result.get('preview', 'Ready to execute. Use ! to confirm.')}",
-                    "autonomy_level": 2,
-                    "context_used": {"workflow": True}
-                }
-            elif workflow_result.get("success"):
-                return {
-                    "success": True,
-                    "response": f"[CONFIDENCE: HIGH] [AUTONOMY: LEVEL 2]\n\n{workflow_result.get('message', 'Operation completed.')}",
-                    "autonomy_level": 2,
-                    "context_used": {"workflow": True}
-                }
-            elif workflow_result.get("error"):
-                return {
-                    "success": False,
-                    "response": f"[CONFIDENCE: HIGH] [AUTONOMY: LEVEL 2]\n\n❌ Error: {workflow_result['error']}",
-                    "autonomy_level": 2,
-                    "context_used": {"workflow": True}
-                }
-
-        # === FIX: Cache LLM-path commands requiring confirmation ===
-        is_confirm = any(word in query_lower for word in ["confirm", "yes", "proceed", "do it", "execute", "si", "confirmar"])
-
-        if query.startswith("!"):
-            is_confirm = True
-        elif suggested_autonomy >= 2 and not is_confirm:
-            cache_key = f"pending_confirm:{self.user}:{channel_id}"
-            existing = frappe.cache().get_value(cache_key)
-            if not existing:
-                frappe.cache().set_value(cache_key, query, expires_in_sec=300)
-                app_logger().info(
-                    f"[LLM Path] Stored pending command for confirm (autonomy={suggested_autonomy}, "
-                    f"{len(query)} chars)"
-                )
+            return self._workflow_reply(workflow_result)
 
         # Build context
         morning_briefing = self.get_morning_briefing()
@@ -626,7 +585,16 @@ def process_message(message: str, conversation_history: str = None) -> Dict:
 
     history = json.loads(conversation_history) if conversation_history else []
 
-    return agent.process_query(message, history)
+    # TASKS-501 A4: a command given here is a chat command of the caller:
+    # the same rights, grammar and confirmation (route "api"; a bare
+    # confirmation replays the caller's pending command of this route).
+    with chat_guard.chat_scope(user, "api", "api"):
+        if chat_guard.is_bare_confirm(message):
+            pending = chat_guard.take(user, "api", "api")
+            if pending is None:
+                return {"success": True, "response": chat_guard.NOTHING_TO_CONFIRM}
+            message = chat_guard.CONFIRM_PREFIX + pending["canonical"]
+        return agent.process_query(message, history)
 
 
 @frappe.whitelist()
@@ -984,13 +952,30 @@ def handle_raven_message_internal(doc=None, method=None):
             )
         )
 
-        # Use ignore_permissions flag instead of switching user
-        original_ignore = frappe.flags.ignore_permissions
+        # TASKS-501 A4: no global ignore-permissions flag any more (Frappe
+        # reads it almost nowhere; each write now asks the author's own right
+        # through chat_guard). The command runs in the author's chat scope.
+        # A bare confirmation replays the one pending command of this author,
+        # channel and route (the addressed bot), as its canonical command
+        # with the confirm prefix; with none, it says so and does nothing.
+        route = reply_bot or "-"
+        scope = chat_guard.chat_scope(user, doc.channel_id, route, bot=bot_name)
+        result = None
+        if chat_guard.is_bare_confirm(query):
+            pending = chat_guard.take(user, doc.channel_id, route)
+            if pending is None:
+                result = {"success": True, "response": chat_guard.NOTHING_TO_CONFIRM}
+            else:
+                bot_name = pending.get("bot")
+                query = chat_guard.CONFIRM_PREFIX + pending["canonical"]
+                scope = chat_guard.chat_scope(user, doc.channel_id, route, bot=bot_name)
         try:
-            frappe.flags.ignore_permissions = True
+            episode.enter_context(scope)
 
             # Route to specialized agent based on bot_name
-            if bot_name == "sales_order_follow_up":
+            if result is not None:
+                pass
+            elif bot_name == "sales_order_follow_up":
                 from raven_ai_agent.agents import SalesOrderFollowupAgent
                 so_agent = SalesOrderFollowupAgent(user)
                 response = so_agent.process_command(query)
@@ -1081,7 +1066,6 @@ def handle_raven_message_internal(doc=None, method=None):
                     agent = RaymondLucyAgent(user)
                     result = agent.process_query(query, channel_id=doc.channel_id)
         finally:
-            frappe.flags.ignore_permissions = original_ignore
             episode.close()
 
         app_logger().info(f"[AI Agent] Result: success={result.get('success')}")

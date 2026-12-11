@@ -40,6 +40,9 @@ class TestGetWorkflowStatus(unittest.TestCase):
         frappe.get_all = MagicMock(side_effect=get_all)
         frappe.db = MagicMock()
         frappe.db.get_value = MagicMock(side_effect=get_value)
+        # TASKS-501 A1: the status walk reads the named source with the
+        # author's read right first; this author may read.
+        frappe.has_permission = MagicMock(return_value=True)
         from raven_ai_agent.api.workflows import WorkflowExecutor
         return WorkflowExecutor(user="Administrator")
 
@@ -95,8 +98,9 @@ class TestTrackDefangPins(unittest.TestCase):
         src = _read(rel)
         self.assertNotIn('or "track" in query_lower', src,
                          f"{rel}: bare 'track' trigger is back")
-        self.assertIn('"track order" in query_lower', src)
-        self.assertIn('"track workflow" in query_lower', src)
+        # TASKS-501 A4: the two phrases are whole words now
+        self.assertIn('\\btrack order\\b', src)
+        self.assertIn('\\btrack workflow\\b', src)
 
     def test_c4_05_command_router_defanged(self):
         self._assert_defanged("api/command_router.py")

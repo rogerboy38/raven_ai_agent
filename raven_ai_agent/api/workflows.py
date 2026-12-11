@@ -17,6 +17,7 @@ Internal code should import directly from the new modules.
 import frappe
 from raven_ai_agent.api.app_log import app_logger  # TASKS-490 A1
 from raven_ai_agent.api import agent_role
+from raven_ai_agent.api import chat_guard
 from raven_ai_agent.api import error_rows
 import json
 from typing import Dict, List, Optional
@@ -124,8 +125,15 @@ class WorkflowExecutor:
 
     # --- Quotation Operations ---
 
+    # TASKS-501 A1 (VM3 major 1): every method below checks the author's
+    # read on its source before loading it (missing and refused alike) and
+    # the right on the document it inserts, submits or changes right before
+    # the write (``chat_guard.guard``: inside chat, also a confirmed
+    # command). No insert or submit here ignores permissions.
+
     def submit_quotation(self, quotation_name: str, confirm: bool = False) -> Dict:
         try:
+            chat_guard.require("Quotation", "read", quotation_name)
             doc = frappe.get_doc("Quotation", quotation_name)
             if doc.docstatus == 1:
                 return {"success": True, "name": quotation_name,
@@ -137,6 +145,7 @@ class WorkflowExecutor:
             if self.dry_run:
                 return {"success": True, "dry_run": True,
                         "message": f"[DRY RUN] Would submit {quotation_name}"}
+            chat_guard.guard("Quotation", "submit", doc)
             doc.submit()
             frappe.db.commit()
             return {"success": True, "name": quotation_name,
@@ -169,6 +178,7 @@ class WorkflowExecutor:
 
     def create_sales_order_from_quotation(self, quotation_name: str, confirm: bool = False) -> Dict:
         try:
+            chat_guard.require("Quotation", "read", quotation_name)
             qtn = frappe.get_doc("Quotation", quotation_name)
             if qtn.docstatus != 1:
                 return {"success": False, "error": f"Quotation must be submitted first."}
@@ -204,7 +214,8 @@ class WorkflowExecutor:
                     credit_days = int(ps_row.credit_days or 0)
                     ps_row.due_date = add_days(today, credit_days)
             
-            so.insert(ignore_permissions=True)
+            chat_guard.guard("Sales Order", "create")
+            so.insert()
             frappe.db.commit()
             
             return {"success": True, "name": so.name,
@@ -215,6 +226,7 @@ class WorkflowExecutor:
 
     def submit_sales_order(self, so_name: str, confirm: bool = False) -> Dict:
         try:
+            chat_guard.require("Sales Order", "read", so_name)
             doc = frappe.get_doc("Sales Order", so_name)
             if doc.docstatus == 1:
                 return {"success": True, "name": so_name,
@@ -227,6 +239,7 @@ class WorkflowExecutor:
                 return {"success": True, "dry_run": True,
                         "message": f"[DRY RUN] Would submit {so_name}"}
             
+            chat_guard.guard("Sales Order", "submit", doc)
             # BUG 14 fix: Auto-resolve invalid customer_address before submit
             self._fix_customer_address(doc)
             
@@ -279,7 +292,7 @@ class WorkflowExecutor:
                 old_addr = addr_name
                 new_addr = valid[0].name
                 setattr(doc, addr_field, new_addr)
-                doc.save(ignore_permissions=True)
+                self._save_fixed_address(doc)
                 app_logger().info(
                     f"[Address Fix] {doc.doctype} {doc.name}: "
                     f"{addr_field} replaced by a valid address"
@@ -287,16 +300,29 @@ class WorkflowExecutor:
             else:
                 # No valid address found — clear the bad reference
                 setattr(doc, addr_field, None)
-                doc.save(ignore_permissions=True)
+                self._save_fixed_address(doc)
                 app_logger().warning(
                     f"[Address Fix] {doc.doctype} {doc.name}: "
                     f"Cleared invalid {addr_field} (no valid address found)"
                 )
 
+    @staticmethod
+    def _save_fixed_address(doc) -> None:
+        """TASKS-501 A1: a document not yet inserted keeps the corrected
+        address for its own insert (saving it here would insert it before its
+        create check); an existing one is saved with the author's write right
+        on it, permissions on."""
+        is_new = getattr(doc, "is_new", None)
+        if callable(is_new) and is_new() is True:
+            return
+        chat_guard.guard(doc.doctype, "write", doc)
+        doc.save()
+
     # --- Delivery Note Operations (with Smart features) ---
 
     def create_delivery_note_from_sales_order(self, so_name: str, confirm: bool = False) -> Dict:
         try:
+            chat_guard.require("Sales Order", "read", so_name)
             so = frappe.get_doc("Sales Order", so_name)
             if so.docstatus != 1:
                 return {"success": False, "error": "Sales Order must be submitted."}
@@ -330,18 +356,21 @@ class WorkflowExecutor:
 
             from erpnext.selling.doctype.sales_order.sales_order import make_delivery_note
             dn = make_delivery_note(so_name)
-            dn.insert(ignore_permissions=True)
+            chat_guard.guard("Delivery Note", "create")
+            dn.insert()
             
             # Smart: Auto-assign batches (SBB for v16)
             batch_result = _auto_assign_batches(dn)
             if batch_result["assigned"] > 0:
-                dn.save(ignore_permissions=True)
+                chat_guard.guard("Delivery Note", "write", dn)
+                dn.save()
             
             # Auto-submit DN when executed with ! prefix (confirm=True)
             dn_status = "Draft"
             submit_note = ""
             if confirm and not batch_result.get("issues"):
                 try:
+                    chat_guard.guard("Delivery Note", "submit", dn)
                     dn.submit()
                     dn_status = "Submitted"
                 except Exception as submit_err:
@@ -375,6 +404,7 @@ class WorkflowExecutor:
 
     def create_invoice_from_sales_order(self, so_name: str, confirm: bool = False) -> Dict:
         try:
+            chat_guard.require("Sales Order", "read", so_name)
             so = frappe.get_doc("Sales Order", so_name)
             if so.docstatus != 1:
                 return {"success": False, "error": "Sales Order must be submitted."}
@@ -396,8 +426,10 @@ class WorkflowExecutor:
                 fields=["parent"], group_by="parent")
             
             for dn_ref in dns:
+                chat_guard.require("Delivery Note", "read", dn_ref.parent)
                 dn_doc = frappe.get_doc("Delivery Note", dn_ref.parent)
                 if dn_doc.docstatus == 0:
+                    chat_guard.guard("Delivery Note", "submit", dn_doc)
                     dn_doc.submit()
                     frappe.db.commit()
             
@@ -426,7 +458,8 @@ class WorkflowExecutor:
             for field, value in cfdi.items():
                 setattr(si, field, value)
             
-            si.insert(ignore_permissions=True)
+            chat_guard.guard("Sales Invoice", "create")
+            si.insert()
             frappe.db.commit()
             
             return {
@@ -441,9 +474,11 @@ class WorkflowExecutor:
 
     def create_invoice_from_delivery_note(self, dn_name: str, confirm: bool = False) -> Dict:
         try:
+            chat_guard.require("Delivery Note", "read", dn_name)
             dn = frappe.get_doc("Delivery Note", dn_name)
             if dn.docstatus != 1:
                 if dn.docstatus == 0 and confirm:
+                    chat_guard.guard("Delivery Note", "submit", dn)
                     dn.submit()
                     frappe.db.commit()
                 else:
@@ -480,7 +515,8 @@ class WorkflowExecutor:
             for field, value in cfdi.items():
                 setattr(si, field, value)
             
-            si.insert(ignore_permissions=True)
+            chat_guard.guard("Sales Invoice", "create")
+            si.insert()
             frappe.db.commit()
             
             return {
@@ -497,6 +533,7 @@ class WorkflowExecutor:
 
     def create_work_orders_from_sales_order(self, so_name: str, confirm: bool = False) -> Dict:
         try:
+            chat_guard.require("Sales Order", "read", so_name)
             so = frappe.get_doc("Sales Order", so_name)
             if so.docstatus != 1:
                 return {"success": False, "error": "Sales Order must be submitted."}
@@ -527,7 +564,9 @@ class WorkflowExecutor:
                 wo.company = so.company
                 wo.fg_warehouse = get_default_fg_warehouse()
                 wo.wip_warehouse = get_default_wip_warehouse()
-                wo.insert(ignore_permissions=True)
+                chat_guard.require("BOM", "read", bom)
+                chat_guard.guard("Work Order", "create")
+                wo.insert()
                 created.append(wo.name)
             
             frappe.db.commit()
@@ -593,6 +632,11 @@ class WorkflowExecutor:
         """
         try:
             stages = []
+            # TASKS-501 A1: read on the named source first (missing alike)
+            if quotation_name:
+                chat_guard.require("Quotation", "read", quotation_name)
+            if so_name:
+                chat_guard.require("Sales Order", "read", so_name)
             if not so_name and quotation_name:
                 rows = frappe.get_all("Sales Order Item",
                     filters={"prevdoc_docname": quotation_name, "docstatus": ["<", 2]},
@@ -633,6 +677,8 @@ class WorkflowExecutor:
             summary = " -> ".join(f"{s['stage']} {s['name']} ({s['status']})" for s in stages)
             return {"success": True, "stages": stages,
                 "message": summary or f"No downstream documents for {so_name}"}
+        except chat_guard.ChatRefused as refused:
+            return {"success": False, "message": str(refused), "stages": []}
         except Exception as e:
             error_rows.log_error(title="raven_ai_agent C-4", message=f"get_workflow_status failed\n{error_rows.safe_trace(e)}")
             return {"success": False, "message": f"workflow status lookup failed: {e}", "stages": []}
