@@ -25,6 +25,21 @@ class RnDAgent:
         self.user = user or frappe.session.user
         self.site_name = frappe.local.site
     
+    @staticmethod
+    def _readable_rows(doctype: str, rows, key: str = "name") -> list:
+        """TASKS-501 I2: Frappe's get_list also returns rows the user may
+        only *select* (Desk User gives select on many doctypes); a list
+        shown in chat keeps only the rows the author may read."""
+        return [r for r in rows or [] if chat_guard.may(doctype, "read", r.get(key) if hasattr(r, "get") else getattr(r, key, None))]
+
+    @staticmethod
+    def _list_refused(doctype: str):
+        """TASKS-501 I2: no read on the doctype -> the one refusal, before
+        any list query."""
+        if chat_guard.may(doctype, "read"):
+            return None
+        return {"success": False, "error": chat_guard.sentence(doctype, "read")}
+
     def make_link(self, doctype: str, name: str) -> str:
         """Generate clickable markdown link"""
         slug = doctype.lower().replace(" ", "-")
@@ -34,6 +49,9 @@ class RnDAgent:
     
     def get_tds_list(self, filter_code: str = None, limit: int = 20) -> Dict:
         """List TDS Product Specifications, optionally filtered by code"""
+        refused = self._list_refused("TDS Product Specification")  # TASKS-501 I2
+        if refused:
+            return refused
         try:
             filters = {}
             if filter_code:
@@ -47,7 +65,7 @@ class RnDAgent:
                 limit=limit)
             
             result = []
-            for tds in tds_list:
+            for tds in self._readable_rows("TDS Product Specification", tds_list):  # I2
                 result.append({
                     "name": tds.name,
                     "link": self.make_link("TDS Product Specification", tds.name),
@@ -108,6 +126,9 @@ class RnDAgent:
     
     def search_tds(self, query: str) -> Dict:
         """Search TDS by item code or item name"""
+        refused = self._list_refused("TDS Product Specification")  # TASKS-501 I2
+        if refused:
+            return refused
         try:
             fields = ["name", "item_code", "item_name", "workflow_state"]
             
@@ -130,7 +151,7 @@ class RnDAgent:
                             tds_list.append(t)
             
             result = []
-            for tds in tds_list[:10]:
+            for tds in self._readable_rows("TDS Product Specification", tds_list)[:10]:  # I2
                 result.append({
                     "name": tds.name,
                     "link": self.make_link("TDS Product Specification", tds.name),
@@ -245,6 +266,9 @@ class RnDAgent:
     
     def get_rnd_projects(self, limit: int = 20) -> Dict:
         """List R&D related projects"""
+        refused = self._list_refused("Project")  # TASKS-501 I2
+        if refused:
+            return refused
         try:
             projects = frappe.get_list("Project",
                 filters=[
@@ -267,7 +291,7 @@ class RnDAgent:
                     limit=limit)
             
             result = []
-            for proj in projects:
+            for proj in self._readable_rows("Project", projects):  # I2
                 result.append({
                     "name": proj.name,
                     "link": self.make_link("Project", proj.name),
@@ -284,6 +308,9 @@ class RnDAgent:
     
     def search_ingredients(self, query: str) -> Dict:
         """Search raw materials/ingredients"""
+        refused = self._list_refused("Item")  # TASKS-501 I2
+        if refused:
+            return refused
         try:
             items = frappe.get_list("Item",
                 filters={
@@ -298,21 +325,22 @@ class RnDAgent:
                 limit=15)
             
             result = []
-            for item in items:
-                # Get current stock
-                stock = frappe.db.sql("""
-                    SELECT SUM(actual_qty) as qty 
-                    FROM `tabBin` 
-                    WHERE item_code = %s
-                """, item.item_code, as_dict=True)
-                
+            # TASKS-501 I2: stock only with read on Bin, through the author's
+            # permissions (no raw SQL on tabBin)
+            bin_readable = chat_guard.may("Bin", "read")
+            for item in self._readable_rows("Item", items, key="item_code"):
+                stock_qty = None
+                if bin_readable:
+                    bins = frappe.get_list("Bin", filters={"item_code": item.item_code}, fields=["actual_qty"])
+                    stock_qty = sum((b.get("actual_qty") if hasattr(b, "get") else b.actual_qty) or 0 for b in bins)
+
                 result.append({
                     "item_code": item.item_code,
                     "link": self.make_link("Item", item.item_code),
                     "item_name": item.item_name,
                     "item_group": item.item_group,
                     "uom": item.stock_uom,
-                    "stock_qty": stock[0].qty if stock and stock[0].qty else 0
+                    "stock_qty": stock_qty if bin_readable else "not readable by you / sin permiso de lectura"
                 })
             
             return {"success": True, "count": len(result), "ingredients": result}

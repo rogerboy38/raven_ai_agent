@@ -30,6 +30,10 @@ def w(monkeypatch):
     world = World(monkeypatch)
     world.frappe.get_all.return_value = [Row(**SECRET)]
     world.frappe.get_list.return_value = []
+    # TASKS-501 I2: the lists first ask read on the doctype; granted here,
+    # so these tests keep testing get_list against get_all
+    for dt in ("TDS Product Specification", "Project", "Item", "BOM"):
+        world.allow(dt, "read")
     monkeypatch.setattr(world.frappe, "get_value", lambda *a, **k: None, raising=False)
     meta = SimpleNamespace(fields=[SimpleNamespace(fieldname="item_code")])
     monkeypatch.setattr(world.frappe, "get_meta", lambda dt: meta, raising=False)
