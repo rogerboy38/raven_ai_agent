@@ -63,9 +63,11 @@ def bom(w, monkeypatch):
 
 @pytest.mark.parametrize("superseded", [True, False])
 def test_the_bom_pipeline_dry_run(w, bom, superseded):
+    # TASKS-511 F5 (ruled): the pipeline dry run stores no plan, so neither
+    # the confirm hint nor SUPERSEDED is said, and nothing is pending
     out = _run(w, superseded, bom.handle, "create bom from tds TDS-1")["response"]
-    assert (_cg().SUPERSEDED in out) is superseded and (_hint() in out) is not superseded
-    assert bool(_pending(w)) is not superseded
+    assert _cg().SUPERSEDED not in out and _hint() not in out
+    assert _pending(w) == []
 
 
 # ------------------------------------------------------ migration fixer ----

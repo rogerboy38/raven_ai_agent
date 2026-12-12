@@ -44,11 +44,12 @@ def _chat(text):
 
 
 def test_the_five_f2_rights_without_item_write_do_not_run_the_pipeline(w):
-    from raven_ai_agent.skills.bom_agent.skill import PIPELINE_REFUSAL
+    # TASKS-511 F5 (ruled): the real run is not done by chat, whatever the rights
+    from raven_ai_agent.skills.bom_agent.skill import PIPELINE_NOT_BY_CHAT
 
     for r in F2_RIGHTS:
         w.allow(*r)
-    assert _chat("!create bom from tds TDS-1")["response"] == "🚫 " + PIPELINE_REFUSAL
+    assert _chat("!create bom from tds TDS-1")["response"] == "🚫 " + PIPELINE_NOT_BY_CHAT
     assert w.pipeline.call_count == 0
 
 
@@ -62,19 +63,26 @@ def test_without_write_on_item_or_bom_the_real_run_is_refused(w, skip):
 
 
 def test_no_bom_creator_right_is_needed_for_the_pipeline(w):
+    # TASKS-511 F5 (ruled): the dry run is the only pipeline call from chat,
+    # and it asks no BOM Creator right
     for r in G1_RIGHTS:
         w.allow(*r)
     _chat("!create bom from tds TDS-1")
-    assert w.pipeline.call_args.kwargs == {"request_text": "create bom from tds TDS-1", "dry_run": False}
+    assert w.pipeline.call_count == 0
+    _chat("create bom from tds TDS-1")
+    assert w.pipeline.call_args.kwargs == {"request_text": "create bom from tds TDS-1", "dry_run": True}
 
 
 def test_the_plan_says_the_default_bom_changes_in_both_languages(w):
-    from raven_ai_agent.skills.bom_agent.skill import PIPELINE_REFUSAL, PIPELINE_WRITES
+    # TASKS-511 F5 (ruled): the dry run says, in both languages, that the
+    # real run (which creates and submits BOMs) is done in the certificates
+    # app; the refusal for a missing right still names write
+    from raven_ai_agent.skills.bom_agent.skill import PIPELINE_NOT_BY_CHAT, PIPELINE_REFUSAL
 
     for r in G1_RIGHTS:
         w.allow(*r)
     out = _chat("create bom from tds TDS-1")["response"]
-    assert PIPELINE_WRITES in out
-    assert "default BOM" in PIPELINE_WRITES and "predeterminada" in PIPELINE_WRITES
+    assert PIPELINE_NOT_BY_CHAT in out
+    assert "submits BOMs" in PIPELINE_NOT_BY_CHAT and "valida" in PIPELINE_NOT_BY_CHAT
     assert "write" in PIPELINE_REFUSAL and "modificar" in PIPELINE_REFUSAL
     assert "BOM Creator" not in PIPELINE_REFUSAL
