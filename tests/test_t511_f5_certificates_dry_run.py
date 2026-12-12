@@ -123,3 +123,24 @@ def test_the_fallback_never_submits_or_creates_for_a_batch(fb, text):
 
     out = _chat(text)
     assert Spy.calls == [] and out["response"] == FALLBACK_NEEDS_TDS
+
+
+# ------------------------------------------- surviving mutants (TASKS-511) --
+
+def test_the_sentence_says_nothing_was_created_in_both_languages():
+    """Mutant F5-m8: the Spanish half drops "No se creó nada"."""
+    en, es = _sentence().split(" / ")
+    assert en.rstrip().endswith("Nothing was created.")
+    assert es.rstrip().endswith("No se creó nada.")
+
+
+def test_the_fallback_refuses_an_unreadable_tds_before_the_plan(fb):
+    """Mutant F5-m7: without the TDS read check the plan would be stored
+    first (the checked agent refuses only on confirm)."""
+    from raven_ai_agent.api import chat_guard
+
+    fb.existing.add(("TDS Product Specification", "TDS-HIDDEN"))
+    out = _chat("create bom from tds TDS-HIDDEN")
+    assert chat_guard.sentence("TDS Product Specification", "read") in out["response"]
+    assert "draft BOM Creator" not in out["response"] and Spy.calls == []
+    assert not [k for k in fb.cache.data if k.startswith("raven_chat_pending:")]
