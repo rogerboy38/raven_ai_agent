@@ -31,16 +31,17 @@ class PickingDN(FakeDoc):
         for row in self.items:
             lot_item = row.item_code in ("LOT-ITEM", "SERIAL-ITEM")
             if lot_item and (row.use_serial_batch_fields or self._world.pick_always):
-                row.batch_no = "B-FIFO-1"
+                setattr(row, self._world.pick_field, self._world.pick_value)
         return out
 
 
-def _dn(world, monkeypatch, *codes, always=False):
-    world.pick_always = always
+def _dn(world, monkeypatch, *codes, always=False, field="batch_no", value="B-FIFO-1", preset=None):
+    world.pick_always, world.pick_field, world.pick_value = always, field, value
 
     def make_delivery_note(name):
-        rows = [types.SimpleNamespace(item_code=c, qty=1, warehouse="WH", batch_no=None, serial_no=None,
-                                      serial_and_batch_bundle=None, use_serial_batch_fields=1, idx=i + 1)
+        rows = [types.SimpleNamespace(**{**dict(item_code=c, qty=1, warehouse="WH", batch_no=None, serial_no=None,
+                                                serial_and_batch_bundle=None, use_serial_batch_fields=1,
+                                                idx=i + 1), **(preset or {})})
                 for i, c in enumerate(codes)]
         world.made["dn"] = PickingDN(world, "Delivery Note", None, items=rows)
         return world.made["dn"]
@@ -95,6 +96,21 @@ def test_a_lot_put_on_anyway_is_cleared_and_the_draft_saved_once(w, monkeypatch,
     PATHS[path](w)
     assert _actions(w) == ["insert", "save"]
     assert _lot_rows_clean(w)
+
+
+@pytest.mark.parametrize("field", ["serial_no", "serial_and_batch_bundle"])
+@pytest.mark.parametrize("path", sorted(PATHS))
+def test_a_serial_or_bundle_from_the_mapping_is_cleared_before_insert(w, monkeypatch, assign, path, field):  # noqa: F811
+    _dn(w, monkeypatch, "LOT-ITEM", preset={field: "PRESET-1"})
+    PATHS[path](w)
+    assert _actions(w) == ["insert"] and _lot_rows_clean(w)
+
+
+@pytest.mark.parametrize("field", ["serial_no", "serial_and_batch_bundle"])
+def test_a_serial_or_bundle_put_on_by_the_insert_is_cleared(w, monkeypatch, assign, field):  # noqa: F811
+    _dn(w, monkeypatch, "SERIAL-ITEM", always=True, field=field, value="X-1")
+    _executor(w)
+    assert _actions(w) == ["insert", "save"] and _lot_rows_clean(w)
 
 
 def test_without_the_write_right_the_cleanup_is_refused_not_skipped(w, monkeypatch, assign):  # noqa: F811
