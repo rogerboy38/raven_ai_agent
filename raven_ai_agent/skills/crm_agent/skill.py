@@ -280,7 +280,7 @@ class CRMAgentSkill(SkillBase):
         from raven_ai_agent.skills.crm_agent.agents.lead_enricher import LeadEnricherAgent
         target = match.group(1).strip()
         agent = LeadEnricherAgent(parent=self.agent, context=context)
-        result = agent.enrich(lead=target)
+        result = agent.enrich(lead=target, apply=False)  # TASKS-511 F8: read-only in chat
         return {"response": result.get("summary", "Enrichment done."), "data": result}
 
     def _handle_create_lead(self, *, query, match, context) -> Dict:
@@ -305,15 +305,9 @@ class CRMAgentSkill(SkillBase):
         if isinstance(created, str):
             return {"response": created, "data": {"ok": False, "pending": True}}
         if created.get("ok"):
-            # Kick off enrichment asynchronously
-            try:
-                frappe.enqueue(
-                    "raven_ai_agent.skills.crm_agent.agents.lead_enricher.enrich_async",
-                    queue="long",
-                    lead=created["name"],
-                )
-            except Exception:
-                pass
+            # TASKS-511 F8: enrichment is queued once, by the Lead's
+            # after_insert hook (lead_enricher.on_lead_after_insert, the same
+            # two switches as this skill); this skill queues nothing more
             return {
                 "response": f"✅ Lead `{created['name']}` created for **"
                             f"{parsed.get('lead_name','?')}** "

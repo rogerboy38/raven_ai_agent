@@ -36,11 +36,23 @@ NOT_READABLE = (
 )
 
 
+# TASKS-511 F8: chat shows the enrichment, it does not write it
+PROPOSAL_ONLY = (
+    "💡 Enrichment proposal for Lead `{name}`; nothing was written (chat only "
+    "shows it). / Propuesta de enriquecimiento para el Lead `{name}`; no se "
+    "escribió nada (el chat solo la muestra)."
+)
+
+
 class LeadEnricherAgent(CRMAgentBase):
     agent_name = "lead_enricher"
 
-    def enrich(self, lead: str) -> Dict:
-        """Enrich a Lead by name. Returns {summary, applied, fields}."""
+    def enrich(self, lead: str, apply: bool = True) -> Dict:
+        """Enrich a Lead by name. Returns {summary, applied, fields}.
+
+        TASKS-511 F8: ``apply=False`` (the chat command ``enrich lead``) is
+        read-only: it shows the fields it would write and writes nothing (no
+        Lead update, no audit row, no plan)."""
         # TASKS-501 A3: the read right on that Lead first (missing and
         # refused alike). In the queued job the user is the one who queued it.
         if not agent_role.may("Lead", lead, "read"):
@@ -70,17 +82,22 @@ class LeadEnricherAgent(CRMAgentBase):
         raw = self.llm(system=SYSTEM_PROMPT, user=user_prompt, temperature=0.1)
         fields = self._safe_json(raw)
         if not fields:
-            self.audit("enrich", "llm_no_output", {"lead": lead})
+            if apply:
+                self.audit("enrich", "llm_no_output", {"lead": lead})
             return {"summary": f"⚠️ Could not enrich `{lead}` (no model output).",
                     "applied": False}
+
+        allowed = {"company_name", "industry", "country",
+                   "no_of_employees", "website"}
+        patch = {k: v for k, v in fields.items() if k in allowed and v}
+        if not apply:
+            return {"summary": self._format_proposal(lead, patch), "applied": False,
+                    "fields": fields, "patch": patch}
 
         # --- Apply --------------------------------------------------------
         applied = False
         if self.can_act("enrich"):
             from raven_ai_agent.skills.crm_agent.tools.leads import update_lead_internal as update_lead
-            allowed = {"company_name", "industry", "country",
-                       "no_of_employees", "website"}
-            patch = {k: v for k, v in fields.items() if k in allowed and v}
             if patch:
                 result = update_lead(name=lead, **patch)
                 applied = bool(result.get("ok"))
@@ -124,6 +141,13 @@ class LeadEnricherAgent(CRMAgentBase):
             return json.loads(m.group(0)) if m else None
         except Exception:
             return None
+
+    @staticmethod
+    def _format_proposal(lead: str, patch: Dict) -> str:
+        """TASKS-511 F8: what chat shows: the fields it would write."""
+        head = PROPOSAL_ONLY.format(name=lead)
+        bullets = [f"- **{k}**: {v}" for k, v in patch.items()]
+        return head + "\n" + "\n".join(bullets) if bullets else head
 
     @staticmethod
     def _format_summary(lead: str, fields: Dict, applied: bool) -> str:
