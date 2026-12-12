@@ -109,3 +109,14 @@ def test_a_confirmed_new_lead_queues_enrichment_once(w):
     # Frappe then runs the Lead's after_insert hook: the one queue point
     lead_enricher.on_lead_after_insert(MagicMock(name=name), "after_insert")
     assert len(_enrich_jobs(w)) == 1
+
+
+def test_chat_enrich_with_no_model_output_writes_no_audit_row(w, monkeypatch):
+    """Mutant F8.3. Today the model call answers "" (TASKS-493 R1), so this
+    is the path chat takes now."""
+    from raven_ai_agent.skills.crm_agent.agents import lead_enricher
+
+    monkeypatch.setattr(lead_enricher.LeadEnricherAgent, "llm", lambda self, **k: "")
+    out = _chat(f"enrich lead {LEAD}")
+    assert "no model output" in out["response"]
+    assert w.writes == [] and not w.update.called and _pending(w) == []
