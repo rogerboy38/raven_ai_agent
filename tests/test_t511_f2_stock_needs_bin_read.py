@@ -33,7 +33,7 @@ def _cg():
     return chat_guard
 
 
-def _world(world, bin_read):
+def _world(world, bin_read, qty=QTY):
     world.add("Work Order", WO, docstatus=1, wip_warehouse="WIP", required_items=[
         types.SimpleNamespace(item_code="RM-1", required_qty=5, source_warehouse="WH")])
     world.add("Sales Order", SO, docstatus=1, delivery_status="Not Delivered", customer="C-1",
@@ -47,7 +47,7 @@ def _world(world, bin_read):
     if bin_read:
         world.allow("Bin", "read")
     world.db.get_value.side_effect = lambda dt, name=None, field=None, *a, **k: (
-        QTY if dt == "Bin" else world._get_value(dt, name, field, *a, **k))
+        qty if dt == "Bin" else world._get_value(dt, name, field, *a, **k))
 
 
 def _handler(world, text):
@@ -144,21 +144,65 @@ WRITES = {
 }
 
 
-@pytest.mark.parametrize("site", sorted(WRITES))
-def test_a_write_decided_by_stock_asks_bin_read(mp, site):
-    _world(mp, bin_read=False)
-    out = str(WRITES[site](mp))
-    assert _cg().sentence("Bin", "read") in out
-    assert str(QTY) not in out and mp.writes == []
-    assert not any(dt == "Bin" for (dt, *_r), _k in mp.db.get_value.call_args_list)
+SHORT = 2.75  # less than the order's 5
 
 
 @pytest.mark.parametrize("site", sorted(WRITES))
-def test_with_bin_read_the_write_path_reads_stock(mp, site):
-    _world(mp, bin_read=True)
+@pytest.mark.parametrize("bin_read", [False, True])
+def test_a_write_asks_no_new_right(mp, site, bin_read):
+    _world(mp, bin_read=bin_read, qty=SHORT)
     out = str(WRITES[site](mp))
     assert _cg().sentence("Bin", "read") not in out
-    assert any(dt == "Bin" for (dt, *_r), _k in mp.db.get_value.call_args_list)
+    assert any(dt == "Bin" for (dt, *_r), _k in mp.db.get_value.call_args_list)  # the check runs
+
+
+@pytest.mark.parametrize("site", ["delivery note (follow-up)", "delivery note (orchestrator step 6)"])
+def test_a_shortage_without_bin_read_names_the_item_and_no_figure(mp, site):
+    _world(mp, bin_read=False, qty=SHORT)
+    out = WRITES[site](mp)
+    text = out["error"]
+    assert out["success"] is False and "FG-1" in text and "WH" in text
+    assert _cg().STOCK_NOT_READABLE in text
+    assert str(SHORT) not in text and "need" not in text and "have" not in text
+    assert mp.writes == []
+
+
+@pytest.mark.parametrize("site", ["delivery note (follow-up)", "delivery note (orchestrator step 6)"])
+def test_a_shortage_with_bin_read_shows_the_figures(mp, site):
+    _world(mp, bin_read=True, qty=SHORT)
+    text = WRITES[site](mp)["error"]
+    assert f"have {SHORT}" in text and "need 5" in text and _cg().STOCK_NOT_READABLE not in text
+
+
+@pytest.mark.parametrize("bin_read", [False, True])
+def test_the_material_request_preview_shows_the_quantity_to_request(mp, bin_read):
+    _world(mp, bin_read=bin_read, qty=SHORT)
+    out = _handler(mp, f"create material request {SO}")
+    assert out["requires_confirmation"] is True
+    assert "FG-1: 2.25" in out["preview"] and str(SHORT) not in out["preview"]
+    assert mp.writes == []
+
+
+def _status_line(world, text):
+    from raven_ai_agent.agents import sales_order_followup_agent as fu
+
+    world.monkeypatch.setattr(fu, "resolve_document_name_safe", lambda dt, n: n, raising=False)
+    out = _in_chat(fu.SalesOrderFollowupAgent(AUTHOR).process_command, text)
+    [line] = [x for x in str(out).splitlines() if "Inventory:" in x]
+    return line.strip()
+
+
+@pytest.mark.parametrize("text", [f"status {SO}", f"diagnose {SO}"])
+@pytest.mark.parametrize("bin_read,qty,verdict", [
+    (False, QTY, "Inventory: not readable by you / sin permiso de lectura"),
+    (False, SHORT, "Inventory: not readable by you / sin permiso de lectura"),
+    (True, QTY, "Inventory: ✅ Sufficient"),
+    (True, SHORT, "Inventory: ❌ Insufficient"),
+])
+def test_the_status_inventory_line(mp, text, bin_read, qty, verdict):
+    """D3: no false "Insufficient" when the stock is not readable."""
+    _world(mp, bin_read=bin_read, qty=qty)
+    assert _status_line(mp, text) == verdict
 
 
 def test_the_item_rows_carry_no_quantity_and_no_verdict_without_bin_read(mp):

@@ -45,6 +45,14 @@ BATCH_TO_BILL_REFUSAL = (
 )
 
 
+def _inventory_verdict(sufficient) -> str:
+    """TASKS-511 F2 (D3): the status line's inventory verdict; None (the
+    stock is not readable by the author) shows the sentence, no verdict."""
+    if sufficient is None:
+        return chat_guard.STOCK_NOT_READABLE
+    return "✅ Sufficient" if sufficient else "❌ Insufficient"
+
+
 class SalesOrderFollowupAgent:
     """AI Agent for Sales Order follow-up and fulfillment tracking"""
     
@@ -874,16 +882,20 @@ class SalesOrderFollowupAgent:
             if so.delivery_status == "Fully Delivered":
                 return {"success": True, "message": f"✅ SO {self.make_link('Sales Order', so_name)} is already fully delivered."}
 
-            # Check inventory before creating DN (TASKS-511 F2: the check
-            # reads Bin, so it asks Bin read)
-            chat_guard.require("Bin", "read")
+            # Check inventory before creating DN (TASKS-511 F2: no new right;
+            # without Bin read the refusal names the short item, no figure)
+            figures = chat_guard.may("Bin", "read")
             shortages = []
             for item in so.items:
-                available = chat_guard.stock_qty(item.item_code, item.warehouse)
+                available = frappe.db.get_value("Bin",
+                    {"item_code": item.item_code, "warehouse": item.warehouse},
+                    "actual_qty") or 0
                 if flt(available) < flt(item.qty - (item.delivered_qty or 0)):
                     remaining = flt(item.qty) - flt(item.delivered_qty or 0)
                     shortages.append(
                         f"  ❌ {item.item_code}: need {remaining}, have {available} in {item.warehouse}"
+                        if figures else
+                        f"  ❌ {item.item_code}: short in {item.warehouse} (stock {chat_guard.STOCK_NOT_READABLE})"
                     )
 
             if shortages:
@@ -1143,7 +1155,9 @@ class SalesOrderFollowupAgent:
                 "grand_total": so.grand_total,
                 "delivery_date": str(so.delivery_date) if so.delivery_date else None,
                 "next_action": self.STATUS_NEXT_ACTIONS.get(so.status, "Review order status"),
-                "inventory_sufficient": all_sufficient,
+                # TASKS-511 F2 (D3): no verdict when the stock is not readable
+                "inventory_sufficient": None if any(
+                    i["available_qty"] == chat_guard.STOCK_NOT_READABLE for i in inventory_status) else all_sufficient,
                 "inventory_details": inventory_status,
                 "linked_documents": {
                     "delivery_notes": [d.parent for d in delivery_notes],
@@ -1574,7 +1588,7 @@ class SalesOrderFollowupAgent:
                     f"  Delivery: {result['delivery_status']} | Billing: {result['billing_status']}\n"
                     f"  Total: {result['grand_total']}\n"
                     f"  Delivery Date: {result['delivery_date']}\n"
-                    f"  Inventory: {'✅ Sufficient' if result['inventory_sufficient'] else '❌ Insufficient'}\n\n"
+                    f"  Inventory: {_inventory_verdict(result['inventory_sufficient'])}\n\n"
                     f"  ➡️ **Next:** {result['next_action']}\n"
                 )
                 # Show linked documents
@@ -1601,7 +1615,7 @@ class SalesOrderFollowupAgent:
                     f"  Delivery: {result['delivery_status']} | Billing: {result['billing_status']}\n"
                     f"  Total: {result['grand_total']}\n"
                     f"  Delivery Date: {result['delivery_date']}\n"
-                    f"  Inventory: {'✅ Sufficient' if result['inventory_sufficient'] else '❌ Insufficient'}\n\n"
+                    f"  Inventory: {_inventory_verdict(result['inventory_sufficient'])}\n\n"
                     f"  ➡️ **Next:** {result['next_action']}\n"
                 )
                 # Show linked Work Orders (NEW)

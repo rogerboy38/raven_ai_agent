@@ -411,9 +411,7 @@ class SalesMixin:
                 chat_guard.require("Sales Order", "read", so_name)  # TASKS-501 A4
                 so = frappe.get_doc("Sales Order", so_name)
                 
-                # Check which items need purchasing (TASKS-511 F2: the
-                # quantities come from Bin, so they ask Bin read)
-                chat_guard.require("Bin", "read")
+                # Check which items need purchasing
                 items_to_request = []
                 for item in so.items:
                     available = frappe.db.get_value("Bin", 

@@ -334,11 +334,13 @@ class WorkflowOrchestrator:
             except ImportError:
                 pass  # truth_hierarchy not available, skip guard
 
-            # Check inventory first (TASKS-511 F2: the check reads Bin, so it
-            # asks Bin read)
-            chat_guard.require("Bin", "read")
+            # Check inventory first (TASKS-511 F2: no new right; without Bin
+            # read the refusal names the short item, no figure)
+            figures = chat_guard.may("Bin", "read")
             for item in so.items:
-                available = chat_guard.stock_qty(item.item_code, item.warehouse)
+                available = frappe.db.get_value("Bin",
+                    {"item_code": item.item_code, "warehouse": item.warehouse},
+                    "actual_qty") or 0
                 if flt(available) < flt(item.qty):
                     return {
                         "step": 6, "success": False,
@@ -346,6 +348,9 @@ class WorkflowOrchestrator:
                             f"Insufficient stock for {item.item_code}: "
                             f"need {item.qty}, have {available} in {item.warehouse}. "
                             f"Complete manufacturing first."
+                        ) if figures else (
+                            f"Insufficient stock for {item.item_code} in {item.warehouse} "
+                            f"(stock {chat_guard.STOCK_NOT_READABLE}). Complete manufacturing first."
                         )
                     }
 

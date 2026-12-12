@@ -181,9 +181,7 @@ class TestSalesOrderFollowupAgent(unittest.TestCase):
             mock_dn.insert = MagicMock()
             mock_dn.submit = MagicMock()
             
-            # TASKS-511 F2: the stock quantity is read through chat_guard
-            with patch('erpnext.selling.doctype.sales_order.sales_order.make_delivery_note', return_value=mock_dn), \
-                    patch('raven_ai_agent.api.chat_guard.stock_qty', return_value=1000):
+            with patch('erpnext.selling.doctype.sales_order.sales_order.make_delivery_note', return_value=mock_dn):
                 agent = SalesOrderFollowupAgent()
                 result = agent.create_delivery_note("SO-TEST-001")
                 
