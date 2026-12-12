@@ -306,20 +306,36 @@ class BOMAgentSkill(SkillBase):
         )
 
     # ---- read-only reports (implemented here, previously fictional) --- #
+    @staticmethod
+    def _multi_default(limit: int):
+        """TASKS-511 F6: (item, count) of items with more than one default
+        submitted BOM, counted over the BOMs the author may read (get_list)."""
+        from collections import Counter
+
+        rows = frappe.get_list("BOM", filters={"is_default": 1, "docstatus": 1}, pluck="item",
+                               limit_page_length=0)
+        return [(item, c) for item, c in Counter(rows or []).items() if c > 1][:limit]
+
     def _bom_health(self) -> Dict:
+        # TASKS-511 F6: read on BOM first; the Work Order, BOM Creator and
+        # Server Script parts ask their own DocType; names only from rows the
+        # author may read (get_list, or a per-row check after a join).
+        chat_guard.require("BOM", "read")
         total = frappe.db.count("BOM")
         active = frappe.db.count("BOM", {"is_active": 1})
         default = frappe.db.count("BOM", {"is_default": 1})
         draft = frappe.db.count("BOM", {"docstatus": 0})
         cancelled = frappe.db.count("BOM", {"docstatus": 2})
-        multi_default = frappe.db.sql("""
-            SELECT item, COUNT(*) c FROM `tabBOM`
-            WHERE is_default=1 AND docstatus=1 GROUP BY item HAVING c>1 LIMIT 5""")
-        creators = frappe.db.count("BOM Creator") if frappe.db.exists("DocType", "BOM Creator") else 0
+        multi_default = self._multi_default(5)
+        if not frappe.db.exists("DocType", "BOM Creator"):
+            creators = 0
+        else:
+            creators = None if not chat_guard.may("BOM Creator", "read") else frappe.db.count("BOM Creator")
         lines = [
             "📦 **BOM Health**", "",
             f"- Total BOMs: **{total}** (active {active} · default {default} · draft {draft} · cancelled {cancelled})",
-            f"- BOM Creators: **{creators}**",
+            f"- BOM Creators: **{creators}**" if creators is not None
+            else f"- BOM Creators: {chat_guard.sentence('BOM Creator', 'read')}",
         ]
         if multi_default:
             lines.append(f"- ⚠️ Items with MULTIPLE default BOMs (B009): {', '.join(r[0] for r in multi_default)}")
@@ -327,12 +343,15 @@ class BOMAgentSkill(SkillBase):
             lines.append("- ✅ No items with duplicate default BOMs (B009)")
         # v2: WOs pointing at missing BOMs — the #70 failure mode the old
         # health check missed entirely.
-        broken_wos = frappe.db.sql("""
+        wo_refused = chat_guard.refusal("Work Order", "read")
+        broken_wos = [] if wo_refused else [r for r in frappe.db.sql("""
             SELECT wo.name, wo.bom_no, wo.docstatus FROM `tabWork Order` wo
             LEFT JOIN `tabBOM` b ON b.name = wo.bom_no
             WHERE wo.bom_no IS NOT NULL AND wo.bom_no != '' AND b.name IS NULL
-              AND wo.docstatus < 2 LIMIT 10""")
-        if broken_wos:
+              AND wo.docstatus < 2 LIMIT 10""") if chat_guard.may("Work Order", "read", r[0])]
+        if wo_refused:
+            lines.append(f"- Work Orders: {wo_refused}")
+        elif broken_wos:
             lines.append(f"- 🚨 **{len(broken_wos)} Work Orders point at MISSING BOMs** (#70 class):")
             for name, bom_no, ds in broken_wos:
                 state = "draft" if ds == 0 else "submitted"
@@ -341,10 +360,10 @@ class BOMAgentSkill(SkillBase):
         else:
             lines.append("- ✅ No Work Orders pointing at missing BOMs")
         # v2: self-referencing BOMs (B008)
-        self_ref = frappe.db.sql("""
+        self_ref = [r for r in frappe.db.sql("""
             SELECT bi.parent FROM `tabBOM Item` bi
             JOIN `tabBOM` b ON b.name = bi.parent
-            WHERE bi.item_code = b.item LIMIT 5""")
+            WHERE bi.item_code = b.item LIMIT 5""") if chat_guard.may("BOM", "read", r[0])]
         if self_ref:
             lines.append(f"- 🚨 Self-referencing BOMs (B008): {', '.join(r[0] for r in self_ref)}")
         else:
@@ -361,8 +380,13 @@ class BOMAgentSkill(SkillBase):
         `import`/`from x import` are always illegal in Frappe server scripts
         (restricted sandbox); any hit here WILL throw at runtime."""
         lines = []
+        # TASKS-511 F6: read on Server Script first; only the scripts the
+        # author may read (get_list)
+        refused = chat_guard.refusal("Server Script", "read")
+        if refused:
+            return [f"- Server Scripts: {refused}"]
         try:
-            rows = frappe.get_all(
+            rows = frappe.get_list(
                 "Server Script", filters={"disabled": 0},
                 fields=["name", "script_type", "reference_doctype", "script"])
         except Exception:  # noqa: BLE001
@@ -401,7 +425,8 @@ class BOMAgentSkill(SkillBase):
         item = q.split("bom status", 1)[-1].strip() or None
         if not item:
             return self._reply("Usage: `@ai bom status <ITEM-CODE>`")
-        rows = frappe.get_all(
+        chat_guard.require("BOM", "read")  # TASKS-511 F6
+        rows = frappe.get_list(
             "BOM", filters={"item": item},
             fields=["name", "is_active", "is_default", "docstatus", "total_cost"],
             order_by="modified desc", limit=10,
@@ -416,26 +441,27 @@ class BOMAgentSkill(SkillBase):
         return self._reply("\n".join(lines))
 
     def _bom_issues(self) -> Dict:
+        chat_guard.require("BOM", "read")  # TASKS-511 F6
         issues = []
-        multi_default = frappe.db.sql("""
-            SELECT item, COUNT(*) c FROM `tabBOM`
-            WHERE is_default=1 AND docstatus=1 GROUP BY item HAVING c>1 LIMIT 10""")
+        multi_default = self._multi_default(10)
         for item, c in multi_default:
             issues.append(f"⚠️ **{item}** has {c} default BOMs")
-        inactive_default = frappe.get_all(
+        inactive_default = frappe.get_list(
             "BOM", filters={"is_default": 1, "is_active": 0}, pluck="name", limit=10)
         for n in inactive_default:
             issues.append(f"⚠️ **{n}** is default but inactive")
-        drafts_old = frappe.db.sql("""
-            SELECT name FROM `tabBOM` WHERE docstatus=0
-            AND modified < DATE_SUB(NOW(), INTERVAL 90 DAY) LIMIT 10""")
-        for (n,) in drafts_old:
+        drafts_old = frappe.get_list(
+            "BOM", filters={"docstatus": 0,
+                            "modified": ["<", frappe.utils.add_days(frappe.utils.nowdate(), -90)]},
+            pluck="name", limit=10)
+        for n in drafts_old:
             issues.append(f"🕸️ **{n}** draft untouched >90 days")
         if not issues:
             return self._reply("✅ **BOM issues scan** — nothing found.")
         return self._reply("📦 **BOM issues** (" + str(len(issues)) + ")\n\n" + "\n".join(f"- {i}" for i in issues))
 
     def _serial_health(self) -> Dict:
+        chat_guard.require("Serial No", "read")  # TASKS-511 F6 (counts only)
         total = frappe.db.count("Serial No")
         by_status = frappe.db.sql(
             "SELECT status, COUNT(*) FROM `tabSerial No` GROUP BY status")
@@ -461,7 +487,8 @@ class BOMAgentSkill(SkillBase):
         batch = q.split("serial batch", 1)[-1].strip()
         if not batch:
             return self._reply("Usage: `@ai serial batch <BATCH>`")
-        rows = frappe.get_all(
+        chat_guard.require("Serial No", "read")  # TASKS-511 F6
+        rows = frappe.get_list(
             "Serial No", filters={"batch_no": batch},
             fields=["name", "status"], limit=25)
         if not rows:
@@ -646,6 +673,9 @@ class BOMAgentSkill(SkillBase):
         item = re.sub(r".*\b(?:bom\s+lots|lotes\s+bom)\b", "", q, flags=re.IGNORECASE).strip()
         if not item:
             return self._reply("Usage: `@ai bom lots <ITEM-CODE>`")
+        # TASKS-511 F6: read on the lots shown (Batch AMB or Batch) first
+        if not (chat_guard.may("Batch AMB", "read") or chat_guard.may("Batch", "read")):
+            raise chat_guard.ChatRefused(chat_guard.sentence("Batch", "read"))
 
         # PRIMARY SOURCE (rvnv2r1 executor probes): Batch AMB rows ARE the
         # production lots and carry the goldens. tabBatch<->Batch AMB has NO
@@ -673,7 +703,8 @@ class BOMAgentSkill(SkillBase):
 
         # FALLBACK: tabBatch listing (non-AMB items/sites), decorated with any
         # Batch AMB goldens reachable by name/link joins.
-        rows = frappe.get_all(
+        chat_guard.require("Batch", "read")  # TASKS-511 F6
+        rows = frappe.get_list(
             "Batch", filters={"item": ["like", f"%{item}%"]},
             fields=["name", "batch_qty", "item"], limit=50)
         if not rows:
@@ -705,7 +736,9 @@ class BOMAgentSkill(SkillBase):
         try:
             if not frappe.db.exists("DocType", "Batch AMB"):
                 return []
-            return frappe.get_all(
+            if not chat_guard.may("Batch AMB", "read"):  # TASKS-511 F6
+                return []
+            return frappe.get_list(
                 "Batch AMB",
                 filters={"custom_golden_number": ["like", f"{prod4}%"]},
                 fields=["name", "custom_golden_number", "lote_amb_reference"],
@@ -723,9 +756,11 @@ class BOMAgentSkill(SkillBase):
                 return {}
         except Exception:  # noqa: BLE001
             return {}
+        if not chat_guard.may("Batch AMB", "read"):  # TASKS-511 F6
+            return {}
         out = {}
         try:
-            rows = frappe.get_all(
+            rows = frappe.get_list(
                 "Batch AMB", filters={"name": ["in", list(batch_names)]},
                 fields=["name", "custom_golden_number"])
             out.update({r["name"]: r["custom_golden_number"]
@@ -736,7 +771,7 @@ class BOMAgentSkill(SkillBase):
             pass
         for link_field in ("batch", "batch_no", "erpnext_batch", "batch_id"):
             try:
-                rows = frappe.get_all(
+                rows = frappe.get_list(
                     "Batch AMB", filters={link_field: ["in", list(batch_names)]},
                     fields=[link_field, "custom_golden_number"])
                 out.update({r[link_field]: r["custom_golden_number"]

@@ -12,6 +12,7 @@ def frappe_mock():
     if not hasattr(frappe, "conf"):
         frappe.conf = MagicMock()
     frappe.get_all = MagicMock(return_value=[])
+    frappe.get_list = MagicMock(return_value=[])  # TASKS-511 F6: the readers use get_list
     # order-independence: default = amb_w_tds absent; tests that exercise the
     # amb path override get_attr explicitly (mock module is shared across files)
     frappe.get_attr = MagicMock(side_effect=ImportError("amb_w_tds not installed"))
@@ -159,7 +160,7 @@ class TestP7GoldenFefo:
         rows = [MagicMock(name_=None) for _ in range(2)]
         r1 = MagicMock(batch_qty=10, item="0227"); r1.name = "0227002251"
         r2 = MagicMock(batch_qty=5, item="0227"); r2.name = "0227001251"
-        frappe_mock.get_all = MagicMock(return_value=[r1, r2])
+        frappe_mock.get_list = MagicMock(return_value=[r1, r2])
         r = _skill().handle("bom lots 0227")
         body = r["response"]
         assert body.index("0227001251") < body.index("0227002251")
@@ -240,7 +241,7 @@ class TestFefoGoldenSource:
                 return [{"name": "LOTE-B", "custom_golden_number": "0334009263"},
                         {"name": "LOTE-A", "custom_golden_number": "0334002263"}]
             return []
-        frappe_mock.get_all = MagicMock(side_effect=get_all)
+        frappe_mock.get_list = MagicMock(side_effect=get_all)
         frappe_mock.db.exists = MagicMock(return_value=True)
         r = _skill().handle("bom lots 0334")
         body = r["response"]
@@ -253,7 +254,7 @@ class TestFefoGoldenSource:
         b2 = MagicMock(batch_qty=1, item="0227"); b2.name = "LOTE-XYZ"    # nothing
         def get_all(dt, filters=None, fields=None, limit=None):
             return [b1, b2] if dt == "Batch" else []
-        frappe_mock.get_all = MagicMock(side_effect=get_all)
+        frappe_mock.get_list = MagicMock(side_effect=get_all)
         frappe_mock.db.exists = MagicMock(return_value=True)
         r = _skill().handle("bom lots 0227")
         body = r["response"]
@@ -262,7 +263,7 @@ class TestFefoGoldenSource:
 
     def test_batch_amb_absent_fails_open(self, frappe_mock):
         b1 = MagicMock(batch_qty=1, item="0227"); b1.name = "LOTE-1"
-        frappe_mock.get_all = MagicMock(return_value=[b1])
+        frappe_mock.get_list = MagicMock(return_value=[b1])
         frappe_mock.db.exists = MagicMock(return_value=False)
         r = _skill().handle("bom lots 0227")
         assert r["handled"] and "no-golden" in r["response"]
@@ -280,7 +281,7 @@ class TestFefoBatchAmbPrimary:
                         {"name": "LOTE-26-14-0001", "custom_golden_number": "0334002263",
                          "lote_amb_reference": ""}]
             return []
-        frappe_mock.get_all = MagicMock(side_effect=get_all)
+        frappe_mock.get_list = MagicMock(side_effect=get_all)
         frappe_mock.db.exists = MagicMock(return_value=True)
         r = _skill().handle("bom lots 0334")
         body = r["response"]
@@ -297,7 +298,7 @@ class TestFefoBatchAmbPrimary:
             if dt == "Batch":
                 return [b1]
             return []
-        frappe_mock.get_all = MagicMock(side_effect=get_all)
+        frappe_mock.get_list = MagicMock(side_effect=get_all)
         frappe_mock.db.exists = MagicMock(return_value=True)
         r = _skill().handle("bom lots 0227")
         assert "0227001251" in r["response"] and "from batch name" in r["response"]
@@ -315,7 +316,7 @@ class TestServerScriptHazardDetector:
             if dt == "Server Script":
                 return scripts
             return []
-        frappe_mock.get_all = MagicMock(side_effect=get_all)
+        frappe_mock.get_list = MagicMock(side_effect=get_all)
         frappe_mock.conf = MagicMock()
         frappe_mock.conf.get = MagicMock(return_value=enabled)
         return _skill().handle("bom health")["response"]
