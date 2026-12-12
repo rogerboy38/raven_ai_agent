@@ -527,3 +527,128 @@ def test_census_mfg_dashboard_lists_work_orders_by_get_list(w):
     assert "No active Work Orders" in out
     assert [c.args[0] for c in w.frappe.get_list.call_args_list] == ["Work Order"]
     assert w.frappe.get_all.call_args_list == []
+
+
+# ------------------------------------------- surviving mutants (TASKS-511) --
+
+def test_the_rnd_bom_view_skips_an_unreadable_bom_creator(w):
+    """Mutant F2-b3: the R&D fallback opened a BOM Creator the author may
+    not read (the BOM of that name readable but missing)."""
+    from raven_ai_agent.agents.rnd_agent import RnDAgent
+
+    w.allow("BOM", "read", "X-1")
+    w.add("BOM Creator", "X-1", item_code="SECRET-ITEM", status="Draft", raw_material_cost=1, items=[])
+    out = _in_chat(lambda: RnDAgent(AUTHOR)._get_bom_or_creator("X-1"))
+    assert "SECRET-ITEM" not in out and ("BOM Creator", "X-1") not in w.loaded
+
+
+def test_census_diagnose_skips_an_unreadable_delivery_note(w, monkeypatch):
+    """Mutant F2-t4: diagnose opened every Delivery Note of the order."""
+    from raven_ai_agent.agents.task_validator import TaskValidator
+
+    w.add("Quotation", "QTN-1", items=[], docstatus=1, party_name="C", grand_total=1, currency="USD",
+          payment_terms_template="T", tc_name="TC", valid_till=None)
+    w.allow("Quotation", "read", "QTN-1")
+    w.allow("Sales Order", "read", "SO-1")
+    w.add("Delivery Note", "DN-HIDDEN", docstatus=1, grand_total=1)
+    w.frappe.get_all.side_effect = lambda dt, **k: (
+        [SimpleNamespace(parent="SO-1")] if dt == "Sales Order Item"
+        else [SimpleNamespace(parent="DN-HIDDEN", item_code="I", qty=1)] if dt == "Delivery Note Item" else [])
+    monkeypatch.setattr(TaskValidator, "_validate_sales_order_against_quotation", lambda self, so, q: {})
+    try:
+        out = _in_chat(lambda: TaskValidator()._diagnose_from_quotation("QTN-1"))
+    except Exception:  # noqa: BLE001 — only the loads matter here
+        out = None
+    assert ("Delivery Note", "DN-HIDDEN") not in w.loaded and "DN-HIDDEN" not in str(out)
+
+
+def _pipeline_world(w, monkeypatch, dn=None, si=None, customer="CUST-1"):
+    from raven_ai_agent.api import truth_hierarchy as th
+
+    monkeypatch.setattr(th, "resolve_document_name", lambda dt, n: "QTN-1")
+    monkeypatch.setattr(th, "check_existing_so", lambda q: "SO-1")
+    monkeypatch.setattr(th, "check_existing_dn", lambda so: dn)
+    monkeypatch.setattr(th, "check_existing_si", lambda **k: si)
+    w.add("Quotation", "QTN-1", grand_total=1, status="Ordered", docstatus=1, currency="USD", party_name="C",
+          payment_schedule=[])
+    w.add("Sales Order", "SO-1", grand_total=1, status="To Bill", docstatus=1, currency="USD",
+          payment_terms_template=None, customer=customer)
+    w.allow("Quotation", "read", "QTN-1")
+    w.allow("Sales Order", "read", "SO-1")
+    return th
+
+
+def test_census_pipeline_validation_skips_an_unreadable_delivery_note(w, monkeypatch):
+    """Mutant F2-h3: the Delivery Note refusal ignored."""
+    th = _pipeline_world(w, monkeypatch, dn="DN-HIDDEN")
+    w.add("Delivery Note", "DN-HIDDEN", grand_total=1, status="Completed", docstatus=1)
+    out = _in_chat(lambda: th.validate_pipeline("QTN-1"))
+    assert _refusal("Delivery Note") in out["issues"] and "delivery_note" not in out["documents"]
+    assert ("Delivery Note", "DN-HIDDEN") not in w.loaded
+
+
+def test_census_pipeline_validation_reads_no_unreadable_customer(w, monkeypatch):
+    """Mutant F2-h4: the Customer refusal ignored before the CFDI fields."""
+    th = _pipeline_world(w, monkeypatch, si="SI-1", customer="CUST-HIDDEN")
+    w.add("Sales Invoice", "SI-1", grand_total=1, status="Unpaid", docstatus=1, currency="USD",
+          mx_payment_option="PUE", mx_cfdi_use="G03")
+    w.allow("Sales Invoice", "read", "SI-1")
+    w.existing.add(("Customer", "CUST-HIDDEN"))
+    cfdi = []
+    monkeypatch.setattr(th, "resolve_mx_cfdi_fields", lambda **k: cfdi.append(k) or {})
+    out = _in_chat(lambda: th.validate_pipeline("QTN-1"))
+    assert _refusal("Customer") in out["issues"] and cfdi == []
+    assert out["documents"]["sales_invoice"]["name"] == "SI-1"
+
+
+def test_census_audit_findings_keep_only_readable_meetings(w):
+    """Mutant F2-q7: the audit rows not filtered per meeting."""
+    w.allow("Quality Meeting", "read")
+    w.allow("Quality Meeting", "read", "QM-OK")
+    w.existing.add(("Quality Meeting", "QM-HIDDEN"))
+    w.db.sql.return_value = [{"meeting": "QM-OK", "minute": "visible"},
+                             {"meeting": "QM-HIDDEN", "minute": "SECRET-MINUTE"}]
+    out = _in_chat(lambda: _quality()._audit_findings())
+    assert "visible" in out["message"] and "SECRET-MINUTE" not in out["message"]
+
+
+def test_census_formulation_advisor_needs_ledger_read_even_with_batch_read(w):
+    """Mutant F2-f7: the Stock Ledger Entry require dropped (the Batch
+    require masked it)."""
+    from raven_ai_agent.skills.formulation_advisor.skill import FormulationAdvisorSkill
+
+    w.allow("Batch", "read")
+    s = FormulationAdvisorSkill()
+    s.advisor.frappe = w.frappe
+    with pytest.raises(_cg().ChatRefused) as refused:
+        _in_chat(lambda: s.advisor.get_warehouse_batches("WH"))
+    assert str(refused.value) == _refusal("Stock Ledger Entry")
+    assert w.frappe.get_all.call_args_list == [] and w.frappe.get_list.call_args_list == []
+
+
+def test_census_formulation_advisor_lists_the_ledger_by_get_list(w):
+    """Mutant F2-f8: the ledger listed through get_all."""
+    from raven_ai_agent.skills.formulation_advisor.skill import FormulationAdvisorSkill
+
+    w.allow("Batch", "read")
+    w.allow("Stock Ledger Entry", "read")
+    s = FormulationAdvisorSkill()
+    s.advisor.frappe = w.frappe
+    w.frappe.get_list.return_value = []
+    assert _in_chat(lambda: s.advisor.get_warehouse_batches("WH")) == []
+    assert [c.args[0] for c in w.frappe.get_list.call_args_list] == ["Stock Ledger Entry"]
+    assert w.frappe.get_all.call_args_list == []
+
+
+def test_census_followup_status_hides_an_unreadable_delivery_note(w, monkeypatch):
+    """Mutant F2-s2: the order status listed every Delivery Note."""
+    from raven_ai_agent.agents import sales_order_followup_agent as fu
+
+    monkeypatch.setattr(fu, "resolve_document_name_safe", lambda dt, n: n, raising=False)
+    w.add("Sales Order", "SO-1", docstatus=1, status="To Deliver", items=[], customer="C", delivery_status="",
+          billing_status="", grand_total=1, delivery_date=None)
+    w.allow("Sales Order", "read", "SO-1")
+    w.existing.add(("Delivery Note", "DN-HIDDEN"))
+    w.frappe.get_all.side_effect = lambda dt, **k: [SimpleNamespace(parent="DN-HIDDEN")] if dt == "Delivery Note Item" else []
+    out = _in_chat(lambda: fu.SalesOrderFollowupAgent(AUTHOR).get_so_status("SO-1"))
+    assert out["success"] is True and out["linked_documents"]["delivery_notes"] == []
