@@ -7,8 +7,13 @@ through ``chat_guard.stock_qty``: without Bin read the answer shows
 ``STOCK_NOT_READABLE`` in place of the quantity (no number, no ✅/❌ verdict),
 the rest unchanged. Where the quantity decides a write (the Material Request
 from a Sales Order, the Delivery Note shortage check in the follow-up agent
-and in the orchestrator's step 6), the command asks Bin read first and
-answers the standing refusal sentence.
+and in the orchestrator's step 6), the command asks NO new right (Hugh's
+ruling, SF-A): it runs its stock check as before, and without Bin read it
+shows no figure: a shortage refusal names the short item and warehouse, and
+the Material Request preview names each item with the sentence in place of
+the quantity (the document keeps its quantities). With Bin read, as before.
+D3: the follow-up `status` / `diagnose` inventory line shows the sentence,
+not a verdict, when the stock is not readable.
 
 DB-free (tests/conftest.py, tests/t501_fakes.py); no network, no provider.
 """
