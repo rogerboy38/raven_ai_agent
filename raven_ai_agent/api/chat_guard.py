@@ -614,6 +614,34 @@ def lot_items(doc) -> list:
     return out
 
 
+def strip_lots(dn, lots) -> None:
+    """TASKS-511 D2: on the rows of ``lots``, before the insert: no lot, no
+    serial number, no bundle, and ``use_serial_batch_fields`` 0. ERPNext's
+    validate (``set_missing_item_details`` -> ``get_item_details`` ->
+    ``update_stock``, erpnext/stock/get_item_details.py) picks a lot into
+    ``batch_no`` when Stock Settings ``auto_create_serial_and_batch_bundle_for_outward``
+    is on and the row uses the serial/batch fields; with the row's flag off
+    it picks none. A person picks the lots in the form."""
+    for row in dn.get("items") or []:
+        if row.item_code in lots:
+            row.use_serial_batch_fields = 0
+            row.batch_no = None
+            row.serial_no = None
+            row.serial_and_batch_bundle = None
+
+
+def keep_lots_out(dn, lots) -> None:
+    """TASKS-511 D2: after the insert, if anything still put a lot, a serial
+    number or a bundle on a row of ``lots``, clear it and save the draft
+    once (the author's write right; validate picks none with the flag off)."""
+    if any(row.item_code in lots and (getattr(row, "batch_no", None) or getattr(row, "serial_no", None)
+                                      or getattr(row, "serial_and_batch_bundle", None))
+           for row in dn.get("items") or []):
+        strip_lots(dn, lots)
+        guard("Delivery Note", "write", dn)
+        dn.save()
+
+
 def require_lot(lot: str, item_code: str) -> None:
     """A named lot must be an existing stock Batch the author may read, of
     ``item_code``; a plain read, never a create or a pick."""

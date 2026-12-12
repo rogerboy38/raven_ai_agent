@@ -356,14 +356,16 @@ class WorkflowExecutor:
 
             from erpnext.selling.doctype.sales_order.sales_order import make_delivery_note
             dn = make_delivery_note(so_name)
-            chat_guard.guard("Delivery Note", "create")
-            dn.insert()
-
             # TASKS-511 F9: in chat, an item that carries lots leaves the
             # Delivery Note a draft with no lot and no bundle (a person picks
-            # the lots in the form); nothing is picked here
+            # the lots in the form); nothing is picked here (D2: nor by
+            # ERPNext's insert)
             lots = chat_guard.lot_items(dn)
+            chat_guard.strip_lots(dn, lots)
+            chat_guard.guard("Delivery Note", "create")
+            dn.insert()
             if lots:
+                chat_guard.keep_lots_out(dn, lots)
                 frappe.db.commit()
                 return {"success": True, "name": dn.name, "draft": True,
                         "message": chat_guard.DN_LOTS_IN_FORM.format(dn=dn.name, items=", ".join(lots)),

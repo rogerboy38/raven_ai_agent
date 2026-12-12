@@ -351,10 +351,12 @@ class WorkflowOrchestrator:
 
             from erpnext.selling.doctype.sales_order.sales_order import make_delivery_note
             dn = make_delivery_note(so.name)
+            lots = chat_guard.lot_items(dn)  # TASKS-511 F9: chat picks no lot
+            chat_guard.strip_lots(dn, lots)  # D2: nor ERPNext's insert
             chat_guard.guard("Delivery Note", "create")  # TASKS-501 A4
             dn.insert()
-            lots = chat_guard.lot_items(dn)  # TASKS-511 F9: chat picks no lot
             if lots:
+                chat_guard.keep_lots_out(dn, lots)
                 frappe.db.commit()
                 return {
                     "step": 6, "success": False, "dn_name": dn.name,
