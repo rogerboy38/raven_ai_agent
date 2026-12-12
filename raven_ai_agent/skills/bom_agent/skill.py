@@ -28,16 +28,25 @@ from raven_ai_agent.skills.bom_agent import family as family_mod
 from raven_ai_agent.skills.bom_agent import golden
 from raven_ai_agent.skills.framework import SkillBase
 
-# TASKS-501 F2: what the amb_w_tds pipeline writes when confirmed, said in
-# its plan, and the one sentence when a right it needs is missing.
-PIPELINE_WRITES = (
-    "⚠️ Confirming runs the AI-BOM pipeline: it creates the missing Items, creates "
-    "and SUBMITS the BOMs (submitted, not drafts) and makes each new BOM its item's "
-    "default BOM (the item's other BOMs stop being default). / Al confirmar, el "
-    "pipeline crea los artículos que faltan, crea y VALIDA (submit) las listas de "
-    "materiales y hace de cada nueva lista la predeterminada de su artículo (las "
-    "demás listas del artículo dejan de serlo)."
+# TASKS-511 F5 (ruled): the amb_w_tds pipeline runs from chat as a dry run
+# only; its real run (Items created, BOMs created AND submitted with
+# permissions ignored on its side) is done in the certificates app's form.
+PIPELINE_NOT_BY_CHAT = (
+    "Creating the BOMs from a TDS is not run by chat: it creates Items and creates and "
+    "submits BOMs. Run it from the certificates app (amb_w_tds), in its form. Nothing was "
+    "created. / La creación de las listas de materiales desde una TDS no se ejecuta por "
+    "chat: crea artículos y crea y valida listas de materiales. Ejecútela desde la app de "
+    "certificados (amb_w_tds), en su formulario. No se creó nada."
 )
+# TASKS-511 F5: the fallback (certificates app missing) makes one draft BOM
+# Creator from a named TDS, nothing else.
+FALLBACK_NEEDS_TDS = (
+    "Name the TDS: `create bom from tds <TDS>`. Without the certificates app, chat makes "
+    "at most a draft BOM Creator from a TDS. Nothing was created. / Indique la TDS: "
+    "`crear bom desde tds <TDS>`. Sin la app de certificados, el chat crea como máximo un "
+    "BOM Creator en borrador desde una TDS. No se creó nada."
+)
+# TASKS-501 F2: the one sentence when a right the dry run needs is missing.
 PIPELINE_REFUSAL = (
     "You may not run the AI-BOM pipeline: it needs read on the TDS, create and write "
     "on Item, create, write and submit on BOM. / No puede ejecutar el pipeline AI-BOM: "
@@ -131,8 +140,10 @@ class BOMAgentSkill(SkillBase):
         pipeline (per-product master templates, dry-run-first whitelisted
         API). Fallback: raven's template-copy agent.
 
-        Convention: without `!` -> DRY RUN preview (no writes); with `!`
-        -> real draft creation. Matches the existing ! execute discipline."""
+        TASKS-511 F5 (ruled): the pipeline runs from chat as a DRY RUN only
+        (no plan is stored); a real run (`!` or a confirm) answers
+        ``PIPELINE_NOT_BY_CHAT`` before any call. The fallback makes at most
+        one draft BOM Creator from a named TDS, behind the confirmation."""
         confirmed, request_text = chat_guard.split_confirm(q)
         dry_run = not confirmed
 
@@ -157,44 +168,20 @@ class BOMAgentSkill(SkillBase):
             fn = None
 
         if fn is not None:
-            # TASKS-501 F2: the amb_w_tds pipeline, run for real, inserts Items
-            # and inserts AND SUBMITS BOMs with permissions ignored on its side;
-            # so before the pipeline call the author must hold read on the TDS
-            # the request names (dry run included) and, for the real run,
-            # create and write on Item, create, write and submit on BOM
-            # (TASKS-501 G1); else one refusal sentence, whichever is missing.
-            self._require_pipeline_rights(request_text, writes=not dry_run)
+            # TASKS-511 F5 (ruled): the real run is not done by chat, so it is
+            # refused before any right is asked or the pipeline is called.
             if not dry_run:
-                # TASKS-501 A2/A4: the rights first, then a confirmed command
-                chat_guard.gate(True, "bom_creator_from_tds", {}, request_text, "")
+                return self._reply(f"🚫 {PIPELINE_NOT_BY_CHAT}")
+            # TASKS-501 F2: the dry run needs read on the TDS the request names.
+            self._require_pipeline_rights(request_text, writes=False)
             try:
-                result = fn(request_text=request_text, dry_run=dry_run)
+                result = fn(request_text=request_text, dry_run=True)
             except Exception as exc:  # noqa: BLE001
                 return self._reply(f"❌ AI-BOM pipeline error: {exc}")
             body = self._format_amb_result(result)
-            if dry_run:
-                body += ("\n\n🔍 _Dry run — nothing was created. / Simulación; "
-                         f"no se creó nada._ Execute with `@ai !{request_text}`")
-                body += "\n\n" + PIPELINE_WRITES
-                # TASKS-501 A4: the same confirmation as every chat write
-                if self._pipeline_rights_held(request_text, writes=True):
-                    stored = chat_guard.store("bom_creator_from_tds", {"request": request_text}, request_text)
-                    if stored or chat_guard.superseded():
-                        # TASKS-501 H6: SUPERSEDED when the plan was not kept
-                        body += "\n\n" + chat_guard.after_store(stored)
-                return self._reply(body)
-            # Principle 1 — HONESTY: trust rows, not labels (#79). Verify.
-            verified, name = self._verify_created(result, request_text)
-            if verified:
-                body += f"\n\n✅ **VERIFIED**: BOM Creator row **{name}** exists."
-                body += self._dod_json("create_bom_creator", name, verified=True)
-            else:
-                body = (
-                    "❌ **NOT CREATED / NO SE CREÓ** — the pipeline replied but no "
-                    "BOM Creator row exists (known label bug #79).\n\n"
-                    "Pipeline transcript:\n\n" + body
-                )
-                body += self._dod_json("create_bom_creator", name or "-", verified=False)
+            body += "\n\n🔍 _Dry run — nothing was created. / Simulación; no se creó nada._"
+            # TASKS-511 F5: no plan is stored, so no confirm can run it
+            body += "\n\n" + PIPELINE_NOT_BY_CHAT
             return self._reply(body)
 
         # Fallback: raven-side agent (multi-word TDS names supported).
@@ -205,11 +192,15 @@ class BOMAgentSkill(SkillBase):
         from raven_ai_agent.agents.bom_creator_agent import _CheckedBOMCreatorAgent
 
         m = re.search(r"(?:from\s+)?tds\s+(.+)$", request_text, re.IGNORECASE)
+        # TASKS-511 F5: only a draft BOM Creator from a named TDS; the
+        # other branches of handle_bom_request (submit, create for batch) are
+        # never reached from chat.
+        if not m:
+            return self._reply(FALLBACK_NEEDS_TDS)
         # TASKS-501 A2 (point 12): the fallback writes only behind the
         # confirmation, as the pipeline path: rights first, then the plan.
         chat_guard.require("BOM Creator", "create")
-        if m:
-            chat_guard.require("TDS Product Specification", "read", m.group(1).strip().strip("'\""))
+        chat_guard.require("TDS Product Specification", "read", m.group(1).strip().strip("'\""))
         plan = chat_guard.gate(
             confirmed, "bom_creator_from_tds", {"request": request_text}, request_text,
             f"Plan: create a draft BOM Creator for: {request_text}. / "
@@ -221,11 +212,8 @@ class BOMAgentSkill(SkillBase):
         if plan is not None:
             return self._reply(plan)
         try:
-            if m:
-                tds_name = m.group(1).strip().strip("'\"")
-                result = _CheckedBOMCreatorAgent().create_bom_from_tds(tds_name)
-            else:
-                result = _CheckedBOMCreatorAgent().handle_bom_request(request_text)
+            tds_name = m.group(1).strip().strip("'\"")
+            result = _CheckedBOMCreatorAgent().create_bom_from_tds(tds_name)
         except frappe.PermissionError as refused:
             return self._reply(f"🚫 {refused}")
         if result.get("success"):
@@ -757,8 +745,9 @@ class BOMAgentSkill(SkillBase):
             "**Read**: `bom health` · `bom inspect <BOM>` · `bom status <ITEM>` · "
             "`bom issues` · `bom lots <ITEM>` (Golden-Number FEFO) · `serial health|status|batch` · "
             "`validate bom <BOM>` · `simulate blend FMIX-…`\n"
-            "**Plan/Write** (plan by default, `!` executes): `bom plan …` · "
-            "`create bom from tds <TDS>` · `bom repair wo <WO>` (draft WOs only)\n"
+            "**Dry run** (chat): `bom plan …` · `create bom from tds <TDS>` (the real run is in "
+            "the certificates app; without it, `!` makes a draft BOM Creator) · "
+            "**Plan/Write** (plan by default, `!` executes): `bom repair wo <WO>` (draft WOs only)\n"
             "**Never**: auto-submit, touch non-draft WOs, write BOM Formula (gated on #77 lifecycle)\n\n"
             f"Families / Familias: {fams}\n"
             "ES: salud bom · reparar wo · lotes bom · crear bom desde tds · validar bom")

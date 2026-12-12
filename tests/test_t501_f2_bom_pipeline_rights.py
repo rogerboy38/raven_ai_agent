@@ -1,4 +1,7 @@
-"""TASKS-501 F2: `create bom from tds` through the amb_w_tds pipeline (which,
+"""TASKS-511 F5 (ruled) replaces the real run of TASKS-501 F2: in chat the
+pipeline runs as a dry run only; `!` is refused before any call.
+
+TASKS-501 F2: `create bom from tds` through the amb_w_tds pipeline (which,
 run for real, inserts Items and inserts and submits BOMs with permissions
 ignored on its side) needs, before any pipeline call, read on the named TDS
 and create on Item, create and submit on BOM, create on BOM Creator; any one
@@ -48,13 +51,14 @@ def _chat(text):
         return BOMAgentSkill().handle(text)
 
 
-@pytest.mark.parametrize("skip", ALL)
-def test_any_missing_right_refuses_the_real_run_before_the_pipeline(w, skip):
-    from raven_ai_agent.skills.bom_agent.skill import PIPELINE_REFUSAL
+@pytest.mark.parametrize("skip", [None] + ALL)
+def test_the_real_run_is_refused_before_the_pipeline_whatever_the_rights(w, skip):
+    """TASKS-511 F5 (ruled): the real run is not done by chat."""
+    from raven_ai_agent.skills.bom_agent.skill import PIPELINE_NOT_BY_CHAT
 
     _grant(w, skip)
     out = _chat("!create bom from tds TDS-1")
-    assert out["response"] == "🚫 " + PIPELINE_REFUSAL and w.pipeline.call_count == 0
+    assert out["response"] == "🚫 " + PIPELINE_NOT_BY_CHAT and w.pipeline.call_count == 0
 
 
 def test_the_dry_run_needs_read_on_the_named_tds(w):
@@ -73,18 +77,23 @@ def test_a_dry_run_without_a_write_right_queues_nothing(w, skip):
     assert not [k for k in w.cache.data if k.startswith("raven_chat_pending:")]
 
 
-def test_a_request_naming_no_tds_asks_the_write_rights(w):
+def test_a_bang_plan_naming_no_tds_never_runs_for_real(w):
     _grant(w)
     _chat("!bom plan create 0307 spray dried powder")
-    assert w.pipeline.call_args.kwargs["dry_run"] is False
+    assert all(c.kwargs["dry_run"] is True for c in w.pipeline.call_args_list)
 
 
-def test_with_every_right_the_plan_says_submit_then_confirm_runs(w):
-    from raven_ai_agent.skills.bom_agent.skill import PIPELINE_WRITES
+def test_with_every_right_the_dry_run_stores_no_plan_and_confirm_runs_nothing(w):
+    """TASKS-511 F5: the dry run sends the person to the certificates app,
+    stores no plan, and a `confirm` after it finds nothing to run."""
+    from raven_ai_agent.api import chat_guard
+    from raven_ai_agent.skills.bom_agent.skill import PIPELINE_NOT_BY_CHAT
 
     _grant(w)
     out = _chat("create bom from tds TDS-1")
-    assert PIPELINE_WRITES in out["response"] and "SUBMITS" in PIPELINE_WRITES
+    assert PIPELINE_NOT_BY_CHAT in out["response"] and "confirm`" not in out["response"]
     w.pipeline.assert_called_once_with(request_text="create bom from tds TDS-1", dry_run=True)
+    assert not [k for k in w.cache.data if k.startswith("raven_chat_pending:")]
+    assert chat_guard.take(AUTHOR, "CH-1", "r") is None
     _chat("!create bom from tds TDS-1")
-    assert w.pipeline.call_args.kwargs == {"request_text": "create bom from tds TDS-1", "dry_run": False}
+    assert w.pipeline.call_count == 1

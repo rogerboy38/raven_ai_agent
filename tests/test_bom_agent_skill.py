@@ -143,15 +143,19 @@ class TestAmbPipelinePreferred:
         r = self._skill().handle("create bom from tds 0307 spray TDS")
         api.assert_called_once_with(
             request_text="create bom from tds 0307 spray TDS", dry_run=True)
-        assert "Dry run" in r["response"] and "!create bom from tds" in r["response"]
+        # TASKS-511 F5: the dry run points to the certificates app, no `!` offer
+        from raven_ai_agent.skills.bom_agent.skill import PIPELINE_NOT_BY_CHAT
+        assert "Dry run" in r["response"] and PIPELINE_NOT_BY_CHAT in r["response"]
+        assert "!create bom from tds" not in r["response"]
 
-    def test_bang_prefix_executes_for_real(self, frappe_mock):
+    def test_bang_prefix_is_refused_not_run(self, frappe_mock):
+        """TASKS-511 F5 (ruled): the real run is not done by chat."""
+        from raven_ai_agent.skills.bom_agent.skill import PIPELINE_NOT_BY_CHAT
         api = MagicMock(return_value={"message": "Created", "bom_creator_name": "BC-9"})
         frappe_mock.get_attr = MagicMock(return_value=api)
         r = self._skill().handle("!create bom from tds 0307 spray TDS")
-        api.assert_called_once_with(
-            request_text="create bom from tds 0307 spray TDS", dry_run=False)
-        assert "BC-9" in r["response"] and "Dry run" not in r["response"]
+        api.assert_not_called()
+        assert r["response"] == "🚫 " + PIPELINE_NOT_BY_CHAT and "BC-9" not in r["response"]
 
     def test_falls_back_to_raven_agent_when_amb_absent(self, frappe_mock):
         import sys, types

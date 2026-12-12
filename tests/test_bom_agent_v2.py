@@ -32,23 +32,21 @@ def _skill():
 
 
 class TestP1Honesty:
-    def test_phantom_created_reported_as_not_created(self, frappe_mock):
-        """#79: pipeline says Created, no row exists -> NOT CREATED."""
+    """TASKS-511 F5 (ruled): the pipeline's real run is not done by chat, so
+    no created/not-created report can come from it; the `!` is refused before
+    the pipeline is called, phantom or real."""
+
+    @pytest.mark.parametrize("exists", [False, True])
+    def test_a_real_run_is_refused_before_the_pipeline(self, frappe_mock, exists):
+        from raven_ai_agent.skills.bom_agent.skill import PIPELINE_NOT_BY_CHAT
         api = MagicMock(return_value={"message": "✅ Created",
                                       "bom_creator_name": "BC-PHANTOM"})
         frappe_mock.get_attr = MagicMock(return_value=api)
-        frappe_mock.db.exists = MagicMock(return_value=False)
+        frappe_mock.db.exists = MagicMock(return_value=exists)
         r = _skill().handle("!create bom from tds 0307 spray dried")
-        assert "NOT CREATED" in r["response"] and "#79" in r["response"]
-        assert '"verified": false' in r["response"]
-
-    def test_real_creation_verified_with_dod(self, frappe_mock):
-        api = MagicMock(return_value={"message": "Created", "bom_creator_name": "BC-REAL"})
-        frappe_mock.get_attr = MagicMock(return_value=api)
-        frappe_mock.db.exists = MagicMock(return_value=True)
-        r = _skill().handle("!create bom from tds 0307 spray dried")
-        assert "VERIFIED" in r["response"] and "BC-REAL" in r["response"]
-        assert '"verified": true' in r["response"]
+        api.assert_not_called()
+        assert r["response"] == "🚫 " + PIPELINE_NOT_BY_CHAT
+        assert "VERIFIED" not in r["response"] and "BC-PHANTOM" not in r["response"]
 
 
 class TestP2FamilyCoverage:

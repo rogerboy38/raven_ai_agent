@@ -486,40 +486,17 @@ def test_r12_the_chat_fallback_builds_the_checked_agent(fk, monkeypatch):
     assert built == [1] and "BC-R12" in out["response"]
 
 
-# TASKS-493 (second read U7): the fallback's non-tds branch
-# (handle_bom_request) builds the checked agent too.
-def test_r12_the_non_tds_fallback_builds_the_checked_agent(fk, monkeypatch):
+# TASKS-493 (second read U7) -> TASKS-511 F5 (ruled): the fallback's non-tds
+# branch (handle_bom_request: submit, create for batch, validate) is not
+# reached from chat any more; a request naming no TDS answers one sentence
+# and builds no agent.
+@pytest.mark.parametrize("text", ["!validate bom creator BC-HIDDEN", "!submit bom creator BC-HIDDEN",
+                                  "!create bom for batch LOTE-HIDDEN"])
+def test_r12_the_non_tds_fallback_builds_no_agent(fk, monkeypatch, text):
     from raven_ai_agent.agents import bom_creator_agent as bc
+    from raven_ai_agent.skills.bom_agent.skill import FALLBACK_NEEDS_TDS
 
-    built = []
-
-    class Spy:
-        def __init__(self, *a, **k):
-            built.append(1)
-
-        def handle_bom_request(self, text):
-            return {"success": True, "message": "ok", "bom_creator_name": "BC-U7"}
-
-    monkeypatch.setattr(bc, "_CheckedBOMCreatorAgent", Spy)
+    monkeypatch.setattr(bc, "_CheckedBOMCreatorAgent", MagicMock(side_effect=AssertionError("agent built")))
     monkeypatch.setattr(bc, "BOMCreatorAgent", MagicMock(side_effect=AssertionError("unchecked agent")))
-    out = _skill_reply(fk, monkeypatch, "!validate bom creator BC-HIDDEN")
-    assert built == [1] and "BC-U7" in out["response"]
-
-
-def test_r12_the_non_tds_fallback_answers_missing_and_refused_alike(fk, monkeypatch):
-    extra = {("BOM Creator", "bc-hidden")}
-    EXISTING.update(extra)
-    try:
-        w = _tds_world(fk, monkeypatch)
-        a = _skill_reply(fk, monkeypatch, "!validate bom creator BC-HIDDEN")
-        touched_a = [c for c in w.mock_calls if c[0] in ("copy_doc", "commit", "get_doc")]
-        w = _tds_world(fk, monkeypatch)
-        b = _skill_reply(fk, monkeypatch, "!validate bom creator NOPE-404")
-        touched_b = [c for c in w.mock_calls if c[0] in ("copy_doc", "commit", "get_doc")]
-    finally:
-        EXISTING.difference_update(extra)
-    assert a == b, (a, b)
-    assert a["handled"] is True and "You do not have permission to read this" in a["response"]
-    blob = json.dumps(a).lower()
-    assert "hidden" not in blob and "nope-404" not in blob
-    assert touched_a == [] and touched_b == []
+    out = _skill_reply(fk, monkeypatch, text)
+    assert out["response"] == FALLBACK_NEEDS_TDS and "HIDDEN" not in out["response"]
