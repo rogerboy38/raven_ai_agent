@@ -754,9 +754,20 @@ def resolved(value, fallback: str) -> str:
 def replaying():
     """TASKS-517 F1: the stored plan (its entry) whose confirmation is being
     replayed in this chat scope, else None (a typed command, ``!`` included)."""
-    if current() is None:
+    scope = current()
+    entry = _replay.get()
+    # TASKS-519 F2: only the scope's own plan (its author and channel)
+    if scope is None or not isinstance(entry, dict) or (
+            entry.get("user") != scope.user or (entry.get("channel") or "") != scope.channel):
         return None
-    return _replay.get()
+    return entry
+
+
+def end_replay() -> None:
+    """TASKS-519 F2: forget the replay mark (the Raven Message hook calls this
+    when it ends, so a mark taken where no scope opened after it does not
+    reach the next message on the worker thread)."""
+    _replay.set(None)
 
 
 def planned(doctype: str, name, resolve=None) -> str:

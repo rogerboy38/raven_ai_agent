@@ -1283,3 +1283,6 @@ def handle_raven_message_internal(doc=None, method=None):
             publish_message_created_event(error_doc, doc.channel_id)
         except Exception:
             pass
+    finally:
+        # TASKS-519 F2: the replay mark never outlives its message
+        chat_guard.end_replay()
