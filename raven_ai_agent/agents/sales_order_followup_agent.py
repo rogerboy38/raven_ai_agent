@@ -874,12 +874,12 @@ class SalesOrderFollowupAgent:
             if so.delivery_status == "Fully Delivered":
                 return {"success": True, "message": f"✅ SO {self.make_link('Sales Order', so_name)} is already fully delivered."}
 
-            # Check inventory before creating DN
+            # Check inventory before creating DN (TASKS-511 F2: the check
+            # reads Bin, so it asks Bin read)
+            chat_guard.require("Bin", "read")
             shortages = []
             for item in so.items:
-                available = frappe.db.get_value("Bin",
-                    {"item_code": item.item_code, "warehouse": item.warehouse},
-                    "actual_qty") or 0
+                available = chat_guard.stock_qty(item.item_code, item.warehouse)
                 if flt(available) < flt(item.qty - (item.delivered_qty or 0)):
                     remaining = flt(item.qty) - flt(item.delivered_qty or 0)
                     shortages.append(
@@ -1122,14 +1122,12 @@ class SalesOrderFollowupAgent:
             # Check inventory for each item
             inventory_status = []
             for item in so.items:
-                available = frappe.db.get_value("Bin", 
-                    {"item_code": item.item_code, "warehouse": item.warehouse},
-                    "actual_qty") or 0
+                available = chat_guard.stock_qty(item.item_code, item.warehouse)  # TASKS-511 F2
                 inventory_status.append({
                     "item_code": item.item_code,
                     "ordered_qty": item.qty,
-                    "available_qty": available,
-                    "sufficient": available >= item.qty
+                    "available_qty": chat_guard.STOCK_NOT_READABLE if available is None else available,
+                    "sufficient": available is not None and available >= item.qty
                 })
             
             all_sufficient = all(i["sufficient"] for i in inventory_status)
@@ -1202,10 +1200,19 @@ class SalesOrderFollowupAgent:
             all_available = True
             
             for item in so.items:
-                available = frappe.db.get_value("Bin",
-                    {"item_code": item.item_code, "warehouse": item.warehouse},
-                    "actual_qty") or 0
-                
+                available = chat_guard.stock_qty(item.item_code, item.warehouse)  # TASKS-511 F2
+                if available is None:
+                    all_available = False
+                    items.append({
+                        "item_code": item.item_code,
+                        "item_name": item.item_name,
+                        "required_qty": item.qty,
+                        "available_qty": chat_guard.STOCK_NOT_READABLE,
+                        "shortage": chat_guard.STOCK_NOT_READABLE,
+                        "status": "❔",
+                    })
+                    continue
+
                 shortage = max(0, item.qty - available)
                 sufficient = available >= item.qty
                 
@@ -1221,7 +1228,9 @@ class SalesOrderFollowupAgent:
                     "status": "✅ OK" if sufficient else f"❌ Short by {shortage}"
                 })
             
-            recommendation = "Ready for delivery" if all_available else "Create Material Request or Manufacturing WO for missing items"
+            recommendation = ("Ready for delivery" if all_available
+                              else f"Stock {chat_guard.STOCK_NOT_READABLE}" if any(i["status"] == "❔" for i in items)
+                              else "Create Material Request or Manufacturing WO for missing items")  # TASKS-511 F2
             
             return {
                 "success": True,

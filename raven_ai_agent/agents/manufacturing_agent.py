@@ -558,9 +558,18 @@ class ManufacturingAgent:
 
             for item in wo.required_items:
                 source_wh = item.source_warehouse or wo.wip_warehouse
-                available = frappe.db.get_value("Bin",
-                    {"item_code": item.item_code, "warehouse": source_wh},
-                    "actual_qty") or 0
+                available = chat_guard.stock_qty(item.item_code, source_wh)  # TASKS-511 F2
+                if available is None:
+                    all_available = False
+                    items_status.append({
+                        "item_code": item.item_code,
+                        "required_qty": item.required_qty,
+                        "available_qty": chat_guard.STOCK_NOT_READABLE,
+                        "warehouse": source_wh,
+                        "shortage": chat_guard.STOCK_NOT_READABLE,
+                        "status": "❔",
+                    })
+                    continue
 
                 shortage = max(0, flt(item.required_qty) - flt(available))
                 sufficient = flt(available) >= flt(item.required_qty)
@@ -585,7 +594,8 @@ class ManufacturingAgent:
                     f"| {it['item_code']} | {it['required_qty']} | "
                     f"{it['available_qty']} | {it['warehouse']} | {it['status']} |\n"
                 )
-            msg += f"\n{'✅ All materials available' if all_available else '❌ Some materials are short'}"
+            unreadable = any(it["status"] == "❔" for it in items_status)  # TASKS-511 F2
+            msg += f"\n{'✅ All materials available' if all_available else ('❔ Stock ' + chat_guard.STOCK_NOT_READABLE) if unreadable else '❌ Some materials are short'}"
 
             return {
                 "success": True,

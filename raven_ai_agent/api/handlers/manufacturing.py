@@ -146,10 +146,11 @@ class ManufacturingMixin:
                 available_items = []
                 unavailable_items = []
                 for item in wo.required_items:
-                    available = frappe.db.get_value("Bin", 
-                        {"item_code": item.item_code, "warehouse": item.source_warehouse},
-                        "actual_qty") or 0
-                    if available >= item.required_qty:
+                    available = chat_guard.stock_qty(item.item_code, item.source_warehouse)  # TASKS-511 F2
+                    if available is None:
+                        unavailable_items.append(
+                            f"❔ {item.item_code}: Need {item.required_qty}, Have {chat_guard.STOCK_NOT_READABLE}")
+                    elif available >= item.required_qty:
                         available_items.append(f"✅ {item.item_code}: {item.required_qty}")
                     else:
                         unavailable_items.append(f"❌ {item.item_code}: Need {item.required_qty}, Have {available}")
@@ -331,9 +332,11 @@ class ManufacturingMixin:
                 wo = frappe.get_doc("Work Order", wo_name)
                 items_status = []
                 for item in wo.required_items:
-                    available = frappe.db.get_value("Bin", 
-                        {"item_code": item.item_code, "warehouse": item.source_warehouse},
-                        "actual_qty") or 0
+                    available = chat_guard.stock_qty(item.item_code, item.source_warehouse)  # TASKS-511 F2
+                    if available is None:
+                        items_status.append(f"  ❔ {item.item_code}: Need {item.required_qty}, "
+                                            f"Available {chat_guard.STOCK_NOT_READABLE}")
+                        continue
                     status = "✅" if available >= item.required_qty else "❌"
                     items_status.append(f"  {status} {item.item_code}: Need {item.required_qty}, Available {available}")
                 

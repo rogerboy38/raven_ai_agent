@@ -55,6 +55,7 @@ def _items(world):
 def _rights(world):
     world.allow("Sales Order", "read", SO)
     world.allow("Delivery Note", "create")
+    world.allow("Bin", "read")  # TASKS-511 F2: the stock check asks it
     world.rights.add(("Delivery Note", "submit", DN))
     world.rights.add(("Delivery Note", "write", DN))
 

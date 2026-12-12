@@ -381,16 +381,22 @@ class SalesMixin:
                 so = frappe.get_doc("Sales Order", so_name)
                 items_status = []
                 all_available = True
+                unreadable = False
                 for item in so.items:
-                    available = frappe.db.get_value("Bin", 
-                        {"item_code": item.item_code, "warehouse": item.warehouse},
-                        "actual_qty") or 0
+                    available = chat_guard.stock_qty(item.item_code, item.warehouse)  # TASKS-511 F2
+                    if available is None:
+                        all_available, unreadable = False, True
+                        items_status.append(f"  ❔ {item.item_code}: Need {item.qty}, "
+                                            f"Available {chat_guard.STOCK_NOT_READABLE}")
+                        continue
                     status = "✅" if available >= item.qty else "❌"
                     if available < item.qty:
                         all_available = False
                     items_status.append(f"  {status} {item.item_code}: Need {item.qty}, Available {available}")
                 
-                summary = "✅ All items available!" if all_available else "⚠️ Some items need to be purchased"
+                summary = ("✅ All items available!" if all_available
+                           else f"❔ Stock {chat_guard.STOCK_NOT_READABLE}" if unreadable
+                           else "⚠️ Some items need to be purchased")
                 return {
                     "success": True,
                     "message": f"📦 INVENTORY CHECK FOR {so_name}:\n{summary}\n\n" + "\n".join(items_status)
@@ -405,7 +411,9 @@ class SalesMixin:
                 chat_guard.require("Sales Order", "read", so_name)  # TASKS-501 A4
                 so = frappe.get_doc("Sales Order", so_name)
                 
-                # Check which items need purchasing
+                # Check which items need purchasing (TASKS-511 F2: the
+                # quantities come from Bin, so they ask Bin read)
+                chat_guard.require("Bin", "read")
                 items_to_request = []
                 for item in so.items:
                     available = frappe.db.get_value("Bin", 

@@ -1,0 +1,161 @@
+"""TASKS-511 F2 (second read, SF-1): stock quantities in chat answers ask
+Bin read.
+
+Nine chat-reachable sites read ``Bin.actual_qty`` raw and showed it with no
+Bin read check ("Need X, Available Y" for a Sales Order reader). Now they read
+through ``chat_guard.stock_qty``: without Bin read the answer shows
+``STOCK_NOT_READABLE`` in place of the quantity (no number, no ✅/❌ verdict),
+the rest unchanged. Where the quantity decides a write (the Material Request
+from a Sales Order, the Delivery Note shortage check in the follow-up agent
+and in the orchestrator's step 6), the command asks Bin read first and
+answers the standing refusal sentence.
+
+DB-free (tests/conftest.py, tests/t501_fakes.py); no network, no provider.
+"""
+
+import types
+
+import pytest
+
+from t501_fakes import AUTHOR, FakeDoc
+from test_t501_a1_workflow_executor import w  # noqa: F401  (w is a fixture)
+from test_t501_a4_chat_writes import _router
+from test_t511_f9_chat_dn_no_lots import _in_chat
+
+WO = "MFG-WO-03726"
+SO = "SO-00226"
+QTY = 7.25  # a stock quantity no answer prints by chance
+
+
+def _cg():
+    from raven_ai_agent.api import chat_guard
+
+    return chat_guard
+
+
+def _world(world, bin_read):
+    world.add("Work Order", WO, docstatus=1, wip_warehouse="WIP", required_items=[
+        types.SimpleNamespace(item_code="RM-1", required_qty=5, source_warehouse="WH")])
+    world.add("Sales Order", SO, docstatus=1, delivery_status="Not Delivered", customer="C-1",
+              delivery_date=None, status="To Deliver", grand_total=1, per_delivered=0, per_billed=0,
+              items=[types.SimpleNamespace(item_code="FG-1", item_name="FG", warehouse="WH", qty=5,
+                                           delivered_qty=0)])
+    world.allow("Work Order", "read", WO)
+    world.allow("Sales Order", "read", SO)
+    world.allow("Delivery Note", "create")
+    world.allow("Material Request", "create")
+    if bin_read:
+        world.allow("Bin", "read")
+    world.db.get_value.side_effect = lambda dt, name=None, field=None, *a, **k: (
+        QTY if dt == "Bin" else world._get_value(dt, name, field, *a, **k))
+
+
+def _handler(world, text):
+    r = _router(world)
+    return _in_chat(r._dispatch_handlers, text, text.lower(), False)
+
+
+def _mfg_check(world):
+    from raven_ai_agent.agents.manufacturing_agent import ManufacturingAgent
+
+    return _in_chat(ManufacturingAgent(AUTHOR).check_materials_availability, WO)
+
+
+def _fu(method):
+    def call(world):
+        from raven_ai_agent.agents import sales_order_followup_agent as fu
+
+        world.monkeypatch.setattr(fu, "resolve_document_name_safe", lambda dt, n: n, raising=False)
+        return _in_chat(getattr(fu.SalesOrderFollowupAgent(AUTHOR), method), SO)
+    return call
+
+
+READS = {
+    "reserve stock (handler)": lambda world: _handler(world, f"reserve stock {WO}"),
+    "material status (handler)": lambda world: _handler(world, f"material status {WO}"),
+    "check inventory (handler)": lambda world: _handler(world, f"check inventory {SO}"),
+    "check materials (manufacturing agent)": _mfg_check,
+    "so status (follow-up)": _fu("get_so_status"),
+    "check inventory (follow-up)": _fu("check_inventory"),
+}
+
+
+@pytest.fixture()
+def mp(w, monkeypatch):  # noqa: F811
+    w.monkeypatch = monkeypatch
+    return w
+
+
+@pytest.mark.parametrize("site", sorted(READS))
+def test_without_bin_read_the_quantity_is_not_shown(mp, site):
+    _world(mp, bin_read=False)
+    out = str(READS[site](mp))
+    assert _cg().STOCK_NOT_READABLE in out
+    assert str(QTY) not in out and "Available 0" not in out and "Have 0" not in out
+    assert "✅" not in out
+
+
+@pytest.mark.parametrize("site", sorted(READS))
+def test_with_bin_read_the_quantity_is_shown(mp, site):
+    _world(mp, bin_read=True)
+    out = str(READS[site](mp))
+    shown = "✅ RM-1: 5" if site.startswith("reserve") else str(QTY)  # enough stock: the need is listed
+    assert shown in out and _cg().STOCK_NOT_READABLE not in out
+
+
+def test_check_inventory_answer_without_bin_read(mp):
+    """The failing input: Sales Order read, no Bin read."""
+    _world(mp, bin_read=False)
+    out = _handler(mp, f"check inventory {SO}")
+    assert out["success"] is True
+    assert f"FG-1: Need 5, Available {_cg().STOCK_NOT_READABLE}" in out["message"]
+    assert "Some items need to be purchased" not in out["message"]
+
+
+def test_material_check_summary_claims_no_shortage_without_bin_read(mp):
+    _world(mp, bin_read=False)
+    out = _mfg_check(mp)
+    assert out["all_available"] is False and "Some materials are short" not in out["message"]
+
+
+def test_follow_up_check_inventory_recommends_nothing_without_bin_read(mp):
+    _world(mp, bin_read=False)
+    out = _fu("check_inventory")(mp)
+    assert out["all_available"] is False and "Material Request" not in out["recommendation"]
+
+
+def _fu_dn(world):
+    from raven_ai_agent.agents.sales_order_followup_agent import SalesOrderFollowupAgent
+
+    return _in_chat(SalesOrderFollowupAgent(AUTHOR).create_delivery_note, SO)
+
+
+def _orch_dn(world):
+    from raven_ai_agent.agents.workflow_orchestrator import WorkflowOrchestrator
+
+    so = FakeDoc(world, "Sales Order", SO, **world.docs[("Sales Order", SO)])
+    return _in_chat(WorkflowOrchestrator(AUTHOR)._step_6_delivery_note, so)
+
+
+WRITES = {
+    "material request (handler)": lambda world: _handler(world, f"create material request {SO}"),
+    "delivery note (follow-up)": _fu_dn,
+    "delivery note (orchestrator step 6)": _orch_dn,
+}
+
+
+@pytest.mark.parametrize("site", sorted(WRITES))
+def test_a_write_decided_by_stock_asks_bin_read(mp, site):
+    _world(mp, bin_read=False)
+    out = str(WRITES[site](mp))
+    assert _cg().sentence("Bin", "read") in out
+    assert str(QTY) not in out and mp.writes == []
+    assert not any(dt == "Bin" for (dt, *_r), _k in mp.db.get_value.call_args_list)
+
+
+@pytest.mark.parametrize("site", sorted(WRITES))
+def test_with_bin_read_the_write_path_reads_stock(mp, site):
+    _world(mp, bin_read=True)
+    out = str(WRITES[site](mp))
+    assert _cg().sentence("Bin", "read") not in out
+    assert any(dt == "Bin" for (dt, *_r), _k in mp.db.get_value.call_args_list)

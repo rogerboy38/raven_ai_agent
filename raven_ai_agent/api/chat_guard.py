@@ -614,6 +614,18 @@ def lot_items(doc) -> list:
     return out
 
 
+STOCK_NOT_READABLE = "not readable by you / sin permiso de lectura"
+
+
+def stock_qty(item_code, warehouse):
+    """TASKS-511 F2: a Bin stock quantity a chat answer may show: the
+    ``actual_qty`` (0 when there is no Bin) when the author may read Bin,
+    else None (show ``STOCK_NOT_READABLE``, never a number)."""
+    if not may("Bin", "read"):
+        return None
+    return frappe.db.get_value("Bin", {"item_code": item_code, "warehouse": warehouse}, "actual_qty") or 0
+
+
 def strip_lots(dn, lots) -> None:
     """TASKS-511 D2: on the rows of ``lots``, before the insert: no lot, no
     serial number, no bundle, and ``use_serial_batch_fields`` 0. ERPNext's
