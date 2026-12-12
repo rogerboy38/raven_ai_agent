@@ -1459,8 +1459,9 @@ class SalesOrderFollowupAgent:
     # ========== MAIN HANDLER - UPDATED ==========
     
     # TASKS-511 F3: the order id is the name shape only (no trailing words);
-    # D1: `%` for a stored canonical's encoded name (chat_guard.name_token)
-    _SO = r"(?P<so>(?:SO-|SAL-ORD-)[\w.%-]+)"
+    # D1: `%` and `~` for a stored canonical's encoded name (chat_guard.name_token;
+    # quote never encodes `~`)
+    _SO = r"(?P<so>(?:SO-|SAL-ORD-)[\w.%~-]+)"
     WRITE_GRAMMAR = (
         ("so_from_quotation", r"create (?:so |sales order )?from (?:quotation|qtn) (?P<qtn>(?:SAL-QTN-|QTN-)[\d-]+)"),
         ("submit_so", r"submit (?:so |sales order )?" + _SO),

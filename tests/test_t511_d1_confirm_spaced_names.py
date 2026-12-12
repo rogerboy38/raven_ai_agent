@@ -187,3 +187,19 @@ def test_the_router_canonical_with_a_spaced_name_replays(w, monkeypatch):  # noq
     assert canonical == f"delivery note from sales order {SPACED}"
     _route("!" + canonical)
     assert done == [SPACED]
+
+
+TILDE = "SO-00226-ZT501 Inv~ented Customer"  # quote() never encodes `~`
+
+
+@pytest.mark.parametrize("who,text,write,args,kwargs", CASES)
+def test_a_resolved_name_with_a_tilde_replays(w, monkeypatch, who, text, write, args, kwargs):  # noqa: F811
+    import sys
+
+    monkeypatch.setattr(sys.modules[__name__], "SPACED", TILDE)
+    agent, m = AGENTS[who](w, monkeypatch)
+    chat(agent.process_command, text)
+    assert len(pending(w)) == 1 and "~" in _cg().name_token(TILDE)
+    _confirm(agent)
+    m[write].assert_called_once_with(TILDE, **kwargs)
+    assert pending(w) == []

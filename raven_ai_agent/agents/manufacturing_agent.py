@@ -1216,7 +1216,7 @@ class ManufacturingAgent:
     _QTY = r"(?: (?:qty|quantity|cantidad) (?P<qty>\d+(?:\.\d+)?))"
     # TASKS-511 F3: create_wo_from_so takes the order id in its name shape only
     WRITE_GRAMMAR = (
-        ("create_wo_from_so", r"create (?:wo|work order) from (?:so|sales order) (?P<so>(?:SO-|SAL-ORD-)[\w.%-]+)(?: bom (?P<bom>BOM-\S+))?"),
+        ("create_wo_from_so", r"create (?:wo|work order) from (?:so|sales order) (?P<so>(?:SO-|SAL-ORD-)[\w.%~-]+)(?: bom (?P<bom>BOM-\S+))?"),
         ("create_wo", r"create (?:wo|work order) (?:for|item|para) (?P<item>\S+)" + _QTY + r"?(?: bom (?P<bom>BOM-\S+))?"),
         ("wo_plan", r"(?:create )?(?:wo|work order) plan (?:for )?(?P<so>SO-\d{3,5}|SAL-ORD-[\d-]+)\S*?:? (?P<spec>each \d+(?:\.\d+)? ?(?:kg)?|(?:WO\d* )?qty .+)"),
         ("submit_wo", r"submit (?:wo|work order) " + _WO),

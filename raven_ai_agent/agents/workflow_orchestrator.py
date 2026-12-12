@@ -784,7 +784,7 @@ class WorkflowOrchestrator:
     # ========== MAIN COMMAND HANDLER ==========
 
     # TASKS-511 F3: the order id in its name shape; only the option words follow
-    _SO = r"(?P<so>(?:SO-|SAL-ORD-)[\w.%-]+)"
+    _SO = r"(?P<so>(?:SO-|SAL-ORD-)[\w.%~-]+)"
     _OPTS = (r"(?: mfg[_-]?bom (?P<mfg>BOM-\S+))?(?: sales[_-]?bom (?P<sales>BOM-\S+))?"
              r"(?: skip \[?(?P<skip>\d(?:[, ]+\d)*)\]?)?"
              r"(?: (?:lot|lote) (?P<lot>\S+))?")  # TASKS-501 F8
