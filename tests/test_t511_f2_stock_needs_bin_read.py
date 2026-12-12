@@ -159,3 +159,14 @@ def test_with_bin_read_the_write_path_reads_stock(mp, site):
     out = str(WRITES[site](mp))
     assert _cg().sentence("Bin", "read") not in out
     assert any(dt == "Bin" for (dt, *_r), _k in mp.db.get_value.call_args_list)
+
+
+def test_the_item_rows_carry_no_quantity_and_no_verdict_without_bin_read(mp):
+    """The structured rows the answers carry (kills S9, S11, S15)."""
+    _world(mp, bin_read=False)
+    nr = _cg().STOCK_NOT_READABLE
+    [mfg] = _mfg_check(mp)["items"]
+    [inv] = _fu("check_inventory")(mp)["items"]
+    [status] = _fu("get_so_status")(mp)["inventory_details"]
+    assert mfg["available_qty"] == nr and inv["available_qty"] == nr
+    assert status["available_qty"] == nr and status["sufficient"] is False
