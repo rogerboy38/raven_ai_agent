@@ -1206,7 +1206,7 @@ class ManufacturingAgent:
     _QTY = r"(?: (?:qty|quantity|cantidad) (?P<qty>\d+(?:\.\d+)?))"
     # TASKS-511 F3: create_wo_from_so takes the order id in its name shape only
     WRITE_GRAMMAR = (
-        ("create_wo_from_so", r"create (?:wo|work order) from (?:so|sales order) (?P<so>(?:SO-|SAL-ORD-)[\w.-]+)(?: bom (?P<bom>BOM-\S+))?"),
+        ("create_wo_from_so", r"create (?:wo|work order) from (?:so|sales order) (?P<so>(?:SO-|SAL-ORD-)[\w.%-]+)(?: bom (?P<bom>BOM-\S+))?"),
         ("create_wo", r"create (?:wo|work order) (?:for|item|para) (?P<item>\S+)" + _QTY + r"?(?: bom (?P<bom>BOM-\S+))?"),
         ("wo_plan", r"(?:create )?(?:wo|work order) plan (?:for )?(?P<so>SO-\d{3,5}|SAL-ORD-[\d-]+)\S*?:? (?P<spec>each \d+(?:\.\d+)? ?(?:kg)?|(?:WO\d* )?qty .+)"),
         ("submit_wo", r"submit (?:wo|work order) " + _WO),
@@ -1315,10 +1315,11 @@ class ManufacturingAgent:
                 rights, lambda: text(self.create_work_order(item, qty, bom=bom)))
 
         if cmd == "create_wo_from_so":
-            so = chat_guard.resolved(resolve_document_name_safe("Sales Order", m.group("so")), m.group("so"))
+            typed = chat_guard.from_token(m.group("so"))  # TASKS-511 D1
+            so = chat_guard.resolved(resolve_document_name_safe("Sales Order", typed), typed)
             bom = m.group("bom")
             return chat_guard.run(
-                confirmed, cmd, {"so": so, "bom": bom}, f"create wo from so {so}" + (f" bom {bom}" if bom else ""),
+                confirmed, cmd, {"so": so, "bom": bom}, f"create wo from so {chat_guard.name_token(so)}" + (f" bom {bom}" if bom else ""),
                 f"Plan: create draft Work Orders for Sales Order {so}. / "
                 f"Plan: crear órdenes de trabajo (borrador) para la orden de venta {so}.",
                 [("Sales Order", "read", so), ("Work Order", "create", None)]
@@ -1329,7 +1330,7 @@ class ManufacturingAgent:
             so = chat_guard.resolved(resolve_document_name_safe("Sales Order", m.group("so")), m.group("so"))
             spec = m.group("spec")
             return chat_guard.run(
-                confirmed, cmd, {"so": so, "spec": spec}, f"wo plan {so}: {spec}",
+                confirmed, cmd, {"so": so, "spec": spec}, f"wo plan {chat_guard.name_token(so)}: {spec}",
                 f"Plan: create draft Work Orders for Sales Order {so} as: {spec} (no stock Batch is "
                 f"made). / Plan: crear órdenes de trabajo (borrador) para la orden de venta {so} "
                 f"así: {spec} (no se crea ningún Batch).",

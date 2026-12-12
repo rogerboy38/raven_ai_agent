@@ -41,6 +41,7 @@ import hashlib
 import json
 import re
 import time
+import urllib.parse
 import uuid
 
 import frappe
@@ -668,6 +669,20 @@ NOT_BY_CHAT = (
     "check). Do it in the document's form. / Este cambio no se hace por chat (escribía "
     "directo en las tablas, sin ninguna validación). Hágalo en el formulario del documento."
 )
+
+
+def name_token(name) -> str:
+    """TASKS-511 D1: a resolved document name as ONE grammar token, for a
+    stored canonical command. A name may hold spaces (a Sales Order name can
+    carry the customer's name); percent-encoded, the confirm replays the
+    planned document itself through the same grammar."""
+    return urllib.parse.quote(name or "", safe="-._")
+
+
+def from_token(token) -> str:
+    """TASKS-511 D1: the name a grammar token stands for (``name_token``
+    undone; a typed id comes back unchanged)."""
+    return urllib.parse.unquote(token or "")
 
 
 def resolved(value, fallback: str) -> str:

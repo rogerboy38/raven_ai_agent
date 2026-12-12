@@ -777,7 +777,7 @@ class WorkflowOrchestrator:
     # ========== MAIN COMMAND HANDLER ==========
 
     # TASKS-511 F3: the order id in its name shape; only the option words follow
-    _SO = r"(?P<so>(?:SO-|SAL-ORD-)[\w.-]+)"
+    _SO = r"(?P<so>(?:SO-|SAL-ORD-)[\w.%-]+)"
     _OPTS = (r"(?: mfg[_-]?bom (?P<mfg>BOM-\S+))?(?: sales[_-]?bom (?P<sales>BOM-\S+))?"
              r"(?: skip \[?(?P<skip>\d(?:[, ]+\d)*)\]?)?"
              r"(?: (?:lot|lote) (?P<lot>\S+))?")  # TASKS-501 F8
@@ -831,7 +831,8 @@ class WorkflowOrchestrator:
                 [("Quotation", "read", qtn), ("Sales Order", "create", None)],
                 lambda: text(self.create_so_from_quotation(qtn)))
 
-        so = chat_guard.resolved(resolve_document_name_safe("Sales Order", m.group("so")), m.group("so"))
+        typed = chat_guard.from_token(m.group("so"))  # TASKS-511 D1
+        so = chat_guard.resolved(resolve_document_name_safe("Sales Order", typed), typed)
         mfg, sales = m.group("mfg"), m.group("sales")
         skip = sorted({int(d) for d in re.findall(r"\d", m.group("skip") or "")})
         steps = [n for n in range(1, 9) if n not in skip]
@@ -864,7 +865,7 @@ class WorkflowOrchestrator:
             # A dry run answers the plan and stores nothing: it never writes.
             return plan + ("\nDry run: nothing was done. / Simulación: no se hizo nada.")
         rights = [(dt, pt, None) for n in steps for dt, pt in self.STEP_RIGHTS[n]]
-        canonical = f"run {so}" + (f" mfg-bom {mfg}" if mfg else "") + (
+        canonical = f"run {chat_guard.name_token(so)}" + (f" mfg-bom {mfg}" if mfg else "") + (
             f" sales-bom {sales}" if sales else "") + (f" skip {','.join(map(str, skip))}" if skip else "") + (
             f" lot {lot}" if lot else "")
         return chat_guard.run(

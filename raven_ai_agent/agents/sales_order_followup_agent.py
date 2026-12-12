@@ -1433,8 +1433,9 @@ class SalesOrderFollowupAgent:
     
     # ========== MAIN HANDLER - UPDATED ==========
     
-    # TASKS-511 F3: the order id is the name shape only (no trailing words)
-    _SO = r"(?P<so>(?:SO-|SAL-ORD-)[\w.-]+)"
+    # TASKS-511 F3: the order id is the name shape only (no trailing words);
+    # D1: `%` for a stored canonical's encoded name (chat_guard.name_token)
+    _SO = r"(?P<so>(?:SO-|SAL-ORD-)[\w.%-]+)"
     WRITE_GRAMMAR = (
         ("so_from_quotation", r"create (?:so |sales order )?from (?:quotation|qtn) (?P<qtn>(?:SAL-QTN-|QTN-)[\d-]+)"),
         ("submit_so", r"submit (?:so |sales order )?" + _SO),
@@ -1467,17 +1468,19 @@ class SalesOrderFollowupAgent:
                 f"Plan: crear una orden de venta (borrador) desde la cotización {qtn}.",
                 [("Quotation", "read", qtn), ("Sales Order", "create", None)],
                 lambda: text(self.create_from_quotation(qtn)))
-        so = chat_guard.resolved(self._find_sales_order_intelligent(m.group("so")), m.group("so"))
+        typed = chat_guard.from_token(m.group("so"))  # TASKS-511 D1: a stored canonical's encoded name
+        so = chat_guard.resolved(self._find_sales_order_intelligent(typed), typed)
+        token = chat_guard.name_token(so)
         if cmd == "submit_so":
             return chat_guard.run(
-                confirmed, cmd, {"so": so}, f"submit so {so}",
+                confirmed, cmd, {"so": so}, f"submit so {token}",
                 f"Plan: submit Sales Order {so}. / Plan: validar la orden de venta {so}.",
                 [("Sales Order", "read", so), ("Sales Order", "submit", so)],
                 lambda: text(self.submit_sales_order(so)))
         if cmd == "delivery":
             lots = ", ".join(chat_guard.plan_lot_items("Sales Order", so))  # TASKS-511 F9
             return chat_guard.run(
-                confirmed, cmd, {"so": so}, f"delivery {so}",
+                confirmed, cmd, {"so": so}, f"delivery {token}",
                 (f"Plan: from Sales Order {so}, create {chat_guard.DN_DRAFT_EN.format(items=lots)}. / "
                  f"Plan: desde la orden de venta {so}, crear {chat_guard.DN_DRAFT_ES.format(items=lots)}.")
                 if lots else
@@ -1487,7 +1490,7 @@ class SalesOrderFollowupAgent:
                 lambda: text(self.create_delivery_note(so)))
         from_dn = not m.group("direct")
         return chat_guard.run(
-            confirmed, cmd, {"so": so, "direct": not from_dn}, f"invoice {so}" + ("" if from_dn else " direct"),
+            confirmed, cmd, {"so": so, "direct": not from_dn}, f"invoice {token}" + ("" if from_dn else " direct"),
             f"Plan: create and submit a Sales Invoice for Sales Order {so}"
             + (" from its Delivery Note" if from_dn else " directly from the order") + ". / "
             f"Plan: crear y validar una factura para la orden de venta {so}"
