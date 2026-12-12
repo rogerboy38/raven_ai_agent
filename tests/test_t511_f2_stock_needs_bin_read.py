@@ -156,12 +156,20 @@ def test_a_write_asks_no_new_right(mp, site, bin_read):
     assert any(dt == "Bin" for (dt, *_r), _k in mp.db.get_value.call_args_list)  # the check runs
 
 
-@pytest.mark.parametrize("site", ["delivery note (follow-up)", "delivery note (orchestrator step 6)"])
+NO_FIGURE_SITES = ["delivery note (follow-up)", "delivery note (orchestrator step 6)", "material request (handler)"]
+
+
+@pytest.mark.parametrize("site", NO_FIGURE_SITES)
 def test_a_shortage_without_bin_read_names_the_item_and_no_figure(mp, site):
     _world(mp, bin_read=False, qty=SHORT)
     out = WRITES[site](mp)
-    text = out["error"]
-    assert out["success"] is False and "FG-1" in text and "WH" in text
+    if site.startswith("material request"):
+        text = out["preview"]
+        assert out["requires_confirmation"] is True and "FG-1" in text
+        assert "2.25" not in text and "FG-1: quantity from stock " + _cg().STOCK_NOT_READABLE in text
+    else:
+        text = out["error"]
+        assert out["success"] is False and "FG-1" in text and "WH" in text
     assert _cg().STOCK_NOT_READABLE in text
     assert str(SHORT) not in text and "need" not in text and "have" not in text
     assert mp.writes == []
@@ -174,13 +182,31 @@ def test_a_shortage_with_bin_read_shows_the_figures(mp, site):
     assert f"have {SHORT}" in text and "need 5" in text and _cg().STOCK_NOT_READABLE not in text
 
 
-@pytest.mark.parametrize("bin_read", [False, True])
-def test_the_material_request_preview_shows_the_quantity_to_request(mp, bin_read):
-    _world(mp, bin_read=bin_read, qty=SHORT)
+def test_the_material_request_preview_with_bin_read_shows_the_quantity_to_request(mp):
+    _world(mp, bin_read=True, qty=SHORT)
     out = _handler(mp, f"create material request {SO}")
     assert out["requires_confirmation"] is True
-    assert "FG-1: 2.25" in out["preview"] and str(SHORT) not in out["preview"]
+    assert "FG-1: 2.25" in out["preview"] and _cg().STOCK_NOT_READABLE not in out["preview"]
     assert mp.writes == []
+
+
+def test_the_material_request_document_keeps_its_quantities(mp):
+    """The confirmed write is unchanged: the document holds the order's
+    quantity minus the stock, without and with Bin read alike."""
+    rows = {}
+    for bin_read in (False, True):
+        _world(mp, bin_read=bin_read, qty=SHORT)
+        mp.allow("Material Request", "create")
+        r = _router(mp)
+        _in_chat(r._dispatch_handlers, f"create material request {SO}", f"create material request {SO}", True)
+        import frappe
+
+        docs = [c.args[0] for c in frappe.get_doc.call_args_list
+                if c.args and isinstance(c.args[0], dict) and c.args[0].get("doctype") == "Material Request"]
+        assert [(d[0], d[1]) for d in mp.writes] == [("insert", "Material Request")]
+        rows[bin_read] = [(i["item_code"], i["qty"]) for i in docs[-1]["items"]]
+        mp.writes.clear()
+    assert rows[False] == rows[True] == [("FG-1", 5 - SHORT)]
 
 
 def _status_line(world, text):

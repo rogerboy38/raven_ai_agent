@@ -430,7 +430,12 @@ class SalesMixin:
                 
                 chat_guard.require("Material Request", "create")  # TASKS-501 A4
                 if not is_confirm:
-                    items_preview = [f"  - {i['item_code']}: {i['qty']}" for i in items_to_request[:5]]
+                    # TASKS-511 F2: the quantity is the order's minus the stock,
+                    # so without Bin read it is not shown (the document keeps it)
+                    figures = chat_guard.may("Bin", "read")
+                    items_preview = [f"  - {i['item_code']}: {i['qty']}" if figures else
+                                     f"  - {i['item_code']}: quantity from stock {chat_guard.STOCK_NOT_READABLE}"
+                                     for i in items_to_request[:5]]
                     return {
                         "requires_confirmation": True,
                         "preview": f"📋 CREATE MATERIAL REQUEST FOR {so_name}?\n\nItems to purchase:\n" + "\n".join(items_preview) + "\n\nSay 'confirm' to proceed."
