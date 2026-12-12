@@ -84,5 +84,11 @@ def test_the_plan_says_the_default_bom_changes_in_both_languages(w):
     out = _chat("create bom from tds TDS-1")["response"]
     assert PIPELINE_NOT_BY_CHAT in out
     assert "submits BOMs" in PIPELINE_NOT_BY_CHAT and "valida" in PIPELINE_NOT_BY_CHAT
-    assert "write" in PIPELINE_REFUSAL and "modificar" in PIPELINE_REFUSAL
-    assert "BOM Creator" not in PIPELINE_REFUSAL
+    # TASKS-511 F5: the refusal a chat user can see names only the dry run's
+    # need (TDS read), no write right, in both languages
+    en, es = PIPELINE_REFUSAL.split(" / ")
+    assert "TDS" in en and "TDS" in es
+    for word in ("write", "create", "submit", "Item", "BOM Creator"):
+        assert word not in PIPELINE_REFUSAL
+    for word in ("modificar", "crear", "validar", "Item"):
+        assert word not in es

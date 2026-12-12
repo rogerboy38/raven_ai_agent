@@ -47,10 +47,11 @@ FALLBACK_NEEDS_TDS = (
     "BOM Creator en borrador desde una TDS. No se creó nada."
 )
 # TASKS-501 F2: the one sentence when a right the dry run needs is missing.
+# TASKS-511 F5: only the dry run is reachable from chat, so the sentence
+# names only what the dry run needs (no write rights).
 PIPELINE_REFUSAL = (
-    "You may not run the AI-BOM pipeline: it needs read on the TDS, create and write "
-    "on Item, create, write and submit on BOM. / No puede ejecutar el pipeline AI-BOM: "
-    "requiere leer la TDS, crear y modificar Item, crear, modificar y validar BOM."
+    "You may not run the AI-BOM dry run: it needs read on the TDS. / No puede "
+    "ejecutar la simulación del pipeline AI-BOM: requiere leer la TDS."
 )
 FMIX_RE = re.compile(r"\b(FMIX-[\w-]+)\b", re.IGNORECASE)
 BOM_ID_RE = re.compile(r"\b(BOM-[\w./-]+)\b", re.IGNORECASE)
