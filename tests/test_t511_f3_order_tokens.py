@@ -82,6 +82,10 @@ QUESTIONS = [
     ("fu", f"factura {SO} por favor no"),
     ("fu", f"entregar {SO} cuando?"),
     ("fu", f"submit so {SO} ? no wait"),
+    # punctuation glued to the id is not part of a name (mutants F3.6/F3.7)
+    ("fu", f"dn {SO}?"),
+    ("mfg", f"create wo from so {SO}?"),
+    ("wf", f"run {SO}?"),
 ]
 
 
