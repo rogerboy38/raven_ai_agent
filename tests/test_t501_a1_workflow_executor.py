@@ -382,7 +382,7 @@ def test_pending_holds_no_message_text(w):
     _route(f"Sales   Order FROM {QTN}")
     raw = w.cache.data[f"raven_chat_pending:{AUTHOR}:CH-1"]
     assert "Sales   Order FROM" not in raw
-    assert set(json.loads(raw)) == {"route", "bot", "command", "args", "canonical", "user", "channel", "message", "expires"}  # G4: the message name, not its text
+    assert set(json.loads(raw)) == {"route", "bot", "command", "args", "canonical", "user", "channel", "message", "expires", "nonce"}  # G4: the message name, not its text; TASKS-511 F7: a random nonce
 
 
 @pytest.mark.parametrize("text,bare", [

@@ -34,6 +34,16 @@ class FakeCache:
     def delete_value(self, key, *a, **k):
         self.data.pop(key, None)
 
+    # TASKS-511 F7: the raw redis calls of RedisWrapper (one SET NX)
+    def make_key(self, key, *a, **k):
+        return f"site|{key}"
+
+    def set(self, name, value, ex=None, nx=False, *a, **k):
+        if nx and name in self.data:
+            return None
+        self.data[name] = value
+        return True
+
 
 class FakeDoc:
     def __init__(self, world, doctype, name=None, **fields):

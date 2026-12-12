@@ -37,9 +37,11 @@ twins that check their own caller) ``gate`` lets the call through and
 
 import contextlib
 import contextvars
+import hashlib
 import json
 import re
 import time
+import uuid
 
 import frappe
 
@@ -54,6 +56,9 @@ _PENDING_KEY = "raven_chat_pending:{user}:{channel}"
 # TASKS-501 G4: the author's latest message in a channel, set by the Raven
 # Message hook before anything else runs
 _LAST_KEY = "raven_chat_last:{user}:{channel}"
+# TASKS-511 F7: the one marker that a stored plan has been taken (its name
+# is the digest of the stored entry)
+_TAKEN_KEY = "raven_chat_taken:{digest}"
 
 CANCEL_REFUSAL = (
     "You do not have permission to cancel this {doctype}. / "
@@ -296,6 +301,8 @@ def store(command: str, args: dict, canonical: str) -> bool:
         "channel": scope.channel,
         "message": scope.message,
         "expires": time.time() + PENDING_TTL,
+        # TASKS-511 F7: each stored plan is its own (the taken marker's name)
+        "nonce": uuid.uuid4().hex,
     }
     key = _key(scope.user, scope.channel)
     try:
@@ -412,6 +419,15 @@ def take(user, channel, route, keep_other=False):
         if not keep_other:
             _forget(key)
         return None
+    # TASKS-511 F7: two confirmations arriving together both read the plan;
+    # only the one that sets the taken marker first gets it
+    try:
+        won = _claim(raw)
+    except Exception:
+        _forget(key)
+        return None
+    if not won:
+        return None
     _forget(key)
     try:
         if float(entry.get("expires") or 0) < time.time():
@@ -421,6 +437,21 @@ def take(user, channel, route, keep_other=False):
     if not isinstance(entry.get("canonical"), str) or not entry["canonical"]:
         return None
     return entry
+
+
+def _claim(raw) -> bool:
+    """TASKS-511 F7: one atomic redis ``SET NX`` (with the plan's own expiry)
+    on a marker named after this stored entry. True for the first caller
+    only; a second take of the same entry gets False."""
+    if isinstance(raw, str):
+        data = raw.encode()
+    elif isinstance(raw, bytes):
+        data = raw
+    else:
+        data = json.dumps(raw, sort_keys=True, default=str).encode()
+    cache = _cache()
+    marker = cache.make_key(_TAKEN_KEY.format(digest=hashlib.sha256(data).hexdigest()))
+    return bool(cache.set(marker, 1, nx=True, ex=PENDING_TTL))
 
 
 def _forget(key):
