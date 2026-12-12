@@ -142,3 +142,51 @@ def test_bom_issues_counts_defaults_over_readable_boms(w):
     out = _chat("bom issues")
     assert "**I-1** has 2 default BOMs" in out and "I-2" not in out
     assert w.db.sql.call_args_list == [] and w.frappe.get_all.call_args_list == []
+
+
+# ------------------------------------------- surviving mutants (TASKS-511) --
+
+def test_bom_health_shows_no_unreadable_self_referencing_bom(w):
+    """Mutant F6-m7: the self-referencing rows not filtered per BOM."""
+    w.allow("BOM", "read")
+    w.allow("BOM", "read", "BOM-OK")
+    w.existing.add(("BOM", "BOM-HIDDEN"))
+    w.db.exists.side_effect = lambda *a, **k: True
+    w.db.sql.side_effect = lambda q, *a, **k: ([("BOM-OK",), ("BOM-HIDDEN",)] if "tabBOM Item" in q else [])
+    out = _chat("bom health")
+    assert "BOM-OK" in out and "BOM-HIDDEN" not in out
+
+
+def test_bom_lots_with_batch_amb_read_only_never_lists_batches(w):
+    """Mutant F6-m21: with Batch AMB read but no Batch read and no AMB lot,
+    the Batch fallback refuses before its list."""
+    w.allow("Batch AMB", "read")
+    w.db.exists.side_effect = lambda *a, **k: True
+    w.frappe.get_list.return_value = []
+    out = _chat("bom lots 0227")
+    assert out == "🚫 " + _cg().sentence("Batch", "read")
+    assert [c.args[0] for c in w.frappe.get_list.call_args_list] == ["Batch AMB"]
+    assert w.frappe.get_all.call_args_list == []
+
+
+def test_the_golden_link_lookup_lists_by_get_list(w):
+    """Mutant F6-m27: the link-field lookup through get_all."""
+    w.allow("Batch AMB", "read")
+    w.db.exists.side_effect = lambda *a, **k: True
+    w.frappe.get_list.side_effect = lambda dt, **k: (
+        [{"batch": "B-1", "custom_golden_number": "0227001251"}] if "batch" in k.get("filters", {}) else [])
+    with _cg().chat_scope(AUTHOR, "CH-1", "r"):
+        assert _skill()._amb_goldens(["B-1"]) == {"B-1": "0227001251"}
+    assert w.frappe.get_all.call_args_list == []
+
+
+def test_bom_issues_old_drafts_are_older_than_90_days(w, monkeypatch):
+    """Mutant F6-m15 (meaning, not access): the cutoff is 90 days back."""
+    import frappe
+
+    w.allow("BOM", "read")
+    monkeypatch.setattr(frappe, "utils", SimpleNamespace(nowdate=lambda: "TODAY",
+                                                         add_days=lambda d, n: f"{d}{n:+d}"), raising=False)
+    _chat("bom issues")
+    drafts = [c for c in w.frappe.get_list.call_args_list if c.kwargs.get("filters", {}).get("docstatus") == 0]
+    assert drafts and drafts[0].kwargs["filters"]["modified"] == ["<", "TODAY-90"]
