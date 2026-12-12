@@ -206,18 +206,23 @@ def notify_user(sales_order, extraction_data, raw_result):
         )
     except:
         # Fallback to Inbox
+        # TASKS-511 F10: the global flag is put back as it was, whatever happens
+        previous = frappe.flags.ignore_permissions
         frappe.flags.ignore_permissions = True
-        notification = frappe.get_doc({
-            "doctype": "Notification Log",
-            "subject": f"PO Extraction - {sales_order.name}",
-            "content": message,
-            "for_user": sales_order.owner,
-            "type": "Info",
-            "document_type": "Sales Order",
-            "document_name": sales_order.name
-        })
-        notification.insert(ignore_permissions=True)
-        frappe.db.commit()
+        try:
+            notification = frappe.get_doc({
+                "doctype": "Notification Log",
+                "subject": f"PO Extraction - {sales_order.name}",
+                "content": message,
+                "for_user": sales_order.owner,
+                "type": "Info",
+                "document_type": "Sales Order",
+                "document_name": sales_order.name
+            })
+            notification.insert(ignore_permissions=True)
+            frappe.db.commit()
+        finally:
+            frappe.flags.ignore_permissions = previous
 
 
 @frappe.whitelist()

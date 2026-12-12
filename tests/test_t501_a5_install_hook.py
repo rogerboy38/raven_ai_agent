@@ -29,7 +29,6 @@ import pytest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PKG = os.path.join(ROOT, "raven_ai_agent")
-FRAPPE_INIT = "/home/frappe/frappe-bench/apps/frappe/frappe/__init__.py"
 HOOK = "raven_ai_agent.install.after_install"
 
 SIX = (
@@ -42,12 +41,33 @@ SIX = (
 )
 
 
+def _frappe_init():
+    """TASKS-511 F10: Frappe's ``__init__.py`` found by ``frappe.__file__``
+    (any layout), not by a fixed bench path; None when there is none.
+
+    Under tests/conftest.py ``frappe`` is a mock with no ``__file__``; then
+    the installed package's import spec gives the same file (its ``origin``
+    is what ``frappe.__file__`` is set from), without importing it."""
+    import importlib.machinery
+
+    import frappe
+
+    path = getattr(frappe, "__file__", None)
+    if not isinstance(path, str):
+        spec = importlib.machinery.PathFinder.find_spec("frappe")
+        path = spec.origin if spec is not None else None
+    if isinstance(path, str) and path.endswith("__init__.py") and os.path.isfile(path):
+        return path
+    return None
+
+
 def _is_valid_hook():
     """Frappe's predicate, from its source when present (16.17.5 text
     otherwise): ``not isinstance(obj, types.ModuleType | types.FunctionType | type)``."""
     text = None
-    if os.path.isfile(FRAPPE_INIT):
-        src = open(FRAPPE_INIT, encoding="utf-8").read()
+    init = _frappe_init()
+    if init:
+        src = open(init, encoding="utf-8").read()
         for node in ast.walk(ast.parse(src)):
             if isinstance(node, ast.FunctionDef) and node.name == "_is_valid_hook":
                 text = ast.unparse(node)
