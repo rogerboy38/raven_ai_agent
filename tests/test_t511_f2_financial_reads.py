@@ -531,11 +531,14 @@ def test_census_mfg_dashboard_lists_work_orders_by_get_list(w):
 
 # ------------------------------------------- surviving mutants (TASKS-511) --
 
-def test_the_rnd_bom_view_skips_an_unreadable_bom_creator(w):
+def test_the_rnd_bom_view_skips_an_unreadable_bom_creator(w, monkeypatch):
     """Mutant F2-b3: the R&D fallback opened a BOM Creator the author may
-    not read (the BOM of that name readable but missing)."""
+    not read. The fallback is reached when a readable BOM of that name fails
+    to load (any error in get_bom_details), so the load is made to fail."""
     from raven_ai_agent.agents.rnd_agent import RnDAgent
+    from raven_ai_agent.api import bom_fixer
 
+    monkeypatch.setattr(bom_fixer, "get_bom_details", lambda name: {"success": False, "message": "load failed"})
     w.allow("BOM", "read", "X-1")
     w.add("BOM Creator", "X-1", item_code="SECRET-ITEM", status="Draft", raw_material_cost=1, items=[])
     out = _in_chat(lambda: RnDAgent(AUTHOR)._get_bom_or_creator("X-1"))
