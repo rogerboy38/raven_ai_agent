@@ -67,6 +67,13 @@ def test_a_take_after_a_take_finds_nothing(w):
     assert _cg().take(AUTHOR, "CH-1", "bot:mfg") is None
 
 
+def test_the_winner_deletes_the_plan(w):
+    """Mutant F7.4: the plan does not linger after it was taken."""
+    _store()
+    assert _cg().take(AUTHOR, "CH-1", "bot:mfg") is not None
+    assert not [k for k in w.cache.data if k.startswith("raven_chat_pending:")]
+
+
 def test_the_same_command_stored_again_is_a_new_plan(w, monkeypatch):
     import time
 
