@@ -331,10 +331,17 @@ class SalesMixin:
             if customer_match:
                 customer_name = customer_match.group(1).strip()
                 try:
-                    # Find customer
-                    customer = frappe.db.get_value("Customer", {"customer_name": ["like", f"%{customer_name}%"]}, "name")
+                    replay = chat_guard.replaying()
+                    if replay is not None and replay.get("command") == "handler":
+                        # TASKS-517 F1: a replay acts on the customer its plan
+                        # named (stored by the dispatcher), never looked up again
+                        customer = chat_guard.planned("Customer", (replay.get("args") or {}).get("customer"))
+                    else:
+                        # Find customer
+                        customer = frappe.db.get_value("Customer", {"customer_name": ["like", f"%{customer_name}%"]}, "name")
                     if not customer:
                         return {"success": False, "error": f"Customer '{customer_name}' not found. Create customer first."}
+                    self._planned_customer = customer  # TASKS-517 F1
                     
                     chat_guard.require("Opportunity", "create")  # TASKS-501 A4
                     if not is_confirm:

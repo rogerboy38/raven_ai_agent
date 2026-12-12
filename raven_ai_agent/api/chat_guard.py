@@ -770,7 +770,7 @@ def planned(doctype: str, name, resolve=None) -> str:
             found = frappe.db.exists(doctype, name) if isinstance(name, str) and name else None
         except Exception:
             found = None
-        if found != name:
+        if not name or found != name:  # an empty stored name is no plan either
             raise ChatRefused(PLANNED_GONE)
         return name
     return resolved(resolve(name), name) if resolve is not None else name

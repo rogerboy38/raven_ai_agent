@@ -389,3 +389,87 @@ def test_a_mark_set_outside_a_scope_is_not_a_replay_there(w, monkeypatch):  # no
         assert cg.planned("Sales Order", TYPED, lambda n: SPACED) == SPACED
     finally:
         cg.drop(AUTHOR, "CH-1")
+
+
+# ------------------------------------------- second read: the opportunity ----
+
+CUST_A, CUST_B = "CUST-A", "CUST-B"
+
+
+def _opp_world(world, monkeypatch):
+    from raven_ai_agent.api import ai_settings
+
+    monkeypatch.setattr(ai_settings, "crm_off_sentence", lambda: None)
+    world.add("Customer", CUST_A)
+    world.add("Customer", CUST_B)
+    world.allow("Opportunity", "create")
+    world.like = CUST_A
+
+    def get_value(dt, name=None, field=None, *a, **k):
+        if dt == "Customer" and isinstance(name, dict):
+            world.like_calls = getattr(world, "like_calls", 0) + 1
+            return world.like
+        return world._get_value(dt, name, field, *a, **k)
+    world.db.get_value.side_effect = get_value
+
+
+def _opp_rows(world):
+    import frappe
+
+    return [c.args[0]["party_name"] for c in frappe.get_doc.call_args_list
+            if c.args and isinstance(c.args[0], dict) and c.args[0].get("doctype") == "Opportunity"]
+
+
+def test_opportunity_plan_stores_the_customer_it_named(w, monkeypatch):  # noqa: F811
+    _opp_world(w, monkeypatch)
+    out = _handler("create opportunity for Invented")
+    assert out["requires_confirmation"] is True and CUST_A in out["preview"]
+    assert json.loads(pending(w)[0])["args"] == {"handler": "_handle_sales_commands", "customer": CUST_A}
+
+
+def test_opportunity_replay_acts_on_the_planned_customer(w, monkeypatch):  # noqa: F811
+    _opp_world(w, monkeypatch)
+    _handler("create opportunity for Invented")
+    w.like, calls = CUST_B, w.like_calls  # the lookup now answers another customer
+    _handler()
+    assert _opp_rows(w) == [CUST_A] and w.like_calls == calls
+    assert [(a, d) for a, d, *_r in w.writes] == [("insert", "Opportunity")]
+
+
+def test_opportunity_replay_of_a_deleted_customer_writes_nothing(w, monkeypatch):  # noqa: F811
+    _opp_world(w, monkeypatch)
+    _handler("create opportunity for Invented")
+    w.existing.discard(("Customer", CUST_A))
+    w.like = CUST_B
+    out = _handler()
+    assert out == {"success": False, "error": _cg().PLANNED_GONE}
+    assert _opp_rows(w) == [] and w.writes == [] and pending(w) == []
+
+
+# --------------------------------------- second read: empty name, old mark ----
+
+@pytest.mark.parametrize("name", [None, ""])
+def test_a_replay_with_no_stored_name_is_refused(w, monkeypatch, name):  # noqa: F811
+    """An empty stored name matched ``exists`` answering None (None == None)."""
+    cg = _cg()
+    agent, _m = AGENTS["fu"](w, monkeypatch)
+    chat(agent.process_command, f"invoice {TYPED}")
+    with cg.chat_scope(AUTHOR, "CH-1", "bot", bot=None):
+        cg.entry(AUTHOR, "CH-1", "bot", "confirm")
+        assert cg.replaying() is not None
+        with pytest.raises(cg.ChatRefused) as refused:
+            cg.planned("Customer", name)
+        assert str(refused.value) == cg.PLANNED_GONE
+
+
+def test_a_take_that_finds_nothing_clears_an_earlier_mark(w, monkeypatch):  # noqa: F811
+    """Kills U4: a take that finds no plan, after one that found a plan in the
+    same scope, leaves no replay mark."""
+    cg = _cg()
+    agent, _m = AGENTS["fu"](w, monkeypatch)
+    chat(agent.process_command, f"invoice {TYPED}")
+    with cg.chat_scope(AUTHOR, "CH-1", "bot", bot=None):
+        assert cg.take(AUTHOR, "CH-1", "bot") is not None
+        assert cg.replaying() is not None
+        assert cg.take(AUTHOR, "CH-1", "bot") is None
+        assert cg.replaying() is None
