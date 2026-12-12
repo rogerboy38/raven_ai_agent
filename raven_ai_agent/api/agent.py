@@ -201,7 +201,11 @@ class RaymondLucyAgent(
 
         level = reply_labels.autonomy(workflow_result)
         head = reply_labels.prefix(workflow_result)
-        if workflow_result.get("success"):
+        # TASKS-519 F1: a handler's plan (``requires_confirmation``, its
+        # preview with the confirm hint) is a plan, not an error
+        is_plan = (workflow_result.get("requires_confirmation") and not workflow_result.get("error")
+                   and workflow_result.get("success") is not False)
+        if workflow_result.get("success") or is_plan:
             return {
                 "success": True,
                 "response": f"{head}{workflow_result.get('message') or workflow_result.get('preview') or 'Operation completed.'}",
