@@ -6,7 +6,7 @@ import frappe
 from raven_ai_agent.api import agent_role
 from raven_ai_agent.api import error_rows
 import json
-from typing import Dict, List, Optional
+from typing import Dict, Optional
 from frappe.utils import nowdate
 
 
