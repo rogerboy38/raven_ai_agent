@@ -676,9 +676,13 @@ def process_message(message: str, conversation_history: str = None) -> Dict:
         return agent.process_query(message, history)
 
 
-@frappe.whitelist()
 def handle_raven_message(doc=None, method=None):
-    """Whitelisted entry (TASKS-475c ruling 3): the role first, then the body."""
+    """The role first, then the body (TASKS-475c ruling 3).
+
+    TASKS-511 F1: not web-callable any more. Over the web it loaded any
+    Raven Message by name and ran it as that message's owner, so another
+    agent-role user could replay the owner's ``!`` command or ``confirm``.
+    The Raven Message hook calls ``handle_raven_message_internal``."""
     agent_role.require_agent_role()
     return handle_raven_message_internal(doc, method)
 

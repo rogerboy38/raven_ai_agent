@@ -71,7 +71,6 @@ TABLE = {
     "raven_ai_agent.api.account_utils:discover_customer_account": AGENT,
     "raven_ai_agent.api.account_utils:fix_invoice_debit_to": ACCT,  # TASKS-475d ruling (a)
     "raven_ai_agent.api.account_utils:repost_invoice_gl": ACCT,  # TASKS-475d ruling (a)
-    "raven_ai_agent.api.agent:handle_raven_message": AGENT,
     "raven_ai_agent.api.agent:process_message": AGENT,
     "raven_ai_agent.api.agent_v2:get_available_providers": AGENT,
     "raven_ai_agent.api.agent_v2:get_available_skills": AGENT,
@@ -393,9 +392,10 @@ class TestWalker:
         # deploy_raven, minus handle_sales_order_webhook: TASKS-475d ruling
         # (b), minus the shadowed first sales_order_webhook.handler:
         # TASKS-475e ruling 2, minus create_installation_project: TASKS-475e
-        # ruling 3), each defined once.
-        assert len(found) == 113
-        assert len({k for k, *_ in found}) == 113
+        # ruling 3), each defined once. TASKS-511 F1: minus
+        # handle_raven_message (112).
+        assert len(found) == 112
+        assert len({k for k, *_ in found}) == 112
 
     def test_every_whitelisted_function_is_declared_and_every_declared_one_exists(self):
         counts = Counter(k for k, *_ in _walk())
@@ -823,7 +823,8 @@ class TestInternalCallersWithoutTheRole:
         del reads[:]
         assert agent.handle_raven_message_internal(doc, "after_insert") is None
         assert "get_roles" not in reads
-        # the whitelisted entry, called over the web by the same user: 403
+        # the former entry (TASKS-511 F1: no longer whitelisted), called
+        # directly by the same user: still 403
         with pytest.raises(_PermissionError):
             agent.handle_raven_message(doc, "after_insert")
 
