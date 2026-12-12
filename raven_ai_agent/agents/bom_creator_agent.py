@@ -79,7 +79,6 @@ class BOMCreatorAgent:
                 if template_bom_name in str(item.fg_item):
                     item.fg_item = item.fg_item.replace(template_bom_name.replace("BOM-", ""), product_code)
             
-            new_bc.flags.ignore_permissions = True
             new_bc.save()
             frappe.db.commit()
             
@@ -147,122 +146,6 @@ class BOMCreatorAgent:
         except Exception as e:
             return {"success": False, "error": str(e)}
     
-    def add_wrapper(self, bom_creator_name: str, wrapper_type: str, parent_item: str, 
-                    items: List[Dict] = None) -> Dict:
-        """Add a wrapper (Utility, Supplies, Raw Material, Packing) to BOM Creator"""
-        try:
-            if wrapper_type not in self.WRAPPER_TYPES:
-                return {"success": False, "error": f"Invalid wrapper type. Use: {list(self.WRAPPER_TYPES.keys())}"}
-            
-            bc = frappe.get_doc("BOM Creator", bom_creator_name)
-            wrapper_config = self.WRAPPER_TYPES[wrapper_type]
-            
-            # Generate wrapper item code
-            base_code = bc.item_code.split("-")[0]  # e.g., "0307" from "0307-500/100..."
-            wrapper_code = f"{base_code}{wrapper_config['suffix']}{bc.item_code}"
-            
-            # Find parent row
-            parent_row = None
-            for idx, item in enumerate(bc.items):
-                if item.item_code == parent_item:
-                    parent_row = item
-                    break
-            
-            if not parent_row:
-                return {"success": False, "error": f"Parent item '{parent_item}' not found in BOM Creator"}
-            
-            # Add wrapper item
-            wrapper_item = bc.append("items", {
-                "item_code": wrapper_code,
-                "item_name": wrapper_code,
-                "item_group": wrapper_config["item_group"],
-                "fg_item": parent_item,
-                "is_expandable": 1,
-                "qty": 1,
-                "uom": "Kg",
-                "parent_row_no": str(parent_row.idx),
-                "fg_reference_id": parent_row.name
-            })
-            
-            # Add child items if provided
-            items_added = 0
-            if items:
-                for item_data in items:
-                    bc.append("items", {
-                        "item_code": item_data.get("item_code"),
-                        "item_name": item_data.get("item_name", item_data.get("item_code")),
-                        "item_group": item_data.get("item_group", "Raw Materials"),
-                        "fg_item": wrapper_code,
-                        "is_expandable": 0,
-                        "qty": item_data.get("qty", 1),
-                        "rate": item_data.get("rate", 0),
-                        "uom": item_data.get("uom", "Kg"),
-                        "parent_row_no": str(wrapper_item.idx),
-                        "fg_reference_id": wrapper_item.name
-                    })
-                    items_added += 1
-            
-            bc.flags.ignore_permissions = True
-            bc.save()
-            frappe.db.commit()
-            
-            return {
-                "success": True,
-                "wrapper_code": wrapper_code,
-                "items_added": items_added,
-                "message": f"✅ Added {wrapper_type} wrapper '{wrapper_code}' with {items_added} items"
-            }
-        except Exception as e:
-            frappe.db.rollback()
-            return {"success": False, "error": str(e)}
-    
-    def add_items_to_bom(self, bom_creator_name: str, parent_item: str, 
-                         items: List[Dict]) -> Dict:
-        """Add items to a BOM Creator under a specific parent"""
-        try:
-            bc = frappe.get_doc("BOM Creator", bom_creator_name)
-            
-            # Find parent row
-            parent_row = None
-            for item in bc.items:
-                if item.item_code == parent_item:
-                    parent_row = item
-                    break
-            
-            if not parent_row:
-                return {"success": False, "error": f"Parent item '{parent_item}' not found"}
-            
-            items_added = 0
-            for item_data in items:
-                bc.append("items", {
-                    "item_code": item_data.get("item_code"),
-                    "item_name": item_data.get("item_name", item_data.get("item_code")),
-                    "item_group": item_data.get("item_group", "Raw Materials"),
-                    "fg_item": parent_item,
-                    "is_expandable": item_data.get("is_expandable", 0),
-                    "qty": item_data.get("qty", 1),
-                    "rate": item_data.get("rate", 0),
-                    "uom": item_data.get("uom", "Kg"),
-                    "parent_row_no": str(parent_row.idx),
-                    "fg_reference_id": parent_row.name,
-                    "description": item_data.get("description", "")
-                })
-                items_added += 1
-            
-            bc.flags.ignore_permissions = True
-            bc.save()
-            frappe.db.commit()
-            
-            return {
-                "success": True,
-                "items_added": items_added,
-                "total_items": len(bc.items),
-                "message": f"✅ Added {items_added} items under '{parent_item}'"
-            }
-        except Exception as e:
-            frappe.db.rollback()
-            return {"success": False, "error": str(e)}
-    
     def submit_bom_creator(self, bom_creator_name: str) -> Dict:
         """Submit BOM Creator to generate BOMs"""
         try:
@@ -271,7 +154,6 @@ class BOMCreatorAgent:
             if bc.docstatus == 1:
                 return {"success": True, "message": f"BOM Creator '{bom_creator_name}' already submitted"}
             
-            bc.flags.ignore_permissions = True
             bc.submit()
             frappe.db.commit()
             
@@ -451,7 +333,6 @@ class BOMCreatorAgent:
                         "is_expandable": 0
                     })
             
-            bc.flags.ignore_permissions = True
             bc.insert()
             frappe.db.commit()
             
@@ -534,8 +415,8 @@ def create_bom_from_template(product_code: str, template_bom_name: str) -> Dict:
     """API: Create BOM from template.
 
     TASKS-493 A2: read on the template BOM Creator and on the Item the caller
-    names, create on BOM Creator (the body saves the copy with
-    ignore_permissions, after this create check). Missing and refused answer
+    names, create on BOM Creator (TASKS-511 F4: Frappe checks the save
+    itself too; no ignore_permissions). Missing and refused answer
     alike."""
     agent_role.require_agent_role()
     agent_role.require("BOM Creator", template_bom_name, "read")
@@ -575,7 +456,7 @@ def submit_bom_creator(bom_creator_name: str) -> Dict:
     """Whitelisted entry (TASKS-475c ruling 3): the role first, then the body."""
     agent_role.require_agent_role()
     # TASKS-490 A9 (VM3 479 m2): submit permission on that one document
-    # (the body submits with ignore_permissions); missing answers alike.
+    # (TASKS-511 F4: Frappe checks the submit too); missing answers alike.
     agent_role.require_submit("BOM Creator", bom_creator_name)
     return submit_bom_creator_internal(bom_creator_name)
 
@@ -590,8 +471,8 @@ def create_bom_for_batch(batch_name: str, options: str = None) -> Dict:
     """Whitelisted entry (TASKS-475c ruling 3): the role first, then the body.
 
     TASKS-493 A2: read on that Batch AMB, read on a packaging Item the
-    caller names in ``options``, create on BOM Creator (the body inserts with
-    ignore_permissions, after this create check). Missing and refused answer
+    caller names in ``options``, create on BOM Creator (TASKS-511 F4: Frappe checks the insert
+    itself too; no ignore_permissions). Missing and refused answer
     alike."""
     agent_role.require_agent_role()
     agent_role.require_read("Batch AMB", batch_name)
