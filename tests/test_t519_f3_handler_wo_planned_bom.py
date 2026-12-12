@@ -107,3 +107,15 @@ def test_an_unconfirmed_plan_picks_as_before(w):  # noqa: F811
     w.default = BOM_B
     out = _run(TEXT)
     assert f"BOM: {BOM_B}" in out["preview"] and w.picks == 1
+
+
+def test_a_plan_stored_before_this_release_without_a_bom_is_refused(w):  # noqa: F811
+    """A plan queued on the old line (args without ``bom``) and confirmed
+    after the install: refused, nothing written, the plan used up."""
+    _world(w)
+    cg = _cg()
+    with cg.chat_scope(AUTHOR, "CH-1", "bot", bot=None):
+        cg.store("handler", {"handler": "_handle_manufacturing_commands"}, TEXT)
+    out = _run()
+    assert out == {"success": False, "error": cg.PLANNED_GONE}
+    assert _wo_boms() == [] and w.writes == [] and pending(w) == []
