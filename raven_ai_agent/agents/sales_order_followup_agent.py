@@ -1468,8 +1468,12 @@ class SalesOrderFollowupAgent:
                 [("Sales Order", "read", so), ("Sales Order", "submit", so)],
                 lambda: text(self.submit_sales_order(so)))
         if cmd == "delivery":
+            lots = ", ".join(chat_guard.plan_lot_items("Sales Order", so))  # TASKS-511 F9
             return chat_guard.run(
                 confirmed, cmd, {"so": so}, f"delivery {so}",
+                (f"Plan: from Sales Order {so}, create {chat_guard.DN_DRAFT_EN.format(items=lots)}. / "
+                 f"Plan: desde la orden de venta {so}, crear {chat_guard.DN_DRAFT_ES.format(items=lots)}.")
+                if lots else
                 f"Plan: create and submit a Delivery Note for Sales Order {so} (stock moves). / "
                 f"Plan: crear y validar una nota de entrega para la orden de venta {so} (se mueve inventario).",
                 [("Sales Order", "read", so), ("Delivery Note", "create", None), ("Delivery Note", "submit", None)],

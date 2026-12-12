@@ -572,6 +572,29 @@ DN_LOTS_IN_FORM = (
 )
 
 
+# TASKS-511 F9: what a plan says for a Delivery Note with lot items
+DN_DRAFT_EN = (
+    "a draft Delivery Note with no lots (items {items} carry lots; a person picks "
+    "the lots in the Delivery Note form and submits it there)"
+)
+DN_DRAFT_ES = (
+    "una nota de entrega en borrador sin lotes (los artículos {items} llevan lote; "
+    "una persona elige los lotes en el formulario de la nota de entrega y la valida ahí)"
+)
+
+
+def plan_lot_items(doctype: str, name) -> list:
+    """TASKS-511 F9: for a plan, ``lot_items`` of the source document
+    (Sales Order, Quotation), read only when the author may read it; else
+    an empty list (the command's own read check then refuses)."""
+    if not may(doctype, "read", name):
+        return []
+    try:
+        return lot_items(frappe.get_doc(doctype, name))
+    except Exception:
+        return []
+
+
 def lot_items(doc) -> list:
     """TASKS-511 F9: inside a chat scope, the item codes of ``doc``'s rows
     that carry a lot or a serial number (``Item.has_batch_no`` /

@@ -187,8 +187,12 @@ class CommandRouterMixin:
 
         if cmd_id == "delivery_from_so":
             so = self._resolve_so(m.group("so"))
+            lots = ", ".join(chat_guard.plan_lot_items("Sales Order", so))  # TASKS-511 F9
             return self._run_gated(
                 confirmed, cmd_id, {"so": so}, f"delivery note from sales order {so}",
+                (f"Plan: from Sales Order {so}, create {chat_guard.DN_DRAFT_EN.format(items=lots)}. / "
+                 f"Plan: desde la orden de venta {so}, crear {chat_guard.DN_DRAFT_ES.format(items=lots)}.")
+                if lots else
                 f"Plan: create a Delivery Note from Sales Order {so} and submit it "
                 f"(stock leaves the warehouse). / Plan: crear una nota de entrega desde la "
                 f"orden de venta {so} y validarla (sale inventario del almacén).",
@@ -206,13 +210,17 @@ class CommandRouterMixin:
                     return {"success": False, "error": str(refused)}
                 return complete_workflow_to_invoice(qtn, dry_run=True)
             from raven_ai_agent.api.workflows import complete_workflow_to_invoice
+            lots = ", ".join(chat_guard.plan_lot_items("Quotation", qtn))  # TASKS-511 F9
+            dn_en = (f"create {chat_guard.DN_DRAFT_EN.format(items=lots)}" if lots else
+                     "create and submit a Delivery Note (stock leaves the warehouse)")
+            dn_es = (f"crear {chat_guard.DN_DRAFT_ES.format(items=lots)}" if lots else
+                     "crear y validar una nota de entrega (sale inventario)")
             return self._run_gated(
                 confirmed, cmd_id, {"qtn": qtn}, f"complete workflow {qtn}",
                 f"Plan: from Quotation {qtn}: submit it, create and submit a Sales Order, "
-                f"create Work Orders, create and submit a Delivery Note (stock leaves the "
-                f"warehouse), create a draft Sales Invoice. / Plan: desde la cotización {qtn}: "
-                f"validarla, crear y validar una orden de venta, crear órdenes de trabajo, crear y "
-                f"validar una nota de entrega (sale inventario), crear una factura (borrador).",
+                f"create Work Orders, {dn_en}, create a draft Sales Invoice. / Plan: desde la "
+                f"cotización {qtn}: validarla, crear y validar una orden de venta, crear órdenes "
+                f"de trabajo, {dn_es}, crear una factura (borrador).",
                 [("Quotation", "read", qtn), ("Quotation", "submit", qtn),
                  ("Sales Order", "create", None), ("Sales Order", "submit", None),
                  ("Work Order", "create", None), ("BOM", "read", None),

@@ -848,8 +848,14 @@ class WorkflowOrchestrator:
             raise chat_guard.ChatRefused(chat_guard.sentence("Sales Order", "read"))
         if so_items:
             self._require_cycle_lot(so_items[0].item_code, skip, lot)
+        # TASKS-511 F9: with lot items, step 6 makes a draft with no lots and the run stops there
+        lots = ", ".join(chat_guard.lot_items({"items": so_items}))
+        step_text = dict(self.STEP_TEXT)
+        if lots:
+            step_text[6] = (f"{chat_guard.DN_DRAFT_EN.format(items=lots)}; the run stops there / "
+                            f"{chat_guard.DN_DRAFT_ES.format(items=lots)}; la ejecución se detiene ahí")
         plan = (f"Plan for Sales Order {so} (the full chain, in order) / Plan para la orden de venta {so}:\n"
-                + "\n".join(f"  {n}. {self.STEP_TEXT[n]}" for n in steps)
+                + "\n".join(f"  {n}. {step_text[n]}" for n in steps)
                 # TASKS-501 G8: the plan names the lot it will use
                 + (f"\nLot for the manufacture steps (2, 5): {lot} / Lote para los pasos de "
                    f"fabricación (2, 5): {lot}" if lot else "")
