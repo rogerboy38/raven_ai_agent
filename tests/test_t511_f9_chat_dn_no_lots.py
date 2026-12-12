@@ -87,6 +87,7 @@ def _actions(world, doctype="Delivery Note"):
     (("LOT-ITEM",), "LOT-ITEM"),
     (("SERIAL-ITEM",), "SERIAL-ITEM"),
     (("PLAIN-ITEM", "LOT-ITEM"), "LOT-ITEM"),
+    (("LOT-ITEM", "LOT-ITEM", "SERIAL-ITEM"), "LOT-ITEM, SERIAL-ITEM"),  # mutant F9.9
 ])
 def test_executor_in_chat_leaves_a_draft_with_no_lot(w, monkeypatch, assign, codes, named):  # noqa: F811
     _dn_items(w, monkeypatch, *codes)
@@ -97,6 +98,7 @@ def test_executor_in_chat_leaves_a_draft_with_no_lot(w, monkeypatch, assign, cod
     assert not assign.called
     assert all(r.batch_no is None and r.serial_and_batch_bundle is None for r in w.made["dn"].items)
     assert _actions(w, "Serial and Batch Bundle") == []
+    assert w.db.commit.called  # mutant F9.10: the draft is kept, as the other path keeps its note
 
 
 def test_executor_in_chat_plain_item_as_today_without_picking(w, monkeypatch, assign):  # noqa: F811
