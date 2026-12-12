@@ -375,3 +375,17 @@ def test_the_refusal_sentence_is_bilingual_and_names_nothing():
     en, es = _cg().PLANNED_GONE.split(" / ")
     assert "no longer exists" in en and "nothing was changed" in en
     assert "ya no existe" in es and "no se cambió nada" in es
+
+
+def test_a_mark_set_outside_a_scope_is_not_a_replay_there(w, monkeypatch):  # noqa: F811
+    """A taker outside a chat scope (the pre-processor route loop takes
+    before its scope): outside chat, ``planned`` still resolves (kills M21)."""
+    cg = _cg()
+    agent, _m = AGENTS["fu"](w, monkeypatch)
+    chat(agent.process_command, f"invoice {TYPED}")
+    assert cg.take(AUTHOR, "CH-1", "bot") is not None
+    try:
+        assert cg.replaying() is None
+        assert cg.planned("Sales Order", TYPED, lambda n: SPACED) == SPACED
+    finally:
+        cg.drop(AUTHOR, "CH-1")
