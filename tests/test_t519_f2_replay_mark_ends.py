@@ -123,3 +123,21 @@ def test_a_normal_confirm_through_the_hook_still_acts_and_ends_clean(pre):  # no
     pre.chat.say("@ai scan SO-00752")
     pre.chat.say("@ai confirm")
     assert len(ACTED) == 1 and _mark() is None
+
+
+def test_a_message_inserted_during_a_replay_keeps_the_mark(pre):  # noqa: F811
+    """A Raven Message inserted while a replayed command runs (a progress
+    line, a bot reply) re-enters the hook inside the command's scope: that
+    nested run leaves the outer replay mark alone."""
+    cg = _cg()
+    with cg.chat_scope(AUTHOR, "CH-1", "bot"):
+        cg.store("pre_write", {}, "scan SO-00752")
+    entry = cg.take(AUTHOR, "CH-1", "bot")
+    try:
+        with cg.chat_scope(AUTHOR, "CH-1", "bot"):
+            bot_line = type("D", (), {"name": "MSG-BOT", "is_bot_message": 1, "text": "<p>working</p>",
+                                      "channel_id": "CH-1", "owner": "bot@example.invalid"})()
+            pre.chat.agent_mod.handle_raven_message_internal(bot_line, "after_insert")
+            assert cg.replaying() is entry
+    finally:
+        cg.end_replay()

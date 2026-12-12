@@ -699,6 +699,10 @@ def handle_raven_message_internal(doc=None, method=None):
         method: The method that triggered the hook (e.g., "after_insert")
     """
     reply_bot = None  # TASKS-493 A7: the bot the message addressed
+    # TASKS-519 F2: a message inserted while a command runs (a progress line,
+    # a reply) re-enters this hook inside that command's scope; only the
+    # outermost run ends the replay mark
+    outermost = chat_guard.current() is None
     try:
         # Handle direct call with message name string instead of doc object
         if isinstance(doc, str):
@@ -1285,4 +1289,5 @@ def handle_raven_message_internal(doc=None, method=None):
             pass
     finally:
         # TASKS-519 F2: the replay mark never outlives its message
-        chat_guard.end_replay()
+        if outermost:
+            chat_guard.end_replay()
