@@ -1420,12 +1420,13 @@ class SalesOrderFollowupAgent:
     
     # ========== MAIN HANDLER - UPDATED ==========
     
-    _SO = r"(?P<so>(?:SO-|SAL-ORD-)\S+(?: \S+)*?)"
+    # TASKS-511 F3: the order id is the name shape only (no trailing words)
+    _SO = r"(?P<so>(?:SO-|SAL-ORD-)[\w.-]+)"
     WRITE_GRAMMAR = (
         ("so_from_quotation", r"create (?:so |sales order )?from (?:quotation|qtn) (?P<qtn>(?:SAL-QTN-|QTN-)[\d-]+)"),
         ("submit_so", r"submit (?:so |sales order )?" + _SO),
         ("delivery", r"(?:create )?(?:delivery(?: note)?|dn|entregar) (?:for |from )?" + _SO),
-        ("invoice", r"(?:create )?(?:invoice|factura|sales invoice|si) (?:for |from )?" + _SO + r"(?P<direct> (?:direct|from so))?"),
+        ("invoice", r"(?:create )?(?:invoice|factura|sales invoice) (?:for |from )?" + _SO + r"(?P<direct> (?:direct|from so))?"),
         ("batch_to_bill", r"batch (?:invoice|factura)s? (?:to bill|pending invoices?)"),
     )
 
