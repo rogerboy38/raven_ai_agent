@@ -69,7 +69,8 @@ class TestP4DryRunGating:
     def test_bom_plan_is_always_dry_run(self, frappe_mock):
         api = MagicMock(return_value={"message": "plan"})
         frappe_mock.get_attr = MagicMock(return_value=api)
-        r = _skill().handle("bom plan create 0307 spray dried powder")
+        # TASKS-511 F5: the dry run names the TDS (one naming none is not run)
+        r = _skill().handle("bom plan create 0307 spray dried powder from tds TDS-0307")
         assert api.call_args.kwargs["dry_run"] is True
         assert "Dry run" in r["response"]
 

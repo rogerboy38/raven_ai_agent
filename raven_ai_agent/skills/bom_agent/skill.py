@@ -46,6 +46,12 @@ FALLBACK_NEEDS_TDS = (
     "`crear bom desde tds <TDS>`. Sin la app de certificados, el chat crea como máximo un "
     "BOM Creator en borrador desde una TDS. No se creó nada."
 )
+# TASKS-511 F5: a dry run whose text names no TDS asks no read, so it is
+# not run; the person names the TDS first.
+DRY_RUN_NEEDS_TDS = (
+    "Name the TDS: `create bom from tds <TDS>`. Nothing was run. / Indique la TDS: "
+    "`crear bom desde tds <TDS>`. No se ejecutó nada."
+)
 # TASKS-501 F2: the one sentence when a right the dry run needs is missing.
 # TASKS-511 F5: only the dry run is reachable from chat, so the sentence
 # names only what the dry run needs (no write rights).
@@ -178,7 +184,10 @@ class BOMAgentSkill(SkillBase):
             # refused before any right is asked or the pipeline is called.
             if not dry_run:
                 return self._reply(f"🚫 {PIPELINE_NOT_BY_CHAT}")
-            # TASKS-501 F2: the dry run needs read on the TDS the request names.
+            # TASKS-501 F2: the dry run needs read on the TDS the request names
+            # (TASKS-511 F5: none named, no read asked, so it is not run).
+            if not re.search(r"(?:from\s+)?tds\s+(.+)$", request_text, re.IGNORECASE):
+                return self._reply(DRY_RUN_NEEDS_TDS)
             self._require_pipeline_rights(request_text, writes=False)
             try:
                 result = fn(request_text=request_text, dry_run=True)

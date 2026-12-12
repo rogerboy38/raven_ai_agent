@@ -76,6 +76,24 @@ def test_a_confirm_after_the_dry_run_runs_nothing(w):
     assert all(c.kwargs["dry_run"] is True for c in w.pipeline.call_args_list)
 
 
+@pytest.mark.parametrize("text", ["create bom from tds", "crear bom desde tds", "create bom tds?",
+                                  "create bom with the tds"])
+def test_a_dry_run_naming_no_tds_is_not_run(w, text):
+    """TASKS-511 F5 (second read): no TDS named asked no read (``all([])``)."""
+    from raven_ai_agent.skills.bom_agent.skill import DRY_RUN_NEEDS_TDS
+
+    out = _chat(text)
+    assert out["response"] == DRY_RUN_NEEDS_TDS
+    assert w.pipeline.call_count == 0 and w.writes == []
+
+
+def test_the_needs_tds_sentence_is_bilingual():
+    from raven_ai_agent.skills.bom_agent.skill import DRY_RUN_NEEDS_TDS
+
+    en, es = DRY_RUN_NEEDS_TDS.split(" / ")
+    assert "Name the TDS" in en and "Indique la TDS" in es
+
+
 # ------------------------------------------------------------- fallback ----
 
 class Spy:
