@@ -22,18 +22,21 @@ class Doc(SimpleNamespace):
     def __init__(self, **kw):
         super().__init__(flags=SimpleNamespace(), seen=[], items=[], docstatus=0, name="NEW-1", **kw)
 
-    def _rec(self, action):
-        self.seen.append((action, getattr(self.flags, "ignore_permissions", None)))
+    def _rec(self, action, kwargs):
+        # the flag, or (TASKS-511 F4, surviving mutant m5) the keyword form
+        # ``insert(ignore_permissions=True)`` / ``save(ignore_permissions=True)``
+        self.seen.append((action, getattr(self.flags, "ignore_permissions", None)
+                          or kwargs.get("ignore_permissions")))
         return self
 
     def save(self, *a, **k):
-        return self._rec("save")
+        return self._rec("save", k)
 
     def submit(self, *a, **k):
-        return self._rec("submit")
+        return self._rec("submit", k)
 
     def insert(self, *a, **k):
-        return self._rec("insert")
+        return self._rec("insert", k)
 
     def append(self, table, row):
         self.items.append(SimpleNamespace(**row))
