@@ -93,8 +93,11 @@ class BOMAgentSkill(SkillBase):
             if re.search(r"\bbom\s+lots\b|\blotes\s+bom\b", ql):
                 return self._bom_lots(q)
             if re.search(r"\bbom\s+plan\b", ql):
-                # explicit dry-run alias: strip 'plan', force preview
-                return self._delegate_creator(re.sub(r"\bbom\s+plan\b", "create bom", ql, count=1))
+                # explicit dry-run alias: strip 'plan', force preview.
+                # TASKS-511 F10: a `!` does not make it run; it never creates.
+                _, plan_text = chat_guard.split_confirm(ql)
+                return self._delegate_creator(
+                    re.sub(r"\bbom\s+plan\b", "create bom", plan_text, count=1), preview=True)
             if "create bom from tds" in ql or "crear bom desde tds" in ql or ("create bom" in ql and "tds" in ql):
                 return self._delegate_creator(q)
             if ("validate" in ql or "validar" in ql or "valida " in ql) and "bom" in ql:
@@ -127,15 +130,16 @@ class BOMAgentSkill(SkillBase):
     # ---- delegates to existing agent --------------------------------- #
     AMB_BOM_SKILL_API = "amb_w_tds.raven.bom_creator_agent.bom_skill_api"
 
-    def _delegate_creator(self, q: str) -> Dict:
+    def _delegate_creator(self, q: str, preview: bool = False) -> Dict:
         """TASKS-501 A2: a refusal is the one 🚫 sentence, as the checked
-        agent's refusals are."""
+        agent's refusals are. TASKS-511 F10: ``preview`` (``bom plan``)
+        never creates and stores no plan."""
         try:
-            return self._delegate_creator_checked(q)
+            return self._delegate_creator_checked(q, preview)
         except chat_guard.ChatRefused as refused:
             return self._reply(f"🚫 {refused}")
 
-    def _delegate_creator_checked(self, q: str) -> Dict:
+    def _delegate_creator_checked(self, q: str, preview: bool = False) -> Dict:
         """TDS-driven BOM creation. Preferred path: the amb_w_tds AI-BOM
         pipeline (per-product master templates, dry-run-first whitelisted
         API). Fallback: raven's template-copy agent.
@@ -145,6 +149,7 @@ class BOMAgentSkill(SkillBase):
         ``PIPELINE_NOT_BY_CHAT`` before any call. The fallback makes at most
         one draft BOM Creator from a named TDS, behind the confirmation."""
         confirmed, request_text = chat_guard.split_confirm(q)
+        confirmed = confirmed and not preview  # TASKS-511 F10
         dry_run = not confirmed
 
         # Principle 2: resolve family HERE. A family without an amb master
@@ -201,6 +206,11 @@ class BOMAgentSkill(SkillBase):
         # confirmation, as the pipeline path: rights first, then the plan.
         chat_guard.require("BOM Creator", "create")
         chat_guard.require("TDS Product Specification", "read", m.group(1).strip().strip("'\""))
+        if preview:
+            # TASKS-511 F10: the forced preview stores no plan to confirm
+            return self._reply(f"Plan: create a draft BOM Creator for: {request_text}. / "
+                               f"Plan: crear un BOM Creator (borrador) para: {request_text}.\n\n"
+                               "🔍 _Dry run — nothing was created. / Simulación; no se creó nada._")
         plan = chat_guard.gate(
             confirmed, "bom_creator_from_tds", {"request": request_text}, request_text,
             f"Plan: create a draft BOM Creator for: {request_text}. / "
