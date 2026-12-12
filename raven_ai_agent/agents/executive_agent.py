@@ -12,10 +12,22 @@ Data Source: Frappe Insights (raven_ai_agent_sales_kpi workbook)
 
 import frappe
 from raven_ai_agent.api import ai_settings  # TASKS-501 A3
+from raven_ai_agent.api import chat_guard  # TASKS-511 F2
 from raven_ai_agent.api.app_log import app_logger  # TASKS-490 A1
 import json
 from datetime import datetime, timedelta
 from typing import Dict, List, Optional, Any
+
+
+def _refused(*doctypes) -> Optional[str]:
+    """TASKS-511 F2: None when the author (chat scope user, else the session
+    user) may read every DocType a section queries; else the standing read
+    refusal of the first one refused. Asked before the section's query."""
+    for doctype in doctypes:
+        sentence = chat_guard.refusal(doctype, "read")
+        if sentence:
+            return sentence
+    return None
 
 
 class ExecutiveInsightsAgent:
@@ -123,30 +135,14 @@ class ExecutiveInsightsAgent:
 """
     
     def _helicopter_view(self) -> str:
-        """Company-wide KPI overview - Executive Summary"""
+        """Company-wide KPI overview - Executive Summary.
+
+        TASKS-511 F2: each section asks read on every DocType it queries
+        before its query; a refused section shows the refusal, no figure."""
         today = datetime.now()
         month_start = today.replace(day=1)
         
         try:
-            # Try Insights KPIs first, fallback to direct SQL
-            revenue_mtd = self._get_kpi_revenue_mtd(month_start, today)
-            orders_mtd = self._get_orders_mtd(month_start, today)
-            open_orders = self._get_open_orders()
-            fulfillment_rate = self._get_fulfillment_rate()
-            cycle_time = self._get_avg_cycle_time()
-            
-            # Alerts counts
-            overdue_count = self._get_overdue_count()
-            pending_invoice_count = self._get_pending_invoice_count()
-            low_stock_count = self._get_low_stock_count()
-            
-            # Work order summary
-            wo_summary = self._get_wo_summary()
-            
-            # Format fulfillment status indicator
-            fulf_status = "🟢" if fulfillment_rate >= 80 else "🟡" if fulfillment_rate >= 50 else "🔴"
-            cycle_status = "🟢" if cycle_time <= 14 else "🟡" if cycle_time <= 21 else "🔴"
-            
             msg = f"""## 🚁 Executive Summary
 ### {today.strftime('%B %d, %Y')}
 
@@ -154,30 +150,67 @@ class ExecutiveInsightsAgent:
 
 ### 📊 Key Metrics (Month-to-Date)
 
-| Metric | Value | Status |
+"""
+            refused = _refused("Sales Order", "Delivery Note")
+            if refused:
+                msg += f"{refused}\n"
+            else:
+                # Try Insights KPIs first, fallback to direct SQL
+                revenue_mtd = self._get_kpi_revenue_mtd(month_start, today)
+                orders_mtd = self._get_orders_mtd(month_start, today)
+                open_orders = self._get_open_orders()
+                fulfillment_rate = self._get_fulfillment_rate()
+                cycle_time = self._get_avg_cycle_time()
+                
+                # Format fulfillment status indicator
+                fulf_status = "🟢" if fulfillment_rate >= 80 else "🟡" if fulfillment_rate >= 50 else "🔴"
+                cycle_status = "🟢" if cycle_time <= 14 else "🟡" if cycle_time <= 21 else "🔴"
+                
+                msg += f"""| Metric | Value | Status |
 |--------|-------|--------|
 | 💰 Revenue MTD | ${revenue_mtd:,.2f} | - |
 | 📦 Orders MTD | {orders_mtd['count']} | ${orders_mtd['value']:,.2f} |
 | 📋 Open Orders | {open_orders['count']} | ${open_orders['value']:,.2f} |
 | ✅ Fulfillment Rate | {fulfillment_rate:.1f}% | {fulf_status} |
 | ⏱️ Avg Cycle Time | {cycle_time:.1f} days | {cycle_status} |
-
+"""
+            msg += """
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
 ### 🏭 Work Order Status
 
-| Status | Count |
-|--------|-------|
 """
-            for status, count in wo_summary.items():
-                emoji = "🟢" if status == "Completed" else "🔵" if status == "In Process" else "⚪"
-                msg += f"| {emoji} {status} | {count} |\n"
+            refused = _refused("Work Order")
+            if refused:
+                msg += f"{refused}\n"
+            else:
+                # Work order summary
+                wo_summary = self._get_wo_summary()
+                msg += "| Status | Count |\n|--------|-------|\n"
+                for status, count in wo_summary.items():
+                    emoji = "🟢" if status == "Completed" else "🔵" if status == "In Process" else "⚪"
+                    msg += f"| {emoji} {status} | {count} |\n"
             
-            # Alerts section
-            total_alerts = overdue_count + pending_invoice_count + low_stock_count
-            alert_indicator = "🔴" if total_alerts > 10 else "🟡" if total_alerts > 0 else "🟢"
-            
-            msg += f"""
+            refused = _refused("Sales Order", "Delivery Note", "Sales Invoice", "Bin")
+            if refused:
+                msg += f"""
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+### ⚠️ Alerts Requiring Attention
+
+{refused}
+"""
+            else:
+                # Alerts counts
+                overdue_count = self._get_overdue_count()
+                pending_invoice_count = self._get_pending_invoice_count()
+                low_stock_count = self._get_low_stock_count()
+                
+                # Alerts section
+                total_alerts = overdue_count + pending_invoice_count + low_stock_count
+                alert_indicator = "🔴" if total_alerts > 10 else "🟡" if total_alerts > 0 else "🟢"
+                
+                msg += f"""
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
 ### ⚠️ Alerts Requiring Attention {alert_indicator}
@@ -187,7 +220,8 @@ class ExecutiveInsightsAgent:
 | 🔴 Late Orders | {overdue_count} | {"Follow up needed" if overdue_count > 0 else "✓ Clear"} |
 | 🟡 Pending Invoices | {pending_invoice_count} | {"Bill deliveries" if pending_invoice_count > 0 else "✓ Clear"} |
 | 🟠 Low Stock Items | {low_stock_count} | {"Check inventory" if low_stock_count > 0 else "✓ Clear"} |
-
+"""
+            msg += """
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
 💡 **Next Steps:** `@executive alerts` for details · `@executive sales` for pipeline
@@ -324,13 +358,27 @@ class ExecutiveInsightsAgent:
     # ─────────────────────────────────────────────────────────────────
     
     def _dog_view(self, query: str = "") -> str:
-        """Exception/follow-up view with detailed lists"""
+        """Exception/follow-up view with detailed lists.
+
+        TASKS-511 F2: each list asks read on every DocType it queries (and on
+        Customer where it names customers) before its query; a refused list
+        shows the refusal under its heading, no row."""
         try:
             sections = []
             
+            def refused_section(title, sentence):
+                if sections:
+                    sections.append("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n")
+                sections.append(f"### {title}\n")
+                sections.append(sentence)
+                sections.append("")
+            
             # Late Orders from Insights or SQL
-            late_orders = self._query_insights("list_late_orders")
-            if not late_orders:
+            refused = _refused("Sales Order", "Customer")
+            late_orders = [] if refused else self._query_insights("list_late_orders")
+            if refused:
+                refused_section("🔴 Late Orders", refused)
+            elif not late_orders:
                 late_orders = self._query_direct("""
                     SELECT name, customer, grand_total, delivery_date,
                            DATEDIFF(CURDATE(), delivery_date) as days_overdue
@@ -354,8 +402,11 @@ class ExecutiveInsightsAgent:
                 sections.append("")
             
             # Pending Deliveries
-            pending_del = self._query_insights("list_pending_deliveries")
-            if not pending_del:
+            refused = _refused("Delivery Note", "Sales Invoice", "Customer")
+            pending_del = [] if refused else self._query_insights("list_pending_deliveries")
+            if refused:
+                refused_section("🟡 Pending Invoices (Delivered Not Billed)", refused)
+            elif not pending_del:
                 pending_del = self._query_direct("""
                     SELECT dn.name, dn.customer, dn.grand_total, dn.posting_date,
                            DATEDIFF(CURDATE(), dn.posting_date) as days_pending
@@ -380,7 +431,10 @@ class ExecutiveInsightsAgent:
                 sections.append("")
             
             # Low Stock Items
-            low_stock = self._query_insights("list_low_stock")
+            refused = _refused("Bin")
+            low_stock = [] if refused else self._query_insights("list_low_stock")
+            if refused:
+                refused_section("🟠 Low Stock Items", refused)
             if low_stock:
                 sections.append("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n")
                 sections.append("### 🟠 Low Stock Items\n")
@@ -395,8 +449,11 @@ class ExecutiveInsightsAgent:
                 sections.append("")
             
             # Late Work Orders
-            late_wo = self._query_insights("list_late_work_orders")
-            if not late_wo:
+            refused = _refused("Work Order")
+            late_wo = [] if refused else self._query_insights("list_late_work_orders")
+            if refused:
+                refused_section("🟣 Late Work Orders", refused)
+            elif not late_wo:
                 late_wo = self._query_direct("""
                     SELECT name, production_item, qty, status, planned_end_date,
                            DATEDIFF(CURDATE(), planned_end_date) as days_late
@@ -421,7 +478,8 @@ class ExecutiveInsightsAgent:
                 sections.append("")
             
             # Stale Quotations (>7 days without response)
-            stale_quotes = self._query_direct("""
+            refused = _refused("Quotation", "Customer")
+            stale_quotes = [] if refused else self._query_direct("""
                 SELECT name, party_name, grand_total, transaction_date,
                        DATEDIFF(CURDATE(), transaction_date) as days_pending
                 FROM `tabQuotation`
@@ -429,6 +487,8 @@ class ExecutiveInsightsAgent:
                 AND transaction_date < DATE_SUB(CURDATE(), INTERVAL 7 DAY)
                 ORDER BY days_pending DESC LIMIT 10
             """)
+            if refused:
+                refused_section("🟡 Stale Quotations (>7 days)", refused)
             
             if stale_quotes:
                 sections.append("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n")
@@ -477,7 +537,11 @@ class ExecutiveInsightsAgent:
         return list(by.values())
 
     def _bird_view_sales(self) -> str:
-        """Sales department focus"""
+        """Sales department focus.
+
+        TASKS-511 F2: quotations ask read on Quotation, the orders on Sales
+        Order, the top customers on Sales Order and Customer, each before its
+        query; a refused section shows the refusal, no figure."""
         try:
             today = datetime.now()
             month_start = today.replace(day=1)
@@ -489,17 +553,20 @@ class ExecutiveInsightsAgent:
             pipeline = [] if crm_off else self._crm_pipeline()
             
             # Quotations
-            quotes = self._query_direct("""
+            quotes_refused = _refused("Quotation")
+            quotes = [] if quotes_refused else self._query_direct("""
                 SELECT status, COUNT(*) as count, COALESCE(SUM(grand_total), 0) as value
                 FROM `tabQuotation` WHERE docstatus < 2 AND transaction_date >= %s GROUP BY status
             """, (month_start,))
             
             # Orders MTD
-            orders = self._get_orders_mtd(month_start, today)
+            orders_refused = _refused("Sales Order")
+            orders = None if orders_refused else self._get_orders_mtd(month_start, today)
             
             # Top customers from Insights or SQL fallback
-            top_customers = self._query_insights("top_customers_mtd")
-            if not top_customers:
+            top_refused = _refused("Sales Order", "Customer")
+            top_customers = [] if top_refused else self._query_insights("top_customers_mtd")
+            if not top_customers and not top_refused:
                 top_customers = self._query_direct("""
                     SELECT customer, SUM(grand_total) as total
                     FROM `tabSales Order` WHERE docstatus = 1 AND transaction_date >= %s
@@ -545,9 +612,20 @@ class ExecutiveInsightsAgent:
             for q in quotes:
                 pct = (float(q.value or 0) / quote_total * 100) if quote_total > 0 else 0
                 msg += f"| {q.status} | {q.count} | ${float(q.value or 0):,.0f} | {pct:.1f}% |\n"
+            if quotes_refused:
+                msg += f"\n{quotes_refused}\n"
             
-            avg_order = orders['value'] / orders['count'] if orders['count'] > 0 else 0
-            msg += f"""
+            if orders_refused:
+                msg += f"""
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+### 📦 Orders MTD Summary
+
+{orders_refused}
+"""
+            else:
+                avg_order = orders['value'] / orders['count'] if orders['count'] > 0 else 0
+                msg += f"""
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
 ### 📦 Orders MTD Summary
@@ -557,14 +635,17 @@ class ExecutiveInsightsAgent:
 | Total Orders | {orders['count']} |
 | Total Value | ${orders['value']:,.2f} |
 | Avg Order Value | ${avg_order:,.0f} |
-
+"""
+            msg += """
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
 ### 🏆 Top Customers (by Revenue)
 
-| Rank | Customer | Revenue |
-|------|----------|---------|
 """
+            if top_refused:
+                msg += f"{top_refused}\n"
+            else:
+                msg += "| Rank | Customer | Revenue |\n|------|----------|---------|\n"
             for i, c in enumerate(top_customers, 1):
                 # Handle both Insights (revenue_mtd, customer_name) and SQL (total, customer) field names
                 cust_name = str(c.get("customer_name", c.get("customer", "")))[:25]
@@ -580,8 +661,14 @@ class ExecutiveInsightsAgent:
             return f"❌ Error: {str(e)}"
     
     def _bird_view_operations(self) -> str:
-        """Operations/Manufacturing focus"""
+        """Operations/Manufacturing focus.
+
+        TASKS-511 F2: every section reads Work Orders only: read on Work Order
+        first, else the refusal and no figure."""
         try:
+            refused = _refused("Work Order")
+            if refused:
+                return f"## 🐦 Operations Dashboard\n\n{refused}"
             # Get work orders from Insights or SQL
             work_orders = self._query_insights("fact_work_orders")
             if work_orders:
@@ -674,30 +761,14 @@ class ExecutiveInsightsAgent:
             return f"❌ Error: {str(e)}"
     
     def _bird_view_finance(self) -> str:
-        """Finance focus"""
+        """Finance focus.
+
+        TASKS-511 F2: revenue asks read on Sales Invoice, the cash position
+        on Sales Invoice and Purchase Invoice, each before its query; a
+        refused section shows the refusal, no figure."""
         try:
             today = datetime.now()
             month_start = today.replace(day=1)
-            
-            revenue = self._query_direct("""
-                SELECT COALESCE(SUM(grand_total), 0) as total, COUNT(*) as count
-                FROM `tabSales Invoice` WHERE docstatus = 1 AND posting_date >= %s
-            """, (month_start,))
-            
-            receivables = self._query_direct("""
-                SELECT COALESCE(SUM(outstanding_amount), 0) as total
-                FROM `tabSales Invoice` WHERE docstatus = 1 AND outstanding_amount > 0
-            """)
-            
-            payables = self._query_direct("""
-                SELECT COALESCE(SUM(outstanding_amount), 0) as total
-                FROM `tabPurchase Invoice` WHERE docstatus = 1 AND outstanding_amount > 0
-            """)
-            
-            recv = float(receivables[0].total if receivables else 0)
-            pay = float(payables[0].total if payables else 0)
-            net = recv - pay
-            net_status = "🟢" if net > 0 else "🔴"
             
             msg = f"""## 🐦 Finance Dashboard
 ### {today.strftime('%B %Y')}
@@ -706,21 +777,51 @@ class ExecutiveInsightsAgent:
 
 ### 💰 Revenue MTD
 
-| Metric | Value |
+"""
+            refused = _refused("Sales Invoice")
+            if refused:
+                msg += f"{refused}\n"
+            else:
+                revenue = self._query_direct("""
+                    SELECT COALESCE(SUM(grand_total), 0) as total, COUNT(*) as count
+                    FROM `tabSales Invoice` WHERE docstatus = 1 AND posting_date >= %s
+                """, (month_start,))
+                msg += f"""| Metric | Value |
 |--------|-------|
 | Invoiced | ${float(revenue[0].total if revenue else 0):,.2f} |
 | Invoice Count | {revenue[0].count if revenue else 0} |
-
+"""
+            msg += """
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
 ### 📊 Cash Position
 
-| Category | Amount | Status |
+"""
+            refused = _refused("Sales Invoice", "Purchase Invoice")
+            if refused:
+                msg += f"{refused}\n"
+            else:
+                receivables = self._query_direct("""
+                    SELECT COALESCE(SUM(outstanding_amount), 0) as total
+                    FROM `tabSales Invoice` WHERE docstatus = 1 AND outstanding_amount > 0
+                """)
+                
+                payables = self._query_direct("""
+                    SELECT COALESCE(SUM(outstanding_amount), 0) as total
+                    FROM `tabPurchase Invoice` WHERE docstatus = 1 AND outstanding_amount > 0
+                """)
+                
+                recv = float(receivables[0].total if receivables else 0)
+                pay = float(payables[0].total if payables else 0)
+                net = recv - pay
+                net_status = "🟢" if net > 0 else "🔴"
+                msg += f"""| Category | Amount | Status |
 |----------|--------|--------|
 | 📥 Receivables | ${recv:,.2f} | - |
 | 📤 Payables | ${pay:,.2f} | - |
 | 💵 Net Position | ${net:,.2f} | {net_status} |
-
+"""
+            msg += """
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
 💡 **Next:** `@executive alerts` → pending invoices
@@ -731,14 +832,23 @@ class ExecutiveInsightsAgent:
             return f"❌ Error: {str(e)}"
     
     def _bird_view_logistics(self) -> str:
-        """Logistics/Delivery focus"""
+        """Logistics/Delivery focus.
+
+        TASKS-511 F2: the delivery metrics ask read on Delivery Note and
+        Sales Order (OTIF), the upcoming deliveries on Sales Order and
+        Customer, each before its query; a refused section shows the
+        refusal, no figure."""
         try:
             today = datetime.now()
             month_start = today.replace(day=1)
             
+            metrics_refused = _refused("Delivery Note", "Sales Order")
+            pending_refused = _refused("Sales Order", "Customer")
             # Deliveries from Insights or SQL
-            deliveries = self._query_insights("fact_deliveries")
-            if not deliveries:
+            deliveries = None if metrics_refused else self._query_insights("fact_deliveries")
+            if metrics_refused:
+                del_count = del_value = 0
+            elif not deliveries:
                 deliveries = self._query_direct("""
                     SELECT COUNT(*) as count, COALESCE(SUM(grand_total), 0) as value
                     FROM `tabDelivery Note` WHERE docstatus = 1 AND posting_date >= %s
@@ -750,7 +860,7 @@ class ExecutiveInsightsAgent:
                 del_value = sum(float(d.get("grand_total", 0) or 0) for d in deliveries)
             
             # Pending deliveries
-            pending = self._query_direct("""
+            pending = [] if pending_refused else self._query_direct("""
                 SELECT so.name, so.customer, so.delivery_date,
                        DATEDIFF(so.delivery_date, CURDATE()) as days_until
                 FROM `tabSales Order` so
@@ -759,7 +869,7 @@ class ExecutiveInsightsAgent:
             """)
             
             # OTIF calculation
-            otif = self._query_direct("""
+            otif = [] if metrics_refused else self._query_direct("""
                 SELECT COUNT(CASE WHEN dn.posting_date <= so.delivery_date THEN 1 END) * 100.0 / COUNT(*) as rate
                 FROM `tabDelivery Note` dn
                 JOIN `tabDelivery Note Item` dni ON dni.parent = dn.name
@@ -776,19 +886,26 @@ class ExecutiveInsightsAgent:
 
 ### 🚚 Delivery Metrics
 
-| Metric | Value | Status |
+"""
+            if metrics_refused:
+                msg += f"{metrics_refused}\n"
+            else:
+                msg += f"""| Metric | Value | Status |
 |--------|-------|--------|
 | Deliveries MTD | {del_count} | - |
 | Delivery Value | ${del_value:,.2f} | - |
 | OTIF Rate (30d) | {otif_rate:.1f}% | {otif_status} |
-
+"""
+            msg += """
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
 ### 📦 Upcoming Deliveries
 
-| Order | Customer | Due Date | Days |
-|-------|----------|----------|------|
 """
+            if pending_refused:
+                msg += f"{pending_refused}\n"
+            else:
+                msg += "| Order | Customer | Due Date | Days |\n|-------|----------|----------|------|\n"
             for p in pending:
                 link = f"[{p.name}](https://{self.site_name}/app/sales-order/{p.name})"
                 days = f"{p.days_until}" if p.days_until >= 0 else f"⚠️ {abs(p.days_until)} late"

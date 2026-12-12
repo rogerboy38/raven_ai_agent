@@ -69,8 +69,13 @@ class FormulationAdvisor:
         if item_code:
             filters["item_code"] = item_code
         
-        # Get stock with batch info
-        stock_entries = self.frappe.get_all(
+        # Get stock with batch info (TASKS-511 F2: read on the ledger and
+        # the lots first; only the rows the author may read, get_list)
+        from raven_ai_agent.api import chat_guard
+
+        chat_guard.require("Stock Ledger Entry", "read")
+        chat_guard.require("Batch", "read")
+        stock_entries = self.frappe.get_list(
             "Stock Ledger Entry",
             filters=filters,
             fields=["batch_no", "item_code", "actual_qty", "warehouse"],
@@ -83,6 +88,8 @@ class FormulationAdvisor:
                 continue
             
             # Get batch details with custom fields
+            if not chat_guard.may("Batch", "read", entry.batch_no):  # TASKS-511 F2
+                continue
             batch_doc = self.frappe.get_doc("Batch", entry.batch_no)
             
             batches.append(BatchSpec(
@@ -107,6 +114,9 @@ class FormulationAdvisor:
         if not self.frappe:
             return self._mock_target_spec(item_code)
         
+        from raven_ai_agent.api import chat_guard
+
+        chat_guard.require("Item", "read", item_code)  # TASKS-511 F2
         item = self.frappe.get_doc("Item", item_code)
         
         return TargetSpec(

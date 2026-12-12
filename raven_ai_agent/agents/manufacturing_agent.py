@@ -1136,8 +1136,9 @@ class ManufacturingAgent:
                 # Detailed dashboard for specific SO
                 return self.show_so_allocation_dashboard(so_name)
             
-            # Overview: All SOs that have active WOs
-            active_wos = frappe.get_all("Work Order",
+            # Overview: All SOs that have active WOs (TASKS-511 F2: only the
+            # Work Orders the author may read, get_list)
+            active_wos = frappe.get_list("Work Order",
                 filters={"docstatus": ["!=", 2], "sales_order": ["is", "set"]},
                 fields=["name", "production_item", "qty", "produced_qty",
                         "material_transferred_for_manufacturing", "status",

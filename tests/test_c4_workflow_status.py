@@ -37,7 +37,8 @@ class TestGetWorkflowStatus(unittest.TestCase):
         def get_value(doctype, name, fieldname, *args, **kwargs):
             return get_value_map.get((doctype, name))
 
-        frappe.get_all = MagicMock(side_effect=get_all)
+        # TASKS-511 F2: Work Orders are listed through get_list
+        frappe.get_all = frappe.get_list = MagicMock(side_effect=get_all)
         frappe.db = MagicMock()
         frappe.db.get_value = MagicMock(side_effect=get_value)
         # TASKS-501 A1: the status walk reads the named source with the

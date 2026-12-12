@@ -14,6 +14,14 @@ from typing import Dict, List
 from bs4 import BeautifulSoup
 
 
+def _may_read_doctype(doctype: str) -> bool:
+    """TASKS-511 F2: the chat author's (else the session user's) DocType
+    read right."""
+    from raven_ai_agent.api import chat_guard
+
+    return chat_guard.may(doctype, "read")
+
+
 # TASKS-501 A3: the CRM doctypes this context reads only with the CRM agent on
 CRM_DOCTYPES = ("Lead", "Opportunity", "Contact", "Communication")
 
@@ -441,7 +449,10 @@ class ContextMixin:
                 context.append(f"Sales Orders (for TDS): {json.dumps(sales_orders, default=str)}")
 
         # Best selling / most sold items
-        if any(word in query_lower for word in ["best sell", "most sold", "top sell", "vendido", "más vendido", "popular"]):
+        # TASKS-511 F2: only for an author who may read Sales Orders (the
+        # figures add up every submitted order)
+        if any(word in query_lower for word in ["best sell", "most sold", "top sell", "vendido", "más vendido", "popular"]) \
+                and _may_read_doctype("Sales Order"):
             try:
                 top_items = frappe.db.sql("""
                     SELECT soi.item_code, soi.item_name, SUM(soi.qty) as total_qty, SUM(soi.amount) as total_amount

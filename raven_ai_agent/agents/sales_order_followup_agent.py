@@ -1106,9 +1106,14 @@ class SalesOrderFollowupAgent:
             material_requests = frappe.get_all("Material Request Item",
                 filters={"sales_order": so_name, "docstatus": ["!=", 2]},
                 fields=["parent"], distinct=True)
+            # TASKS-511 F2: only the linked documents the author may read
+            delivery_notes = [r for r in delivery_notes if chat_guard.may("Delivery Note", "read", r.parent)]
+            sales_invoices = [r for r in sales_invoices if chat_guard.may("Sales Invoice", "read", r.parent)]
+            material_requests = [r for r in material_requests
+                                 if chat_guard.may("Material Request", "read", r.parent)]
 
             # Check Work Orders (NEW)
-            work_orders = frappe.get_all("Work Order",
+            work_orders = frappe.get_list("Work Order",
                 filters={"sales_order": so_name, "docstatus": ["!=", 2]},
                 fields=["name", "status", "production_item", "qty", "produced_qty"])
             
@@ -1255,6 +1260,8 @@ class SalesOrderFollowupAgent:
                     fields=["parent"], distinct=True)
                 has_outstanding = False
                 for si_ref in sis:
+                    if not chat_guard.may("Sales Invoice", "read", si_ref.parent):  # TASKS-511 F2
+                        continue
                     outstanding = frappe.db.get_value("Sales Invoice", si_ref.parent, "outstanding_amount")
                     if flt(outstanding) > 0:
                         has_outstanding = True
@@ -1276,7 +1283,7 @@ class SalesOrderFollowupAgent:
             inv_check = self.check_inventory(so_name)
             
             # Check existing Work Orders
-            existing_wos = frappe.get_all("Work Order",
+            existing_wos = frappe.get_list("Work Order",  # TASKS-511 F2
                 filters={"sales_order": so_name, "docstatus": ["!=", 2]},
                 fields=["name", "status", "produced_qty", "qty"])
 

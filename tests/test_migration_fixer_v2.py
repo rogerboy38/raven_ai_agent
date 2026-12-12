@@ -155,13 +155,17 @@ class TestLotLevelClassification:
 
 
 class TestDryRunGating:
-    def test_stage_command_defaults_to_plan(self, frappe_mock):
+    def test_stage_command_defaults_to_plan(self, frappe_mock, lot_migrator):
+        # TASKS-511 F2: the folio census behind every stage plan needs the
+        # role (or System Manager)
         with patch("raven_ai_agent.skills.migration_fixer.executor.execute_stage",
                    return_value="plan") as ex:
             _skill().handle("migrate folio 752 stage so")
         assert ex.call_args.kwargs["execute"] is False
 
-    def test_bang_prefix_executes(self, frappe_mock):
+    def test_bang_prefix_executes(self, frappe_mock, lot_migrator):
+        # TASKS-511 F2: the folio census behind every stage plan needs the
+        # role (or System Manager)
         with patch("raven_ai_agent.skills.migration_fixer.executor.execute_stage",
                    return_value="done") as ex:
             _skill().handle("!migrate folio 752 stage so date-policy=historical")

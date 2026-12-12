@@ -646,8 +646,9 @@ class RnDAgent:
                 
                 return "\n".join(lines)
             
-            # If not found, try BOM Creator
-            if "not found" in result.get("message", "").lower():
+            # If not a readable BOM, try BOM Creator (TASKS-511 F2:
+            # get_bom_details now answers a missing BOM with the read refusal)
+            if chat_guard.may("BOM Creator", "read", bom_name):
                 if frappe.db.exists("BOM Creator", bom_name):
                     from raven_ai_agent.agents.bom_creator_agent import BOMCreatorAgent
                     bc_agent = BOMCreatorAgent()

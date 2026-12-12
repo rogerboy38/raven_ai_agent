@@ -506,6 +506,10 @@ class TaskValidator:
             group_by="parent"
         )
 
+        # TASKS-511 F2: each linked document is shown only when the author may
+        # read it (Sales Order, Delivery Note, Sales Invoice, Payment Entry by
+        # a per-document check; Work Orders through get_list)
+        linked_sos = [r for r in linked_sos if chat_guard.may("Sales Order", "read", r.parent)]
         if not linked_sos:
             info.append("No Sales Order created from this quotation yet")
         else:
@@ -517,7 +521,7 @@ class TaskValidator:
                 warnings.extend(so_result.get("warnings", []))
 
                 # ── Step 3: Find Work Orders from SO ──
-                work_orders = frappe.get_all(
+                work_orders = frappe.get_list(
                     "Work Order",
                     filters={"sales_order": so_name, "docstatus": ["<", 2]},
                     fields=["name", "production_item", "qty", "status", "produced_qty"]
@@ -546,6 +550,8 @@ class TaskValidator:
                     group_by="parent"
                 )
                 for dn_row in dn_items:
+                    if not chat_guard.may("Delivery Note", "read", dn_row.parent):
+                        continue
                     dn = frappe.get_doc("Delivery Note", dn_row.parent)
                     dn_link = f"https://{site_name}/app/delivery-note/{dn.name}"
                     pipeline.setdefault("delivery_notes", []).append({
@@ -562,6 +568,8 @@ class TaskValidator:
                     group_by="parent"
                 )
                 for si_row in si_items:
+                    if not chat_guard.may("Sales Invoice", "read", si_row.parent):
+                        continue
                     si = frappe.get_doc("Sales Invoice", si_row.parent)
                     si_link = f"https://{site_name}/app/sales-invoice/{si.name}"
                     # Get company currency - outstanding_amount is in company currency (MXN), NOT invoice currency
@@ -588,6 +596,8 @@ class TaskValidator:
                     """, (si.name,))
                     for pe_ref in pe_refs:
                         pe_name = pe_ref[0]
+                        if not chat_guard.may("Payment Entry", "read", pe_name):
+                            continue
                         payment_entries.append({
                             "name": pe_name,
                             "link": f"https://{site_name}/app/payment-entry/{pe_name}",
@@ -603,6 +613,8 @@ class TaskValidator:
                     draft_payment_entries = []
                     for pe_ref in draft_pe_refs:
                         pe_name = pe_ref[0]
+                        if not chat_guard.may("Payment Entry", "read", pe_name):
+                            continue
                         draft_payment_entries.append({
                             "name": pe_name,
                             "link": f"https://{site_name}/app/payment-entry/{pe_name}",
@@ -1049,12 +1061,9 @@ class TaskValidator:
             }
 
         try:
-            qtn = frappe.get_doc("Quotation", qtn_name)
-        except frappe.DoesNotExistError:
-            return {
-                "success": False,
-                "error": f"Source Quotation **{qtn_name}** not found (but SO references it)."
-            }
+            qtn = chat_guard.read_doc("Quotation", qtn_name)  # TASKS-511 F2
+        except (chat_guard.ChatRefused, frappe.DoesNotExistError):
+            return {"success": False, "error": chat_guard.sentence("Quotation", "read")}
 
         result = self._validate_sales_order_against_quotation(so_name, qtn)
         
@@ -1258,6 +1267,8 @@ class TaskValidator:
             fields=["parent"],
             group_by="parent"
         )
+        # TASKS-511 F2: only the Sales Orders the author may read
+        linked_sos = [r for r in linked_sos if chat_guard.may("Sales Order", "read", r.parent)]
 
         if not linked_sos:
             return {
@@ -1311,9 +1322,10 @@ class TaskValidator:
         site_name = frappe.local.site
         
         try:
-            doc = frappe.get_doc(doc_type, doc_name)
-        except frappe.DoesNotExistError:
-            return {"success": False, "error": f"{doc_type} **{doc_name}** not found."}
+            # TASKS-511 F2: read right first; missing and refused alike
+            doc = chat_guard.read_doc(doc_type, doc_name)
+        except (chat_guard.ChatRefused, frappe.DoesNotExistError):
+            return {"success": False, "error": chat_guard.sentence(doc_type, "read")}
 
         doc_link = f"https://{site_name}/app/{doc_type.lower().replace(' ', '-')}/{doc_name}"
         
@@ -1375,6 +1387,8 @@ class TaskValidator:
                 group_by="parent"
             )
             
+            # TASKS-511 F2: only the downstream Sales Orders the author may read
+            linked_sos = [r for r in linked_sos if chat_guard.may("Sales Order", "read", r.parent)]
             if linked_sos:
                 msg += "### Downstream Sales Orders — Payment Terms Comparison\n\n"
                 for so_row in linked_sos:
@@ -1784,9 +1798,9 @@ The invoice **{sinv_name}** is now marked as **Paid**.
             return {"success": False, "error": f"SO [{so_name}]({so_link}) has no linked Quotation."}
 
         try:
-            qtn = frappe.get_doc("Quotation", qtn_name)
-        except frappe.DoesNotExistError:
-            return {"success": False, "error": f"Source Quotation **{qtn_name}** not found."}
+            qtn = chat_guard.read_doc("Quotation", qtn_name)  # TASKS-511 F2
+        except (chat_guard.ChatRefused, frappe.DoesNotExistError):
+            return {"success": False, "error": chat_guard.sentence("Quotation", "read")}
 
         qtn_link = f"https://{site_name}/app/quotation/{qtn_name}"
 

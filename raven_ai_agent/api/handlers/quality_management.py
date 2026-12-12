@@ -135,7 +135,12 @@ class QualityManagementMixin:
             ("Training Event", "Training Events"),
         ]
 
+        refused = {}
         for doctype, label in doctypes:
+            if not chat_guard.may(doctype, "read"):  # TASKS-511 F2
+                counts[label] = "🚫"
+                refused[label] = chat_guard.sentence(doctype, "read")
+                continue
             try:
                 count = frappe.db.count(doctype)
                 counts[label] = count
@@ -148,7 +153,9 @@ class QualityManagementMixin:
         lines.append("|--------|---------|--------|")
 
         for label, count in counts.items():
-            if count == "N/A":
+            if count == "🚫":
+                status = refused[label]
+            elif count == "N/A":
                 status = "⚪ Not Available"
             elif count == 0:
                 status = "🔴 Not Configured"
@@ -163,11 +170,13 @@ class QualityManagementMixin:
         lines.append("| Subtask | Status |")
         lines.append("|---------|--------|")
 
-        st1 = "🟢 Done" if counts.get("SOPs/Procedures", 0) >= 10 else "🟡 In Progress" if counts.get("SOPs/Procedures", 0) > 0 else "🔴 Pending"
-        st2 = "🟢 Done" if counts.get("Non-Conformances", 0) > 0 or counts.get("CAPA Actions", 0) > 0 else "🔴 Pending"
-        st3 = "🟢 Done" if counts.get("Quality Meetings", 0) > 0 else "🔴 Pending"
-        st4 = "🟢 Done" if counts.get("Quality Goals", 0) >= 5 else "🟡 In Progress" if counts.get("Quality Goals", 0) > 0 else "🔴 Pending"
-        st5 = "🟢 Done" if counts.get("Training Programs", 0) > 0 else "🔴 Pending"
+        # TASKS-511 F2: a refused (or unavailable) count is not a number
+        num = {k: v for k, v in counts.items() if isinstance(v, int)}
+        st1 = "🟢 Done" if num.get("SOPs/Procedures", 0) >= 10 else "🟡 In Progress" if num.get("SOPs/Procedures", 0) > 0 else "🔴 Pending"
+        st2 = "🟢 Done" if num.get("Non-Conformances", 0) > 0 or num.get("CAPA Actions", 0) > 0 else "🔴 Pending"
+        st3 = "🟢 Done" if num.get("Quality Meetings", 0) > 0 else "🔴 Pending"
+        st4 = "🟢 Done" if num.get("Quality Goals", 0) >= 5 else "🟡 In Progress" if num.get("Quality Goals", 0) > 0 else "🔴 Pending"
+        st5 = "🟢 Done" if num.get("Training Programs", 0) > 0 else "🔴 Pending"
 
         lines.append(f"| 1. Document Configuration | {st1} |")
         lines.append(f"| 2. Non-Conformity System | {st2} |")
@@ -271,6 +280,7 @@ class QualityManagementMixin:
 
     def _nc_dashboard(self) -> Dict:
         """Non-Conformance trend dashboard"""
+        chat_guard.require("Non Conformance", "read")  # TASKS-511 F2
         # Count by status
         statuses = frappe.db.sql("""
             SELECT status, COUNT(*) as cnt
@@ -515,6 +525,7 @@ class QualityManagementMixin:
 
     def _audit_findings(self) -> Dict:
         """Show audit findings (from Quality Meeting minutes)"""
+        chat_guard.require("Quality Meeting", "read")  # TASKS-511 F2
         minutes = frappe.db.sql("""
             SELECT qm.name as meeting, qmm.minute
             FROM `tabQuality Meeting` qm
@@ -522,6 +533,8 @@ class QualityManagementMixin:
             ORDER BY qm.modified DESC
             LIMIT 20
         """, as_dict=True)
+        # TASKS-511 F2: only the meetings the author may read
+        minutes = [m for m in minutes or [] if chat_guard.may("Quality Meeting", "read", m.get("meeting"))]
 
         if not minutes:
             return {"success": True, "message": "📋 No audit findings recorded yet."}
@@ -538,6 +551,10 @@ class QualityManagementMixin:
 
     def _quality_kpi_dashboard(self) -> Dict:
         """Quality KPI dashboard with key metrics"""
+        # TASKS-511 F2: read on every DocType it counts, before any count
+        for doctype in ("Non Conformance", "Quality Action", "Quality Inspection", "Quality Procedure",
+                        "Quality Goal", "Training Program", "Training Event"):
+            chat_guard.require(doctype, "read")
         kpis = {}
 
         # NC metrics
@@ -599,6 +616,7 @@ class QualityManagementMixin:
     def _training_matrix(self) -> Dict:
         """Show training matrix by department/role"""
         # Get employees with training data
+        chat_guard.require("Employee", "read")  # TASKS-511 F2
         employees = frappe.db.sql("""
             SELECT e.name, e.employee_name, e.designation, e.department,
                    COUNT(te.name) as training_count
@@ -609,6 +627,8 @@ class QualityManagementMixin:
             ORDER BY e.department, e.employee_name
             LIMIT 30
         """, as_dict=True)
+        # TASKS-511 F2: only the employees the author may read
+        employees = [e for e in employees or [] if chat_guard.may("Employee", "read", e.get("name"))]
 
         if not employees:
             return {"success": True, "message": "📋 No employees found for training matrix.\nEnsure employees are set up in HR module."}

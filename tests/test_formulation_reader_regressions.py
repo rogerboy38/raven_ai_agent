@@ -35,7 +35,10 @@ class TestFC4c1CoaLookup(unittest.TestCase):
                 return child_rows
             return []
 
-        frappe.get_all = MagicMock(side_effect=get_all)
+        # TASKS-511 F2: the reader lists through get_list (rows the author may
+        # read) and asks the read right of the COA it opens
+        frappe.get_all = frappe.get_list = MagicMock(side_effect=get_all)
+        frappe.has_permission = MagicMock(return_value=True)
         frappe.db = MagicMock()
         frappe.db.get_value = MagicMock(return_value=batch_id)
         frappe.log_error = MagicMock()
@@ -90,7 +93,10 @@ class TestReaderApiAndFieldPins(unittest.TestCase):
             calls.append((doctype, kwargs))
             return rows if doctype == 'Batch AMB' else []
 
-        frappe.get_all = MagicMock(side_effect=get_all)
+        # TASKS-511 F2: the reader lists through get_list (rows the author may
+        # read) and asks the read right of the COA it opens
+        frappe.get_all = frappe.get_list = MagicMock(side_effect=get_all)
+        frappe.has_permission = MagicMock(return_value=True)
         frappe.db = MagicMock()
         frappe.log_error = MagicMock()
         return frappe, calls
@@ -104,7 +110,7 @@ class TestReaderApiAndFieldPins(unittest.TestCase):
         return _row(base)
 
     def test_ab_05_get_batches_uses_get_all_and_no_swallowed_error(self):
-        """AB-05: Batch AMB read goes through frappe.get_all; the broad except must
+        """AB-05: Batch AMB read goes through frappe.get_list (TASKS-511 F2; was get_all); the broad except must
         stay silent (log_error untouched) — detects a future frappe.get_al typo,
         which the except at reader.py would otherwise swallow into an empty list."""
         frappe, calls = self._batch_amb_frappe([self._sample_row()])
@@ -190,7 +196,7 @@ class TestDefectBGoldenGate(unittest.TestCase):
     def test_ab_10_no_product_returns_empty_without_query(self):
         """AB-10: product_code=None -> [] and the Bin table is never queried."""
         import frappe
-        frappe.get_all = MagicMock()
+        frappe.get_all = frappe.get_list = MagicMock()
         from raven_ai_agent.skills.formulation_reader.reader import get_available_batches
         self.assertEqual(get_available_batches(product_code=None), [])
         frappe.get_all.assert_not_called()
@@ -204,7 +210,10 @@ class TestDefectBGoldenGate(unittest.TestCase):
                 return [_row(item_code='0307', warehouse='FG', actual_qty=39)]
             return []
 
-        frappe.get_all = MagicMock(side_effect=get_all)
+        # TASKS-511 F2: the reader lists through get_list (rows the author may
+        # read) and asks the read right of the COA it opens
+        frappe.get_all = frappe.get_list = MagicMock(side_effect=get_all)
+        frappe.has_permission = MagicMock(return_value=True)
         from raven_ai_agent.skills.formulation_reader.reader import get_available_batches
         out = get_available_batches(product_code='0307')
         self.assertEqual(len(out), 1)
@@ -224,7 +233,10 @@ class TestDefectBGoldenGate(unittest.TestCase):
                 ]
             return []
 
-        frappe.get_all = MagicMock(side_effect=get_all)
+        # TASKS-511 F2: the reader lists through get_list (rows the author may
+        # read) and asks the read right of the COA it opens
+        frappe.get_all = frappe.get_list = MagicMock(side_effect=get_all)
+        frappe.has_permission = MagicMock(return_value=True)
         from raven_ai_agent.skills.formulation_reader.reader import get_available_batches
         out = get_available_batches(product_code='0307')
         self.assertEqual([b['item_code'] for b in out], ['0307'])

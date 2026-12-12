@@ -394,8 +394,11 @@ def get_bom_details(bom_name: str) -> Dict:
     }
     
     try:
-        if not frappe.db.exists("BOM", bom_name):
-            result["message"] = f"BOM '{bom_name}' not found"
+        # TASKS-511 F2: the author's read right on the named BOM before the
+        # load; a missing BOM answers the same sentence as an unreadable one
+        refused = chat_guard.refusal("BOM", "read", bom_name)
+        if refused:
+            result["message"] = refused
             return result
         
         bom = frappe.get_doc("BOM", bom_name)

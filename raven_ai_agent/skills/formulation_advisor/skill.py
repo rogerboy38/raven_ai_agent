@@ -50,6 +50,16 @@ class FormulationAdvisorSkill(SkillBase):
         self.advisor = FormulationAdvisor()
     
     def handle(self, query: str, context: Dict = None) -> Optional[Dict]:
+        """Handle formulation-related queries. TASKS-511 F2: a read refusal
+        is the one sentence, missing and refused alike."""
+        from raven_ai_agent.api import chat_guard
+
+        try:
+            return self._handle(query, context)
+        except chat_guard.ChatRefused as refused:
+            return {"handled": True, "response": f"🚫 {refused}", "confidence": 0.95}
+
+    def _handle(self, query: str, context: Dict = None) -> Optional[Dict]:
         """Handle formulation-related queries."""
         query_lower = query.lower()
         

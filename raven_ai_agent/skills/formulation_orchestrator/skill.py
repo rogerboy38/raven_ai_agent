@@ -107,6 +107,15 @@ class FormulationOrchestratorSkill(SkillBase):
                     "data": None
                 }
             
+            # TASKS-511 F2: the report shows stock lots, COA results and
+            # costs (valuation and buying prices): read on each DocType it
+            # reads first (the rows themselves come from get_list or a
+            # per-document check in the reader)
+            from raven_ai_agent.api import chat_guard
+
+            for doctype in ("Bin", "Batch", "Item", "Item Price"):
+                chat_guard.require(doctype, "read")
+
             # Run the workflow
             result = self._run_workflow(request)
             
@@ -118,6 +127,10 @@ class FormulationOrchestratorSkill(SkillBase):
             }
             
         except Exception as e:
+            from raven_ai_agent.api import chat_guard
+
+            if isinstance(e, chat_guard.ChatRefused):  # TASKS-511 F2
+                return {"handled": True, "response": f"🚫 {e}", "confidence": 0.95, "data": None}
             error_rows.log_error(title="FormulationOrchestratorSkill", message=f"Orchestrator error\n{error_rows.safe_trace(e)}")
             return {
                 "handled": True,

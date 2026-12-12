@@ -26,6 +26,7 @@ All operations are READ-ONLY. No data modifications are allowed.
 
 import frappe
 from raven_ai_agent.api import error_rows
+from raven_ai_agent.api import chat_guard  # TASKS-511 F2
 from typing import Dict, List, Optional, Any, Union
 from dataclasses import dataclass, field
 from decimal import Decimal
@@ -243,7 +244,8 @@ def get_available_batches(
         filters['warehouse'] = warehouse
     
     # Get bins with stock
-    bins = frappe.get_all('Bin',
+    # TASKS-511 F2: only the rows the author may read (get_list)
+    bins = frappe.get_list('Bin',
         filters=filters,
         fields=['item_code', 'warehouse', 'actual_qty']
     )
@@ -262,7 +264,7 @@ def get_available_batches(
                 continue
         
         # Get batch info for this item
-        batches = frappe.get_all('Batch',
+        batches = frappe.get_list('Batch',
             filters={'item': bin_record.item_code},
             fields=['name', 'batch_qty', 'expiry_date'],
             limit=1
@@ -311,8 +313,11 @@ def get_batch_coa_parameters(batch_name: str) -> Optional[Dict[str, Dict[str, An
     # COA AMB has no lot_number column; it keys COAs by the 10-digit golden
     # number (custom_golden_number), reachable from a Batch docname via
     # Batch.batch_id. Keep raw batch_name as fallback for direct-golden callers.
-    golden = frappe.db.get_value('Batch', batch_name, 'batch_id') or batch_name
-    coas = frappe.get_all('COA AMB',
+    # TASKS-511 F2: the Batch, the COA lists (get_list) and the COA read
+    # first are each asked of the author; nothing unreadable is shown
+    golden = (frappe.db.get_value('Batch', batch_name, 'batch_id')
+              if chat_guard.may('Batch', 'read', batch_name) else None) or batch_name
+    coas = frappe.get_list('COA AMB',
         filters={'custom_golden_number': golden},
         fields=['name'],
         limit=1
@@ -323,7 +328,7 @@ def get_batch_coa_parameters(batch_name: str) -> Optional[Dict[str, Dict[str, An
         coa_source = 'COA AMB'
     else:
         # Fallback to COA AMB2 (internal COA)
-        coas2 = frappe.get_all('COA AMB2',
+        coas2 = frappe.get_list('COA AMB2',
             filters={'batch_reference': batch_name},
             fields=['name'],
             limit=1
@@ -333,7 +338,7 @@ def get_batch_coa_parameters(batch_name: str) -> Optional[Dict[str, Dict[str, An
             coa_name = coas2[0].name
             coa_source = 'COA AMB2'
     
-    if not coa_name:
+    if not coa_name or not chat_guard.may(coa_source, 'read', coa_name):
         return None
     
     # Get quality parameters from child table
@@ -486,7 +491,9 @@ class FormulationReader:
         tds_spec = TDSSpec(item_code=item_code, sales_order=so_name)
         
         try:
-            # Get Sales Order details
+            # Get Sales Order details (TASKS-511 F2: read right first)
+            if not chat_guard.may("Sales Order", "read", so_name):
+                return tds_spec
             so = frappe.get_doc("Sales Order", so_name)
             tds_spec.customer = so.customer
             
@@ -529,6 +536,8 @@ class FormulationReader:
         tds_spec = TDSSpec(item_code=item_code, source="item")
         
         try:
+            if not chat_guard.may("Item", "read", item_code):  # TASKS-511 F2
+                return tds_spec
             item = frappe.get_doc("Item", item_code)
             
             # Read custom TDS fields
@@ -570,7 +579,7 @@ class FormulationReader:
         """Get customer-specific TDS if exists."""
         try:
             # Check for Customer TDS doctype
-            tds_records = frappe.get_all(
+            tds_records = frappe.get_list(  # TASKS-511 F2
                 "Customer TDS",
                 filters={
                     "customer": customer,
@@ -600,6 +609,8 @@ class FormulationReader:
             tds_spec = TDSSpec(item_code="")
         
         try:
+            if not chat_guard.may("Customer TDS", "read", tds_name):  # TASKS-511 F2
+                return tds_spec
             tds_doc = frappe.get_doc("Customer TDS", tds_name)
             tds_spec.item_code = tds_doc.item_code or tds_spec.item_code
             tds_spec.customer = tds_doc.customer
@@ -657,7 +668,7 @@ class FormulationReader:
                 "docstatus": ["!=", 2],  # Not cancelled
             }
             
-            batch_records = frappe.get_all(
+            batch_records = frappe.get_list(  # TASKS-511 F2
                 "Batch AMB",
                 filters=batch_filters,
                 fields=[
@@ -715,6 +726,8 @@ class FormulationReader:
         cunetes: List[Cunete] = []
         
         try:
+            if not chat_guard.may("Batch AMB", "read", batch_amb_name):  # TASKS-511 F2
+                return cunetes
             batch_doc = frappe.get_doc("Batch AMB", batch_amb_name)
             
             # Read from child table (batch_amb_item)
@@ -757,7 +770,9 @@ class FormulationReader:
         parameters: List[COAParameter] = []
         
         try:
-            # Get the COA AMB2 link from Batch AMB
+            # Get the COA AMB2 link from Batch AMB (TASKS-511 F2: read first)
+            if not chat_guard.may("Batch AMB", "read", batch_amb_name):
+                return parameters
             batch = frappe.get_doc("Batch AMB", batch_amb_name)
             coa_name = batch.get("coa_amb2") or batch.get("coa_amb")
             
@@ -771,6 +786,8 @@ class FormulationReader:
             # Try COA AMB2 first, then COA AMB
             for doctype in ["COA AMB2", "COA AMB"]:
                 try:
+                    if not chat_guard.may(doctype, "read", coa_name):  # TASKS-511 F2
+                        continue
                     coa_doc = frappe.get_doc(doctype, coa_name)
                     parameters = self._extract_coa_parameters(coa_doc)
                     break

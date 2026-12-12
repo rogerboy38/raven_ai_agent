@@ -661,6 +661,9 @@ class WorkflowExecutor:
             if not so_name:
                 return {"success": False, "stages": stages,
                     "message": "No Sales Order found" + (f" for Quotation {quotation_name}" if quotation_name else "")}
+            # TASKS-511 F2: each linked document is shown only when the author
+            # may read it (the order found from the Quotation included)
+            chat_guard.require("Sales Order", "read", so_name)
             so = frappe.db.get_value("Sales Order", so_name,
                 ["name", "status", "customer", "grand_total"], as_dict=True)
             if not so:
@@ -669,22 +672,22 @@ class WorkflowExecutor:
                 q = frappe.get_all("Sales Order Item",
                     filters={"parent": so_name, "prevdoc_docname": ["is", "set"]},
                     fields=["prevdoc_docname"], distinct=True, limit=1)
-                if q:
+                if q and chat_guard.may("Quotation", "read", q[0].prevdoc_docname):
                     stages.append({"stage": "Quotation", "name": q[0].prevdoc_docname,
                         "status": frappe.db.get_value("Quotation", q[0].prevdoc_docname, "status") or "Unknown"})
             stages.append({"stage": "Sales Order", "name": so.name, "status": so.status,
                 "customer": so.customer, "grand_total": so.grand_total})
-            for wo in frappe.get_all("Work Order", filters={"sales_order": so_name},
+            for wo in frappe.get_list("Work Order", filters={"sales_order": so_name},
                     fields=["name", "status"]):
                 stages.append({"stage": "Work Order", "name": wo.name, "status": wo.status})
-            for dn in {r.parent for r in frappe.get_all("Delivery Note Item",
+            for dn in [r for r in {r.parent for r in frappe.get_all("Delivery Note Item",
                     filters={"against_sales_order": so_name, "docstatus": ["<", 2]},
-                    fields=["parent"], distinct=True)}:
+                    fields=["parent"], distinct=True)} if chat_guard.may("Delivery Note", "read", r)]:
                 stages.append({"stage": "Delivery Note", "name": dn,
                     "status": frappe.db.get_value("Delivery Note", dn, "status") or "Unknown"})
-            for si in {r.parent for r in frappe.get_all("Sales Invoice Item",
+            for si in [r for r in {r.parent for r in frappe.get_all("Sales Invoice Item",
                     filters={"sales_order": so_name, "docstatus": ["<", 2]},
-                    fields=["parent"], distinct=True)}:
+                    fields=["parent"], distinct=True)} if chat_guard.may("Sales Invoice", "read", r)]:
                 stages.append({"stage": "Sales Invoice", "name": si,
                     "status": frappe.db.get_value("Sales Invoice", si, "status") or "Unknown"})
             summary = " -> ".join(f"{s['stage']} {s['name']} ({s['status']})" for s in stages)

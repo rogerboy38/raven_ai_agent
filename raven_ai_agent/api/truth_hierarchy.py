@@ -494,6 +494,12 @@ def check_existing_si(so_name: str = None, dn_name: str = None) -> Optional[str]
 # PIPELINE VALIDATION (R6)
 # =============================================================================
 
+def _read_refusal(doctype: str) -> str:
+    from raven_ai_agent.api import chat_guard
+
+    return chat_guard.sentence(doctype, "read")
+
+
 def validate_pipeline(quotation_name: str) -> Dict:
     """Validate the full pipeline for a Quotation.
     
@@ -518,7 +524,8 @@ def validate_pipeline(quotation_name: str) -> Dict:
             "status": "FAIL",
             "documents": {},
             "cfdi": {},
-            "issues": [f"Quotation '{quotation_name}' not found"]
+            # TASKS-511 F2: the same sentence as an unreadable Quotation
+            "issues": [_read_refusal("Quotation")]
         }
         return results
     
@@ -530,6 +537,17 @@ def validate_pipeline(quotation_name: str) -> Dict:
         "issues": issues
     }
     
+    # TASKS-511 F2: each document is read only after the author's read
+    # right on it (chat scope user, else the session user); a refused one
+    # adds the standing refusal and shows no field of it.
+    from raven_ai_agent.api import chat_guard
+
+    refused = chat_guard.refusal("Quotation", "read", resolved_qtn)
+    if refused:
+        issues.append(refused)
+        results["status"] = "FAIL"
+        return results
+
     # 1. Check Quotation
     try:
         qtn = frappe.get_doc("Quotation", resolved_qtn)
@@ -552,6 +570,11 @@ def validate_pipeline(quotation_name: str) -> Dict:
     so_name = check_existing_so(resolved_qtn)
     if not so_name:
         issues.append(f"No Sales Order found for {resolved_qtn}")
+        results["status"] = "FAIL"
+        return results
+    refused = chat_guard.refusal("Sales Order", "read", so_name)
+    if refused:
+        issues.append(refused)
         results["status"] = "FAIL"
         return results
     
@@ -579,7 +602,10 @@ def validate_pipeline(quotation_name: str) -> Dict:
     
     # 3. Check Delivery Note
     dn_name = check_existing_dn(so_name)
-    if dn_name:
+    dn_refused = chat_guard.refusal("Delivery Note", "read", dn_name) if dn_name else None
+    if dn_refused:
+        issues.append(dn_refused)
+    elif dn_name:
         try:
             dn = frappe.get_doc("Delivery Note", dn_name)
             results["documents"]["delivery_note"] = {
@@ -597,7 +623,10 @@ def validate_pipeline(quotation_name: str) -> Dict:
     
     # 4. Check Sales Invoice
     si_name = check_existing_si(so_name=so_name, dn_name=dn_name)
-    if si_name:
+    si_refused = chat_guard.refusal("Sales Invoice", "read", si_name) if si_name else None
+    if si_refused:
+        issues.append(si_refused)
+    elif si_name:
         try:
             si = frappe.get_doc("Sales Invoice", si_name)
             results["documents"]["sales_invoice"] = {
@@ -610,6 +639,10 @@ def validate_pipeline(quotation_name: str) -> Dict:
             
             # CFDI validation — passes SO as source_doc.
             # Tier 0 inside resolve_pue_ppd() will trace SO→QTN automatically.
+            # TASKS-511 F2: it reads the Customer record, so read on it first
+            cust_refused = chat_guard.refusal("Customer", "read", so.customer) if so.customer else None
+            if cust_refused:
+                raise chat_guard.ChatRefused(cust_refused)
             cfdi_expected = resolve_mx_cfdi_fields(source_doc=so)
             
             # BUG 22: Include QTN credit_days reference in audit output
@@ -646,6 +679,8 @@ def validate_pipeline(quotation_name: str) -> Dict:
                 issues.append(
                     f"Amount mismatch: SO={so.grand_total} vs SI={si.grand_total}"
                 )
+        except chat_guard.ChatRefused as refused_cfdi:
+            issues.append(str(refused_cfdi))
         except Exception as e:
             issues.append(f"Cannot read Sales Invoice: {str(e)}")
     else:

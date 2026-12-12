@@ -13,6 +13,7 @@ Example queries supported (from spec section 5):
 - "What is the oldest batch we should use first?"
 """
 
+from raven_ai_agent.api import chat_guard  # TASKS-511 F2
 from raven_ai_agent.skills.framework import SkillBase
 from typing import Dict, List, Optional
 import re
@@ -135,6 +136,9 @@ class FormulationReaderSkill(SkillBase):
             elif any(t in query_lower for t in ["formulation", "help", "what can"]):
                 return self._handle_help_query(query, context)
             
+        except chat_guard.ChatRefused as refused:
+            # TASKS-511 F2: the one refusal sentence, missing and refused alike
+            return {"handled": True, "response": f"🚫 {refused}", "confidence": 0.95}
         except Exception as e:
             from raven_ai_agent.api import error_rows
             error_rows.log_error(
@@ -233,6 +237,10 @@ class FormulationReaderSkill(SkillBase):
         if not warehouse:
             warehouse = 'FG to Sell Warehouse - AMB-W'
         
+        # TASKS-511 F2: read on the stock and lot rows shown (the rows come
+        # from get_list, so only those the author may read)
+        chat_guard.require("Bin", "read")
+        chat_guard.require("Batch", "read")
         # Get batches using spec-aligned function
         batches = get_available_batches(
             product_code=product_code,
@@ -307,6 +315,8 @@ class FormulationReaderSkill(SkillBase):
         warehouse = self._extract_warehouse(query) or 'FG to Sell Warehouse - AMB-W'
         
         # Get batches sorted by FEFO
+        chat_guard.require("Bin", "read")  # TASKS-511 F2
+        chat_guard.require("Batch", "read")
         batches = get_available_batches(product_code=product_code, warehouse=warehouse)
         
         if not batches:
@@ -429,6 +439,10 @@ Summary:
                 "confidence": 0.7,
             }
         
+        # TASKS-511 F2: read on the named order and item first
+        if so_name:
+            chat_guard.require("Sales Order", "read", so_name)
+        chat_guard.require("Item", "read", item_code)
         # Get TDS specifications
         if so_name:
             tds_spec = self.reader.get_tds_for_sales_order_item(so_name, item_code)

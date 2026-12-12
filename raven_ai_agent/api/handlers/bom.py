@@ -29,11 +29,12 @@ class BOMMixin:
                 
                 bom_name = bom_match.group(1)
                 
-                # First try regular BOM
+                # First try regular BOM (TASKS-511 F2: get_bom_details asks
+                # read on the named BOM first; missing and refused alike)
                 result = get_bom_details(bom_name)
                 
-                # If not found, try BOM Creator
-                if not result["success"] and "not found" in result.get("message", "").lower():
+                # If not a readable BOM, try BOM Creator, read asked first
+                if not result["success"] and chat_guard.may("BOM Creator", "read", bom_name):
                     if frappe.db.exists("BOM Creator", bom_name):
                         from raven_ai_agent.agents.bom_creator_agent import BOMCreatorAgent
                         bc_agent = BOMCreatorAgent()

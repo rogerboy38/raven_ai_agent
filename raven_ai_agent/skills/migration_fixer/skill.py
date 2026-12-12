@@ -147,6 +147,16 @@ class MigrationFixerSkill(SkillBase):
 
     def _folio_command(self, raw_query: str, folio: int) -> Dict:
         from raven_ai_agent.skills.migration_fixer import executor
+        # TASKS-511 F2: the folio census (and every stage plan, built on it)
+        # shows Sales Order totals, customers and the linked documents of the
+        # folio; as `migrate scan folio`, only for a System Manager, or for
+        # the lot-migrator role that may run the stages anyway.
+        import frappe
+
+        if not executor._holds_lot_migrator_role(frappe):
+            refused = self._system_manager_refusal()
+            if refused:
+                return refused
         parsed = executor.parse_stage_command(raw_query)
         if parsed and parsed["stage"] and not parsed["execute"]:
             # TASKS-501 A4: the dry run is the plan; the one shared
