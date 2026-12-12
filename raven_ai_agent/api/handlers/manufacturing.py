@@ -100,9 +100,20 @@ class ManufacturingMixin:
                     # Check if item exists and has BOM (TASKS-501 A4: read rights)
                     chat_guard.require("Item", "read", item_code)
                     
-                    bom = self._resolve_bom(item_code)
+                    replay = chat_guard.replaying()
+                    if replay is not None and replay.get("command") == "handler":
+                        # TASKS-519 F3: a replay uses the BOM its plan showed
+                        # (stored by the dispatcher), never picked again; it
+                        # must still exist, be active and be submitted
+                        bom = chat_guard.planned("BOM", (replay.get("args") or {}).get("bom"))
+                        state = frappe.db.get_value("BOM", bom, ["is_active", "docstatus"], as_dict=True)
+                        if not state or not state.is_active or state.docstatus != 1:
+                            raise chat_guard.ChatRefused(chat_guard.PLANNED_GONE)
+                    else:
+                        bom = self._resolve_bom(item_code)
                     if not bom:
                         return {"success": False, "error": f"No active BOM found for '{item_code}' (also checked template). Create a BOM first."}
+                    self._planned_bom = bom  # TASKS-519 F3
                     chat_guard.require("BOM", "read", bom)
                     chat_guard.require("Work Order", "create")
                     

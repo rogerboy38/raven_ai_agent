@@ -274,7 +274,8 @@ class CommandRouterMixin:
         scope = chat_guard.current()
         if scope is not None and confirmed:
             scope.confirmed = True
-        self._planned_so = self._planned_customer = None  # TASKS-517 F1: set by the sales handler
+        # TASKS-517 F1 / TASKS-519 F3: set by the sales and manufacturing handlers
+        self._planned_so = self._planned_customer = self._planned_bom = None
         try:
             for name in self._HANDLERS:
                 handler = getattr(self, name)
@@ -291,6 +292,8 @@ class CommandRouterMixin:
                         args["so"] = self._planned_so  # TASKS-517 F1: the order the plan named
                     if getattr(self, "_planned_customer", None):
                         args["customer"] = self._planned_customer  # TASKS-517 F1: the customer it named
+                    if getattr(self, "_planned_bom", None):
+                        args["bom"] = self._planned_bom  # TASKS-519 F3: the BOM it showed
                     stored = chat_guard.store("handler", args, canonical)
                     hint = chat_guard.after_store(stored)  # TASKS-501 H6: SUPERSEDED when not kept
                     result = dict(result)
