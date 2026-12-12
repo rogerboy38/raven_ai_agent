@@ -358,9 +358,22 @@ class WorkflowExecutor:
             dn = make_delivery_note(so_name)
             chat_guard.guard("Delivery Note", "create")
             dn.insert()
-            
-            # Smart: Auto-assign batches (SBB for v16)
-            batch_result = _auto_assign_batches(dn)
+
+            # TASKS-511 F9: in chat, an item that carries lots leaves the
+            # Delivery Note a draft with no lot and no bundle (a person picks
+            # the lots in the form); nothing is picked here
+            lots = chat_guard.lot_items(dn)
+            if lots:
+                frappe.db.commit()
+                return {"success": True, "name": dn.name, "draft": True,
+                        "message": chat_guard.DN_LOTS_IN_FORM.format(dn=dn.name, items=", ".join(lots)),
+                        "link": self.make_link("Delivery Note", dn.name)}
+
+            # Smart: Auto-assign batches (SBB for v16), outside chat only
+            if chat_guard.current() is None:
+                batch_result = _auto_assign_batches(dn)
+            else:
+                batch_result = {"assigned": 0, "issues": []}
             if batch_result["assigned"] > 0:
                 chat_guard.guard("Delivery Note", "write", dn)
                 dn.save()

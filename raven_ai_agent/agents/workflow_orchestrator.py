@@ -353,6 +353,15 @@ class WorkflowOrchestrator:
             dn = make_delivery_note(so.name)
             chat_guard.guard("Delivery Note", "create")  # TASKS-501 A4
             dn.insert()
+            lots = chat_guard.lot_items(dn)  # TASKS-511 F9: chat picks no lot
+            if lots:
+                frappe.db.commit()
+                return {
+                    "step": 6, "success": False, "dn_name": dn.name,
+                    "link": self.make_link("Delivery Note", dn.name),
+                    "error": f"Delivery Note {dn.name} is a draft with no lot / borrador sin lote",
+                    "note": chat_guard.DN_LOTS_IN_FORM.format(dn=dn.name, items=", ".join(lots)),
+                }
             chat_guard.guard("Delivery Note", "submit", dn)
             dn.submit()
             frappe.db.commit()
@@ -984,6 +993,9 @@ class WorkflowOrchestrator:
                 msg += f"❌ Step {step}: {r.get('error', 'Failed')[:80]}\n"
 
         msg += f"\n📊 Completed: {len(completed)} | Failed: {len(failed)} | Skipped: {len(skipped)}"
+        for r in results:  # TASKS-511 F9: a step's whole sentence, not cut
+            if r.get("note"):
+                msg += f"\n\n{r['note']}"
 
         success = len(failed) == 0
         return {"success": success, "results": results, "state": state, "message": msg}

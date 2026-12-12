@@ -901,6 +901,12 @@ class SalesOrderFollowupAgent:
             dn = make_delivery_note(so_name)
             chat_guard.guard("Delivery Note", "create")  # TASKS-501 A4
             dn.insert()
+            lots = chat_guard.lot_items(dn)  # TASKS-511 F9: chat picks no lot
+            if lots:
+                frappe.db.commit()
+                return {"success": True, "dn_name": dn.name, "draft": True,
+                        "link": self.make_link("Delivery Note", dn.name),
+                        "message": chat_guard.DN_LOTS_IN_FORM.format(dn=dn.name, items=", ".join(lots))}
             chat_guard.guard("Delivery Note", "submit", dn)
             dn.submit()
             frappe.db.commit()

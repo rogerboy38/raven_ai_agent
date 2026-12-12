@@ -125,7 +125,7 @@ def auto_assign_batches(dn_doc) -> Dict:
                             "warehouse": item.warehouse,
                         }]
                     })
-                    sbb.insert(ignore_permissions=True)
+                    sbb.insert()  # TASKS-511 F9: the caller's own right
                     item.serial_and_batch_bundle = sbb.name
                     item.use_serial_batch_fields = 0
                 except Exception:

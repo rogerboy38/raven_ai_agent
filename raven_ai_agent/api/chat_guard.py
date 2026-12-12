@@ -561,6 +561,35 @@ LOT_OTHER_ITEM = (
 )
 
 
+# TASKS-511 F9 (ruled): chat does not pick lots for a Delivery Note
+DN_LOTS_IN_FORM = (
+    "Delivery Note {dn} was saved as a draft with no lot: its items {items} carry "
+    "lots, and chat does not pick lots. A person picks the lots in the Delivery Note "
+    "form (where the shipping check and the hold apply) and submits it there. / La "
+    "nota de entrega {dn} se guardó en borrador sin lote: sus artículos {items} llevan "
+    "lote, y el chat no elige lotes. Una persona elige los lotes en el formulario de la "
+    "nota de entrega (donde aplican la revisión de envío y la retención) y la valida ahí."
+)
+
+
+def lot_items(doc) -> list:
+    """TASKS-511 F9: inside a chat scope, the item codes of ``doc``'s rows
+    that carry a lot or a serial number (``Item.has_batch_no`` /
+    ``has_serial_no``); outside chat, an empty list."""
+    if current() is None:
+        return []
+    out = []
+    for row in doc.get("items") or []:
+        code = row.item_code
+        if code in out:
+            continue
+        if frappe.db.get_value("Item", code, "has_batch_no") or frappe.db.get_value(
+            "Item", code, "has_serial_no"
+        ):
+            out.append(code)
+    return out
+
+
 def require_lot(lot: str, item_code: str) -> None:
     """A named lot must be an existing stock Batch the author may read, of
     ``item_code``; a plain read, never a create or a pick."""
