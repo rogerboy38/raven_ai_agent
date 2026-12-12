@@ -830,7 +830,9 @@ class WorkflowOrchestrator:
             return result.get("message", result.get("error", "Unknown error"))
 
         if cmd == "create_so":
-            qtn = chat_guard.resolved(resolve_document_name_safe("Quotation", m.group("qtn")), m.group("qtn"))
+            # TASKS-517 F1: a replay acts on the planned Quotation itself
+            qtn = chat_guard.planned("Quotation", m.group("qtn"),
+                                     lambda n: resolve_document_name_safe("Quotation", n))
             return chat_guard.run(
                 confirmed, cmd, {"qtn": qtn}, f"create so from {qtn}",
                 f"Plan: create a draft Sales Order from Quotation {qtn}. / "
@@ -839,7 +841,8 @@ class WorkflowOrchestrator:
                 lambda: text(self.create_so_from_quotation(qtn)))
 
         typed = chat_guard.from_token(m.group("so"))  # TASKS-511 D1
-        so = chat_guard.resolved(resolve_document_name_safe("Sales Order", typed), typed)
+        # TASKS-517 F1: a replay acts on the planned order itself
+        so = chat_guard.planned("Sales Order", typed, lambda n: resolve_document_name_safe("Sales Order", n))
         mfg, sales = m.group("mfg"), m.group("sales")
         skip = sorted({int(d) for d in re.findall(r"\d", m.group("skip") or "")})
         steps = [n for n in range(1, 9) if n not in skip]

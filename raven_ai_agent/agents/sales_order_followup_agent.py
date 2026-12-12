@@ -1495,7 +1495,8 @@ class SalesOrderFollowupAgent:
                 [("Quotation", "read", qtn), ("Sales Order", "create", None)],
                 lambda: text(self.create_from_quotation(qtn)))
         typed = chat_guard.from_token(m.group("so"))  # TASKS-511 D1: a stored canonical's encoded name
-        so = chat_guard.resolved(self._find_sales_order_intelligent(typed), typed)
+        # TASKS-517 F1: a replay acts on the planned order itself, never resolved again
+        so = chat_guard.planned("Sales Order", typed, self._find_sales_order_intelligent)
         token = chat_guard.name_token(so)
         if cmd == "submit_so":
             return chat_guard.run(
@@ -1546,7 +1547,10 @@ class SalesOrderFollowupAgent:
         # Bug 62: Use intelligent lookup to find exact SO name in DB
         so_name = None
         if raw_so_name:
-            so_name = self._find_sales_order_intelligent(raw_so_name)
+            # TASKS-517 F1: a replay never looks the name up (its write takes
+            # the planned name itself)
+            so_name = (None if chat_guard.replaying() is not None
+                       else self._find_sales_order_intelligent(raw_so_name))
             if not so_name:
                 # Fallback: try the raw extracted name (original behavior)
                 so_name = raw_so_name

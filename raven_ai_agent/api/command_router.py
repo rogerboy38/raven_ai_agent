@@ -169,7 +169,10 @@ class CommandRouterMixin:
                 lambda: executor.create_sales_order_from_quotation(qtn, confirm=True))
 
         if cmd_id == "submit_sales_order":
-            so = self._resolve_so(m.group("so"))
+            try:  # TASKS-517 F1: a replay acts on the planned order itself
+                so = chat_guard.planned("Sales Order", m.group("so"), self._resolve_so)
+            except chat_guard.ChatRefused as refused:
+                return {"success": False, "error": str(refused)}
             return self._run_gated(
                 confirmed, cmd_id, {"so": so}, f"submit sales order {so}",
                 f"Plan: submit Sales Order {so}. / Plan: validar la orden de venta {so}.",
@@ -177,7 +180,10 @@ class CommandRouterMixin:
                 lambda: executor.submit_sales_order(so, confirm=True))
 
         if cmd_id == "work_orders_from_so":
-            so = self._resolve_so(m.group("so"))
+            try:  # TASKS-517 F1: a replay acts on the planned order itself
+                so = chat_guard.planned("Sales Order", m.group("so"), self._resolve_so)
+            except chat_guard.ChatRefused as refused:
+                return {"success": False, "error": str(refused)}
             return self._run_gated(
                 confirmed, cmd_id, {"so": so}, f"work orders from sales order {so}",
                 f"Plan: create draft Work Orders for the items of Sales Order {so}. / "
@@ -186,7 +192,10 @@ class CommandRouterMixin:
                 lambda: executor.create_work_orders_from_sales_order(so, confirm=True))
 
         if cmd_id == "delivery_from_so":
-            so = self._resolve_so(m.group("so"))
+            try:  # TASKS-517 F1: a replay acts on the planned order itself
+                so = chat_guard.planned("Sales Order", m.group("so"), self._resolve_so)
+            except chat_guard.ChatRefused as refused:
+                return {"success": False, "error": str(refused)}
             lots = ", ".join(chat_guard.plan_lot_items("Sales Order", so))  # TASKS-511 F9
             return self._run_gated(
                 confirmed, cmd_id, {"so": so}, f"delivery note from sales order {so}",
@@ -265,6 +274,7 @@ class CommandRouterMixin:
         scope = chat_guard.current()
         if scope is not None and confirmed:
             scope.confirmed = True
+        self._planned_so = None  # TASKS-517 F1: set by the sales handler
         try:
             for name in self._HANDLERS:
                 handler = getattr(self, name)
@@ -276,7 +286,10 @@ class CommandRouterMixin:
                     continue
                 if isinstance(result, dict) and result.get("requires_confirmation") and scope is not None:
                     canonical = re.sub(r"\s+", " ", query).strip()
-                    stored = chat_guard.store("handler", {"handler": name}, canonical)
+                    args = {"handler": name}
+                    if getattr(self, "_planned_so", None):
+                        args["so"] = self._planned_so  # TASKS-517 F1: the order the plan named
+                    stored = chat_guard.store("handler", args, canonical)
                     hint = chat_guard.after_store(stored)  # TASKS-501 H6: SUPERSEDED when not kept
                     result = dict(result)
                     result["preview"] = f"{result.get('preview', '')}\n\n{hint}"

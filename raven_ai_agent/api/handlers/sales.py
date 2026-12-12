@@ -363,17 +363,25 @@ class SalesMixin:
         # Check Inventory for Sales Order
         # BUG15 fix: match SO-NNNNN prefix, resolve full name via DB
         so_match = re.search(r'(SAL-ORD-\d+-\d+|SO-\d{3,5})', query, re.IGNORECASE)
-        if so_match:
+
+        class SOMatch:
+            def __init__(self, name):
+                self._name = name
+            def group(self, n=0):
+                return self._name
+
+        replay = chat_guard.replaying()
+        if so_match and replay is not None and replay.get("command") == "handler":
+            # TASKS-517 F1: a replay acts on the order its plan named (stored
+            # by the dispatcher), never resolved again by prefix
+            so_match = SOMatch(chat_guard.planned("Sales Order", (replay.get("args") or {}).get("so")))
+        elif so_match:
             _so_prefix = so_match.group(1).upper()
             _so_full = frappe.db.get_value("Sales Order",
                 {"name": ["like", f"{_so_prefix}%"], "docstatus": ["!=", 2]}, "name")
             if _so_full:
-                class SOMatch:
-                    def __init__(self, name):
-                        self._name = name
-                    def group(self, n=0):
-                        return self._name
                 so_match = SOMatch(_so_full)
+        self._planned_so = so_match.group(1) if so_match else None  # TASKS-517 F1
         if so_match and ("check inventory" in query_lower or "verificar inventario" in query_lower or "disponibilidad" in query_lower):
             try:
                 so_name = so_match.group(1)

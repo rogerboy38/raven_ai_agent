@@ -25,6 +25,11 @@ from raven_ai_agent.utils.doc_resolver import resolve_document_name_safe
 from raven_ai_agent.api import chat_guard
 
 
+def _resolve_so(name):
+    """A typed Sales Order name, resolved (TASKS-517 F1: never on a replay)."""
+    return resolve_document_name_safe("Sales Order", name)
+
+
 class ManufacturingAgent:
     """AI Agent for manufacturing operations: Work Orders and Stock Entries"""
 
@@ -1218,7 +1223,7 @@ class ManufacturingAgent:
     WRITE_GRAMMAR = (
         ("create_wo_from_so", r"create (?:wo|work order) from (?:so|sales order) (?P<so>(?:SO-|SAL-ORD-)[\w.%~-]+)(?: bom (?P<bom>BOM-\S+))?"),
         ("create_wo", r"create (?:wo|work order) (?:for|item|para) (?P<item>\S+)" + _QTY + r"?(?: bom (?P<bom>BOM-\S+))?"),
-        ("wo_plan", r"(?:create )?(?:wo|work order) plan (?:for )?(?P<so>SO-\d{3,5}|SAL-ORD-[\d-]+)\S*?:? (?P<spec>each \d+(?:\.\d+)? ?(?:kg)?|(?:WO\d* )?qty .+)"),
+        ("wo_plan", r"(?:create )?(?:wo|work order) plan (?:for )?(?P<so>(?:SO-\d{3,5}|SAL-ORD-[\d-]+)\S*?):? (?P<spec>each \d+(?:\.\d+)? ?(?:kg)?|(?:WO\d* )?qty .+)"),
         ("submit_wo", r"submit (?:wo|work order) " + _WO),
         ("manufacture", r"(?P<verb>manufacture|finish|produce|fabricar|terminar) " + _WO + _QTY + r"?(?: (?:lot|lote) (?P<lot>\S+))?(?P<nt> no[_ ]transfer)?"),
         ("transfer", r"(?:transfer|issue) (?:materials? )?(?:for )?" + _WO + _QTY + r"?"),
@@ -1326,7 +1331,8 @@ class ManufacturingAgent:
 
         if cmd == "create_wo_from_so":
             typed = chat_guard.from_token(m.group("so"))  # TASKS-511 D1
-            so = chat_guard.resolved(resolve_document_name_safe("Sales Order", typed), typed)
+            # TASKS-517 F1: a replay acts on the planned order itself
+            so = chat_guard.planned("Sales Order", typed, _resolve_so)
             bom = m.group("bom")
             return chat_guard.run(
                 confirmed, cmd, {"so": so, "bom": bom}, f"create wo from so {chat_guard.name_token(so)}" + (f" bom {bom}" if bom else ""),
@@ -1337,7 +1343,8 @@ class ManufacturingAgent:
                 lambda: text(self.create_work_order_from_so(so, bom=bom)))
 
         if cmd == "wo_plan":
-            so = chat_guard.resolved(resolve_document_name_safe("Sales Order", m.group("so")), m.group("so"))
+            # TASKS-517 F1: the whole order token (a replay's is the planned name)
+            so = chat_guard.planned("Sales Order", chat_guard.from_token(m.group("so")), _resolve_so)
             spec = m.group("spec")
             return chat_guard.run(
                 confirmed, cmd, {"so": so, "spec": spec}, f"wo plan {chat_guard.name_token(so)}: {spec}",

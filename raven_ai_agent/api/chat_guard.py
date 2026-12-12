@@ -82,6 +82,11 @@ NOT_CONFIRMED = (
     "Este comando modifica datos y no fue confirmado; no se cambió nada. "
     "Envíelo de nuevo empezando con `!`, o responda `confirmar` a su plan."
 )
+# TASKS-517 F1: a confirmation whose planned document is gone does nothing
+PLANNED_GONE = (
+    "The planned document no longer exists; nothing was changed. / "
+    "El documento planeado ya no existe; no se cambió nada."
+)
 NOTHING_TO_CONFIRM = (
     "Nothing to confirm: no command of yours is waiting here. / "
     "No hay nada que confirmar: no tiene ningún comando pendiente aquí."
@@ -145,6 +150,10 @@ class ChatScope:
 
 
 _scope = contextvars.ContextVar("raven_chat_scope", default=None)
+# TASKS-517 F1: the stored plan a bare confirmation took, while its replay
+# runs (set by ``take``; cleared by the next ``take``, ``drop`` and when the
+# chat scope ends)
+_replay = contextvars.ContextVar("raven_chat_replay", default=None)
 
 
 @contextlib.contextmanager
@@ -156,6 +165,7 @@ def chat_scope(user, channel, route, bot=None, message=None):
         yield _scope.get()
     finally:
         _scope.reset(token)
+        _replay.set(None)  # TASKS-517 F1: the replay ends with its scope
 
 
 def current():
@@ -399,7 +409,17 @@ def take(user, channel, route, keep_other=False):
     when there is none, it expired, or it was queued by another route.
     TASKS-501 G9: a confirmation for another route is not the confirmation
     of that plan, so the plan is dropped too; ``keep_other`` leaves it in
-    place (only for a caller that tries several routes in turn)."""
+    place (only for a caller that tries several routes in turn).
+    TASKS-517 F1: the entry taken is the replay of this scope (``replaying``)."""
+    _replay.set(None)
+    entry = _take(user, channel, route, keep_other)
+    if entry is not None:
+        _replay.set(entry)
+    return entry
+
+
+def _take(user, channel, route, keep_other=False):
+    """``take`` without the replay mark."""
     key = _key(user, channel)
     try:
         raw = _cache().get_value(key)
@@ -466,6 +486,7 @@ def drop(user, channel) -> None:
     """Forget this author's pending command in this channel (TASKS-501 F3:
     the confirmation must be the NEXT message of the author there; any other
     message of theirs drops the plan)."""
+    _replay.set(None)  # TASKS-517 F1
     if user:
         _forget(_key(user, channel))
 
@@ -728,3 +749,28 @@ def from_token(token) -> str:
 def resolved(value, fallback: str) -> str:
     """A resolver's answer when it is a name, else the typed name."""
     return value if isinstance(value, str) and value else fallback
+
+
+def replaying():
+    """TASKS-517 F1: the stored plan (its entry) whose confirmation is being
+    replayed in this chat scope, else None (a typed command, ``!`` included)."""
+    if current() is None:
+        return None
+    return _replay.get()
+
+
+def planned(doctype: str, name, resolve=None) -> str:
+    """TASKS-517 F1: the document a write command acts on. On the replay of
+    a stored plan, the exact name the plan stored, which must still exist
+    (else ``ChatRefused(PLANNED_GONE)``; the plan was used up when taken);
+    no partial or fuzzy lookup runs. Otherwise ``resolve(name)`` as before
+    (the typed name when it finds none), or ``name`` with no resolver."""
+    if replaying() is not None:
+        try:
+            found = frappe.db.exists(doctype, name) if isinstance(name, str) and name else None
+        except Exception:
+            found = None
+        if found != name:
+            raise ChatRefused(PLANNED_GONE)
+        return name
+    return resolved(resolve(name), name) if resolve is not None else name

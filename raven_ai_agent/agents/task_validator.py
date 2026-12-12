@@ -48,6 +48,13 @@ def _resolve_so_name(query: str):
     return m  # fallback to partial match
 
 
+def _so_name(text):
+    """The Sales Order a typed SO token means (``_resolve_so_name``); TASKS-517
+    F1: not used on a replay, which acts on the planned name itself."""
+    so_match = _resolve_so_name(text)
+    return so_match.group(1) if so_match else text
+
+
 # TASKS-501 F6: the answer when the skill a command needs is switched off
 SKILL_OFF = (
     "The {skill} skill is switched off in AI Skill Registry; nothing was done. / "
@@ -383,8 +390,7 @@ class TaskValidator:
         if cmd is None:
             return None
         if cmd == "sync_so":
-            so_match = _resolve_so_name(m.group("so"))
-            so = so_match.group(1) if so_match else m.group("so")
+            so = chat_guard.planned("Sales Order", m.group("so"), _so_name)  # TASKS-517 F1
             chat_guard.require("Sales Order", "read", so)
             chat_guard.require("Sales Order", "write", so)
             if not confirmed:
@@ -399,8 +405,7 @@ class TaskValidator:
         if cmd == "fix_doc":
             doc = m.group("doc").upper()
             if doc.startswith(("SO-", "SAL-ORD-")):
-                so_match = _resolve_so_name(m.group("doc"))
-                doc = so_match.group(1) if so_match else m.group("doc")
+                doc = chat_guard.planned("Sales Order", m.group("doc"), _so_name)  # TASKS-517 F1
                 doctype = "Sales Order"
             else:
                 doctype = "Quotation"
