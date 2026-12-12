@@ -59,7 +59,11 @@ def _mfg_agent(world, monkeypatch):
 
 
 def _wf_agent(world, monkeypatch):
+    from raven_ai_agent.agents import workflow_orchestrator as wo
+
     _rights(world)
+    # the site's resolver falls back to a LIKE on the digits: the plan names the order
+    monkeypatch.setattr(wo, "resolve_document_name_safe", lambda dt, name: SO)
     agent = _wf()
     m = _stub_writes(monkeypatch, agent, "run_full_cycle", "create_so_from_quotation")
     monkeypatch.setattr(agent, "get_pipeline_status", MagicMock(return_value={"message": "s"}))
