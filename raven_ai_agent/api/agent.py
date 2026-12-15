@@ -766,6 +766,17 @@ def handle_raven_message_internal(doc=None, method=None):
         query = None
         bot_name = None
 
+        # TASKS-527: the read-only Branch 0 audit (`@ai auditar rama 0 <pedido o
+        # plan>`), before every other route: one answer, no provider, no plan.
+        if _mentions(plain_text, "ai"):
+            from raven_ai_agent.api.handlers import branch0_audit
+
+            if branch0_audit.target(_ai_query(plain_text)) is not None:
+                with chat_guard.chat_scope(doc.owner, doc.channel_id, typed_route(plain_text), message=doc.name):
+                    _text = branch0_audit.safe_answer(_ai_query(plain_text))
+                _post_pre_reply(doc.channel_id, _text, reply_bot)
+                return
+
         # ==================== PIPELINE V2 (feature-flagged) ====================
         # When AI Agent Settings.agent_pipeline_v2_enabled is on, @ai messages
         # are acknowledged instantly and processed by RaymondLucyAgentV2 in a

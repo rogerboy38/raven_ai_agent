@@ -111,6 +111,10 @@ class CommandRouterMixin:
         inside other text confirms nothing. ``confirm`` is kept for old
         callers and ignored: only the prefix confirms."""
         confirmed, command = chat_guard.split_confirm(query)
+        # TASKS-527: the read-only Branch 0 audit; nothing to confirm or store
+        from raven_ai_agent.api.handlers import branch0_audit
+        if branch0_audit.target(command) is not None:
+            return {"success": True, "message": branch0_audit.safe_answer(command)}
         query = command
         query_lower = query.lower()
         app_logger().info(f"[Workflow] Checking query: {len(query or '')} chars, confirm: {bool(confirmed)}")  # TASKS-493 R5

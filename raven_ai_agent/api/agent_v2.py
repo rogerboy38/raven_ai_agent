@@ -299,6 +299,12 @@ class RaymondLucyAgentV2:
         from raven_ai_agent.api.agent import RaymondLucyAgent, SYSTEM_PROMPT, CAPABILITIES_LIST
         
         query_lower = query.lower()
+
+        # TASKS-527: the read-only Branch 0 audit, before the skills and the model
+        from raven_ai_agent.api.handlers import branch0_audit
+        if branch0_audit.target(query) is not None:
+            return {"success": True, "response": branch0_audit.safe_answer(query), "autonomy_level": 1,
+                    "context_used": {"workflow": True}, "provider": "none"}
         
         # Handle help command
         if any(h in query_lower for h in ["help", "capabilities", "what can you do"]):
