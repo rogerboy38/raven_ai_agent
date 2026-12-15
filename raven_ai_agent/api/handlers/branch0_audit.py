@@ -1,0 +1,1003 @@
+"""TASKS-527: ``auditar rama 0 <pedido o plan>`` / ``audit rama 0 <order or plan>``.
+
+A READ-ONLY chat command: Branch 0 (planning) of the complete test, audited
+on stored fields by fixed rules, answered in ONE plain-text Spanish message
+built from templates. No model or provider is reached; nothing is inserted,
+saved, submitted, cancelled, commented, assigned, enqueued or cached; no plan
+is stored (there is nothing to confirm); no whitelisted function.
+
+Rights (TASKS-511 F2 pattern). Every read asks the chat author's own read
+right first (``chat_guard.may``: the chat scope's user, else the session
+user), DocType by DocType and, for a document, on that document. A refused
+read answers "no legible para ti / not readable by you" on the lines of the
+checks that needed it; the other checks still answer. Documents of a list the
+author may not read are left out without their names (the TASKS-511 census
+rule). Comments and Versions of a document are read when the author may read
+that document (what Frappe's own form shows a reader of it).
+
+Who may ask: a holder of AI Agent User or System Manager who may read
+Production Plan; anyone else gets the standing refusal.
+
+Names: the typed name is taken as typed; it must exist exactly as a Sales
+Order or a Production Plan (``frappe.db.exists`` returning that same name):
+no resolver, no LIKE, no prefix. An unknown and an unreadable name get the
+same bilingual sentence.
+
+Text: no amount of money (no total, rate, price, valuation), and no person:
+a user appears only as a role label derived from their roles.
+"""
+
+import json
+import re
+
+import frappe
+
+from raven_ai_agent.api import agent_role, chat_guard
+
+GRAMMAR = r"(?:auditar|audit) rama 0 (?P<name>\S.*)"
+
+NOT_READABLE = "no legible para ti / not readable by you"
+UNKNOWN = (
+    "No encuentro un pedido de venta ni un plan de producción llamado «{name}» que puedas leer. / "
+    "I find no Sales Order or Production Plan named «{name}» that you may read."
+)
+# the line limit of one answer (finding lines; the header and the count are extra)
+LIMIT = 40
+MAX_PLANS = 3
+
+SETTINGS = "AMB Plan Work Order Defaults"
+ITEM_PLANT_FIELD = "custom_plant_code1"  # Item "Plant Code" (amb_w_tds fixture)
+WO_PLANT_FIELD = "production_plant_amb"  # Work Order "Production Plant AMB" (a site custom field)
+ROW_FIELDS = ("plant_code", "production_plant", "item_group", "item_code", "source_warehouse",
+              "wip_warehouse", "fg_warehouse", "skip_material_transfer")
+PLAN_DEFAULTS_PREFIX = "Work Order plant defaults ("
+SCHEDULED = "Scheduled"
+LOT = "Batch AMB"
+
+GRADES = (("D", "defecto de la app"), ("P", "hueco del procedimiento"),
+          ("S", "descuido de una persona"), ("I", "información"))
+
+# role labels, first match wins (rule 5); never a name or an id
+ROLE_LABELS = (
+    ("Ventas", {"Sales User", "Sales Manager", "Sales Master Manager"}),
+    ("Planeación", {"Planeacion", "Planning", "Production Planner"}),
+    ("Producción", {"Manufacturing User", "Manufacturing Manager", "Production Manager",
+                    "Production User", "Plant Supervisor", "Shop Floor Operator"}),
+    ("Calidad", {"Quality Manager", "Quality User", "Quality Inspector", "Quality Engineer",
+                 "Lab Technician"}),
+    ("Almacén", {"Stock User", "Stock Manager", "Warehouse Manager", "Warehouse User",
+                 "Warehouse Operator", "Warehouse Supervisor"}),
+    ("Sistemas", {"System Manager"}),
+)
+OTHER_USER = "otro usuario"
+PRODUCTION_ROLES = ROLE_LABELS[2][1]
+QUALITY_ROLES = ROLE_LABELS[3][1]
+
+P3_FIELDS = (
+    ("ignore_existing_ordered_qty", "Consider Projected Qty in Calculation (RM)"),
+    ("skip_available_sub_assembly_item", "Consider Projected Qty in Calculation"),
+    ("consider_minimum_order_qty", "Consider Minimum Order Qty"),
+    ("include_safety_stock", "Include Safety Stock"),
+    ("reserve_stock", "Reserve Stock"),
+)
+
+
+# ------------------------------------------------------------------ entry ----
+
+def target(text):
+    """The typed name when ``text`` is the whole audit command, else None.
+    A leading ``!`` changes nothing (there is nothing to confirm)."""
+    _confirmed, command = chat_guard.split_confirm(text)
+    m = chat_guard.fullmatch(GRAMMAR, command)
+    return m.group("name").strip() if m else None
+
+
+def answer_if_command(text):
+    """The one answer when ``text`` is the audit command, else None."""
+    name = target(text)
+    if name is None:
+        return None
+    return answer(name)
+
+
+FAILED = (
+    "La auditoría de la rama 0 no pudo terminar; no se cambió nada. / "
+    "The Branch 0 audit could not finish; nothing was changed."
+)
+
+
+def safe_answer(text):
+    """``answer_if_command`` for the chat routes: an unexpected error answers
+    one fixed sentence (its class goes to the app log only; no Error Log row,
+    no exception text in the chat)."""
+    try:
+        return answer_if_command(text)
+    except Exception as exc:
+        try:
+            from raven_ai_agent.api.app_log import app_logger
+
+            app_logger().warning(f"[Branch0Audit] failed: {type(exc).__name__}")
+        except Exception:
+            pass
+        return FAILED
+
+
+def answer(name):
+    """The audit of ``name`` (a Sales Order or a Production Plan), as text."""
+    refused = _who_may_ask()
+    if refused:
+        return refused
+    doctype = _exact(name)
+    if doctype is None:
+        return UNKNOWN.format(name=name)
+    return Audit(doctype, name).run()
+
+
+def _who_may_ask():
+    user = chat_guard._user()
+    if not agent_role.user_may_chat(user):
+        return agent_role.CHAT_REFUSAL
+    if not chat_guard.may("Production Plan", "read"):
+        return chat_guard.sentence("Production Plan", "read")
+    return None
+
+
+def _exact(name):
+    """"Sales Order" or "Production Plan" when that exact name exists and the
+    author may read it; else None (missing and refused alike)."""
+    for doctype in ("Sales Order", "Production Plan"):
+        try:
+            found = frappe.db.exists(doctype, name)
+        except Exception:
+            found = None
+        if found == name:
+            return doctype if chat_guard.may(doctype, "read", name) else None
+    return None
+
+
+# ---------------------------------------------------------------- helpers ----
+
+def role_label(user):
+    """The role label of ``user`` (rule 5), never the user itself."""
+    roles = _roles(user)
+    for label, names in ROLE_LABELS:
+        if roles & names:
+            return label
+    return OTHER_USER
+
+
+def _roles(user):
+    if not (isinstance(user, str) and user):
+        return set()
+    try:
+        roles = frappe.get_roles(user)
+    except Exception:
+        return set()
+    return {r for r in roles if isinstance(r, str)} if isinstance(roles, (list, tuple, set, frozenset)) else set()
+
+
+def _f(value):
+    try:
+        return float(value or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _q(value):
+    """A quantity as text (never money)."""
+    v = _f(value)
+    return str(int(v)) if v == int(v) else f"{v:g}"
+
+
+def _rows(doc, table):
+    return list(doc.get(table) or []) if doc is not None else []
+
+
+def _g(row, field):
+    if isinstance(row, dict):
+        return row.get(field)
+    getter = getattr(row, "get", None)
+    if callable(getter):
+        try:
+            return getter(field)
+        except Exception:
+            pass
+    return getattr(row, field, None)
+
+
+def _all(doctype, **kw):
+    try:
+        return list(frappe.get_all(doctype, **kw) or [])
+    except Exception:
+        return []
+
+
+def _value(doctype, name, fields):
+    """``frappe.db.get_value`` as a dict ({} when there is none)."""
+    try:
+        out = frappe.db.get_value(doctype, name, list(fields), as_dict=True)
+    except Exception:
+        return {}
+    if out is None:
+        return {}
+    if isinstance(out, dict):
+        return out
+    return {f: getattr(out, f, None) for f in fields}
+
+
+class Finding:
+    __slots__ = ("cid", "grade", "doc", "text", "first")
+
+    def __init__(self, cid, grade, doc, text, first=False):
+        self.cid, self.grade, self.doc, self.text, self.first = cid, grade, doc, text, first
+
+    def line(self):
+        return f"- {self.cid} {self.doc}: {self.text}"
+
+
+# ------------------------------------------------------------------ audit ----
+
+class Audit:
+    """One run of the command. ``findings`` are the lines that are not OK;
+    ``ok`` counts the checks that passed (one per check and document);
+    ``state`` maps a check id to True (all passed), False (a line) or None
+    (not run)."""
+
+    def __init__(self, doctype, name):
+        self.doctype, self.name = doctype, name
+
+    # -- reads (the author's rights first) --
+    def may(self, doctype, name=None):
+        return chat_guard.may(doctype, "read", name)
+
+    def doc(self, doctype, name):
+        if not name:
+            return None
+        return chat_guard.read_or_none(doctype, name)
+
+    # -- run --
+    def run(self):
+        if self.doctype == "Production Plan":
+            plans = [self.name]
+            orders = self._plan_orders(self.doc("Production Plan", self.name))
+        else:
+            orders = [self.name]
+            plans = self._plans_naming([self.name])
+        demand = self._demand(orders)
+        if not plans:
+            return self._block(None, demand)
+        shown = plans[:MAX_PLANS]
+        blocks = [self._block(p, demand) for p in shown]
+        if len(plans) > len(shown):
+            blocks.append(f"(otros {len(plans) - len(shown)} planes no auditados en este mensaje; "
+                          f"audítalos por su nombre)")
+        return "\n\n".join(blocks)
+
+    def _block(self, plan_name, demand):
+        r = _Run(self, plan_name, demand)
+        r.check_all()
+        return r.render()
+
+    # -- the demand --
+    def _plan_orders(self, plan):
+        out = []
+        for table in ("sales_orders", "po_items", "prod_plan_references"):
+            for row in _rows(plan, table):
+                so = _g(row, "sales_order")
+                if so and so not in out:
+                    out.append(so)
+        return out
+
+    def _plans_naming(self, orders):
+        """Readable, not cancelled Production Plans that name any of ``orders``,
+        newest first."""
+        found = []
+        for child in ("Production Plan Sales Order", "Production Plan Item", "Production Plan Item Reference"):
+            for row in _all(child, filters={"sales_order": ["in", list(orders)], "parenttype": "Production Plan"},
+                            fields=["parent"]):
+                p = _g(row, "parent")
+                if p and p not in found:
+                    found.append(p)
+        out = []
+        for p in found:
+            if not self.may("Production Plan", p):
+                continue  # left out without its name (census rule)
+            v = _value("Production Plan", p, ["docstatus", "creation"])
+            if v.get("docstatus") == 2:
+                continue
+            out.append((str(v.get("creation") or ""), p))
+        return [p for _c, p in sorted(out, reverse=True)]
+
+    def _demand(self, orders):
+        """The orders of the demand: ``orders`` plus every readable, not
+        cancelled order of the same customer, finished item and delivery
+        date. {name: Sales Order document}."""
+        docs = {}
+        for so in orders:
+            d = self.doc("Sales Order", so)
+            if d is not None and (d.get("docstatus") != 2 or so == self.name):
+                docs[so] = d
+        keys = set()
+        for so, d in docs.items():
+            for it in _rows(d, "items"):
+                keys.add((d.get("customer"), _g(it, "item_code"), str(_g(it, "delivery_date") or d.get("delivery_date") or "")))
+        items = sorted({k[1] for k in keys if k[1]})
+        if items:
+            for row in _all("Sales Order Item", filters={"item_code": ["in", items], "docstatus": ["!=", 2],
+                                                           "parenttype": "Sales Order"},
+                            fields=["parent", "item_code", "delivery_date"]):
+                parent = _g(row, "parent")
+                if not parent or parent in docs:
+                    continue
+                if not self.may("Sales Order", parent):
+                    continue
+                customer = _value("Sales Order", parent, ["customer"]).get("customer")
+                if (customer, _g(row, "item_code"), str(_g(row, "delivery_date") or "")) in keys:
+                    d = self.doc("Sales Order", parent)
+                    if d is not None:
+                        docs[parent] = d
+        return docs
+
+
+class _Run:
+    """The checks of one plan (or of the orders alone when no plan names them)."""
+
+    def __init__(self, audit, plan_name, demand):
+        self.a = audit
+        self.plan_name = plan_name
+        self.demand = demand
+        self.plan = audit.doc("Production Plan", plan_name) if plan_name else None
+        self.findings = []
+        self.ok = 0
+        self.state = {}
+        self.work_orders = []  # readable Work Order documents of the plan
+        self.wo_unreadable = 0
+        self.wo_count = 0
+        self.sub_expected = None  # P6: the items the chain should have rows for (None: not known)
+        self.settings_rows = None  # W6/W8: rows of the settings table; None when not readable
+        self.settings_why = ""
+
+    # -- recording --
+    def bad(self, cid, grade, doc, text, first=False):
+        self.findings.append(Finding(cid, grade, doc, text, first))
+        self.state[cid] = False
+
+    def good(self, cid):
+        self.ok += 1
+        self.state.setdefault(cid, True)
+
+    def unreadable(self, cid, grade, doc):
+        self.bad(cid, grade, doc, NOT_READABLE)
+
+    def passed(self, *cids):
+        return all(self.state.get(c) is True for c in cids)
+
+    # -- all checks --
+    def check_all(self):
+        self.check_orders()
+        if self.plan is not None:
+            self.check_plan()
+            self.check_confirmations()
+            self.check_orders_made()
+        elif self.plan_name:
+            self.unreadable("P1", "S", self.plan_name)
+        self.check_around()
+
+    # ------------------------------------------------------------ orders ----
+    def check_orders(self):
+        a = self.a
+        item_ok = a.may("Item")
+        named = self._named_by_plans()
+        groups = {}
+        for so, d in self.demand.items():
+            # O1
+            ds = d.get("docstatus")
+            if ds == 1:
+                self.good("O1")
+            elif ds == 2:
+                self.bad("O1", "S", so, "pedido cancelado")
+            else:
+                self.bad("O1", "S", so, "borrador, falta Submit")
+            # O2
+            for it in _rows(d, "items"):
+                code = _g(it, "item_code")
+                if not item_ok:
+                    self.unreadable("O2", "S", so)
+                    break
+                v = _value("Item", code, ["variant_of", "has_variants"])
+                if v.get("has_variants"):
+                    self.bad("O2", "S", so, f"el artículo {code} es una plantilla, no una variante")
+                elif not v.get("variant_of"):
+                    self.bad("O2", "S", so, f"el artículo {code} no es una variante")
+                else:
+                    self.good("O2")
+                key = (d.get("customer"), code, str(_g(it, "delivery_date") or d.get("delivery_date") or ""))
+                groups.setdefault(key, set()).add(so)
+            # O4
+            if not (d.get("po_no") or "").strip():
+                self.bad("O4", "I", so, "orden de compra del cliente vacía")
+            else:
+                self.good("O4")
+            # O5
+            self._o5(so, d)
+            # O6
+            if so in named:
+                self.good("O6")
+            else:
+                self.bad("O6", "P", so, "ningún plan de producción legible para ti nombra este pedido")
+        # O3
+        for (_customer, code, date), sos in sorted(groups.items(), key=lambda kv: (str(kv[0][1]), kv[0][2])):
+            if len(sos) > 1:
+                self.bad("O3", "I", code, f"{len(sos)} pedidos del mismo cliente, artículo y entrega {date}: "
+                                          + ", ".join(sorted(sos)))
+            else:
+                self.good("O3")
+
+    def _o5(self, so, d):
+        plan = _rows(d, "custom_pack_plan")
+        items = _rows(d, "items")
+        if not plan:
+            self.bad("O5", "P", so, "sin renglones de plan de empaque")
+            return
+        sums = {}
+        for row in plan:
+            key = _g(row, "so_item_row") or (_g(items[0], "name") if len(items) == 1 else None)
+            sums[key] = sums.get(key, 0.0) + _f(_g(row, "group_net_kg"))
+        wrong = []
+        for it in items:
+            total = sums.get(_g(it, "name"))
+            if total is None or abs(total - _f(_g(it, "qty"))) > 0.001:
+                wrong.append(f"renglón {_g(it, 'idx') or '?'} pide {_q(_g(it, 'qty'))} kg, el plan de empaque suma "
+                             f"{_q(total or 0)} kg")
+        if wrong:
+            self.bad("O5", "S", so, "; ".join(wrong))
+        else:
+            self.good("O5")
+
+    def _named_by_plans(self):
+        """The orders of the demand that a readable, not cancelled plan names."""
+        named = set()
+        for p in self.a._plans_naming(list(self.demand)):
+            doc = self.plan if p == self.plan_name else self.a.doc("Production Plan", p)
+            named.update(self.a._plan_orders(doc))
+        return named
+
+    # -------------------------------------------------------------- plan ----
+    def check_plan(self):
+        a, plan, pn = self.a, self.plan, self.plan_name
+        po = _rows(plan, "po_items")
+        sub = _rows(plan, "sub_assembly_items")
+        # P1
+        names = set(a._plan_orders(plan))
+        missing = sorted(so for so in self.demand if so not in names)
+        planned = {}
+        for row in po:
+            planned[_g(row, "item_code")] = planned.get(_g(row, "item_code"), 0.0) + _f(_g(row, "planned_qty"))
+        ordered = {}
+        for so, d in self.demand.items():
+            if so not in names:
+                continue
+            for it in _rows(d, "items"):
+                code = _g(it, "item_code")
+                if code in planned:
+                    ordered[code] = ordered.get(code, 0.0) + _f(_g(it, "stock_qty") or _g(it, "qty"))
+        p1 = []
+        if missing:
+            p1.append("no nombra " + ", ".join(missing))
+        for code in sorted(planned):
+            if abs(planned[code] - ordered.get(code, 0.0)) > 0.001:
+                p1.append(f"{code}: planeado {_q(planned[code])}, pedidos {_q(ordered.get(code, 0.0))}")
+        if not po:
+            self.state["ASSEMBLY"] = False
+        else:
+            self.state["ASSEMBLY"] = True
+        if p1:
+            self.bad("P1", "S", pn, "; ".join(p1))
+        else:
+            self.good("P1")
+        # P2
+        bom_ok, item_ok = a.may("BOM"), a.may("Item")
+        for row in po:
+            code, bom = _g(row, "item_code"), _g(row, "bom_no")
+            if not (bom_ok and item_ok):
+                self.unreadable("P2", "S", pn)
+                break
+            default = _value("Item", code, ["default_bom"]).get("default_bom")
+            b = _value("BOM", bom, ["is_active", "is_default", "docstatus"]) if bom and a.may("BOM", bom) else None
+            if b is None and bom:
+                self.unreadable("P2", "S", bom)
+                continue
+            why = []
+            if not bom:
+                why.append("sin BOM")
+            else:
+                if bom != default:
+                    why.append(f"{bom} no es la BOM por defecto del artículo {code}")
+                if not b.get("is_active"):
+                    why.append(f"{bom} no está activa")
+                if b.get("docstatus") != 1:
+                    why.append(f"{bom} no está validada")
+            if why:
+                self.bad("P2", "S", pn, "; ".join(why))
+            else:
+                self.good("P2")
+        if not po:
+            self.state.setdefault("P2", None)
+        # P3
+        on = [f"{label} = {plan.get(field)}" for field, label in P3_FIELDS if plan.get(field)]
+        if on:
+            self.bad("P3", "P", pn, "activadas: " + "; ".join(on))
+        else:
+            self.good("P3")
+        # P4
+        if len(po) > 1:
+            self.bad("P4", "P", pn, f"{len(po)} renglones de artículo terminado: {len(po)} órdenes Mix")
+        else:
+            self.good("P4")
+        # P5
+        for row in sub:
+            why = []
+            if _g(row, "type_of_manufacturing") != "In House":
+                why.append(f"tipo {_g(row, 'type_of_manufacturing') or '-'}, no In House")
+            if not _g(row, "bom_no"):
+                why.append("sin BOM")
+            if abs(_f(_g(row, "qty")) - _f(_g(row, "required_qty"))) > 0.001:
+                why.append(f"a ordenar {_q(_g(row, 'qty'))}, requerido {_q(_g(row, 'required_qty'))}")
+            if why:
+                self.bad("P5", "S", pn, f"sub-ensamble {_g(row, 'production_item')} (renglón {_g(row, 'idx') or '?'}): "
+                                        + "; ".join(why))
+            else:
+                self.good("P5")
+        # P6
+        self._p6(po, sub)
+        # P7
+        by_item = {}
+        for row in sub:
+            by_item.setdefault(_g(row, "production_item"), []).append(row)
+        for code, rows in sorted(by_item.items(), key=lambda kv: str(kv[0])):
+            if len(rows) > 1:
+                keys = {(_g(r, "fg_warehouse"), _g(r, "bom_no"), _g(r, "type_of_manufacturing")) for r in rows}
+                self.bad("P7", "I", pn, f"{code} en {len(rows)} renglones de sub-ensamble: con «Consolidate Sub "
+                                        f"Assembly Items» {len(keys)} orden(es), sin ella {len(rows)}")
+            else:
+                self.good("P7")
+        # P8
+        if plan.get("for_warehouse"):
+            self.good("P8")
+        else:
+            self.bad("P8", "I", pn, "For Warehouse vacío")
+        manufacture = sorted({_g(r, "item_code") for r in _rows(plan, "mr_items")
+                              if _g(r, "material_request_type") == "Manufacture"})
+        if manufacture:
+            self.bad("P8", "I", pn, "materias primas de tipo Manufacture: " + ", ".join(manufacture))
+        # P9
+        for row in po:
+            if _g(row, "sales_order"):
+                self.good("P9")
+            else:
+                self.bad("P9", "I", pn, f"el renglón de ensamble {_g(row, 'item_code')} no tiene pedido de venta")
+
+    def _p6(self, po, sub):
+        a, pn = self.a, self.plan_name
+        if not (a.may("BOM") and a.may("Item")):
+            self.unreadable("P6", "I", pn)
+            return
+        expected, manufacture, unreadable = set(), set(), set()
+        seen = set()
+
+        def explode(bom, depth):
+            if not bom or bom in seen or depth > 10:
+                return
+            seen.add(bom)
+            doc = a.doc("BOM", bom)
+            if doc is None:
+                unreadable.add(bom)
+                return
+            for it in _rows(doc, "items"):
+                code = _g(it, "item_code")
+                v = _value("Item", code, ["default_bom", "default_material_request_type"])
+                if v.get("default_bom"):
+                    expected.add(code)
+                    explode(v.get("default_bom"), depth + 1)
+                elif v.get("default_material_request_type") == "Manufacture":
+                    manufacture.add(code)
+
+        for row in po:
+            explode(_g(row, "bom_no"), 0)
+        if unreadable:
+            self.bad("P6", "I", ", ".join(sorted(unreadable)), NOT_READABLE)
+            return
+        self.sub_expected = expected
+        have = {_g(r, "production_item") for r in sub}
+        missing = sorted(expected - have)
+        if missing:
+            self.bad("P6", "I", pn, "cadena incompleta, sin renglón: " + ", ".join(missing))
+        if manufacture:
+            self.bad("P6", "I", pn, "sin BOM pero de tipo Manufacture: " + ", ".join(sorted(manufacture)))
+        if not missing and not manufacture:
+            self.good("P6")
+
+    # ----------------------------------------------------- confirmations ----
+    def check_confirmations(self):
+        pn = self.plan_name
+        comments = _all("Comment", filters={"reference_doctype": "Production Plan", "reference_name": pn,
+                                            "comment_type": "Comment"}, fields=["owner"])
+        production = quality = False
+        for c in comments:
+            roles = _roles(_g(c, "owner"))
+            production = production or bool(roles & PRODUCTION_ROLES)
+            quality = quality or bool(roles & QUALITY_ROLES)
+        missing = [label for label, has in (("Producción", production), ("Calidad", quality)) if not has]
+        if missing:
+            self.bad("C1", "P", pn, "falta la confirmación escrita (comentario en el plan) de " + " y ".join(missing))
+        else:
+            self.good("C1")
+
+    # ------------------------------------------------------- orders made ----
+    def check_orders_made(self):
+        a, plan, pn = self.a, self.plan, self.plan_name
+        po = _rows(plan, "po_items")
+        sub = _rows(plan, "sub_assembly_items")
+        in_house = [r for r in sub if _g(r, "type_of_manufacturing") == "In House"]
+        expected = len(po) + len(in_house)
+        if not a.may("Work Order"):
+            for cid, grade in (("W1", "S"), ("W2", "P"), ("W3", "D"), ("W4", "D"), ("W6", "D"),
+                               ("W8", "D"), ("W10", "S")):
+                self.unreadable(cid, grade, pn)
+            self._w9()
+            return
+        names = [_g(r, "name") for r in _all("Work Order", filters={"production_plan": pn, "docstatus": ["!=", 2]},
+                                             fields=["name"], order_by="creation asc")]
+        self.wo_count = len(names)
+        for n in names:
+            d = a.doc("Work Order", n)
+            if d is None:
+                self.wo_unreadable += 1
+            else:
+                self.work_orders.append(d)
+        # W1
+        if plan.get("docstatus") != 1:
+            self.bad("W1", "S", pn, "el plan sigue en borrador, falta Submit")
+        elif self.wo_count != expected:
+            self.bad("W1", "S", pn, f"{self.wo_count} órdenes de trabajo para {expected} renglones del plan")
+        else:
+            self.good("W1")
+        if self.wo_unreadable:
+            self.bad("W3", "D", pn, f"{self.wo_unreadable} órdenes de trabajo {NOT_READABLE}")
+        if self.work_orders:
+            self._w2(po)
+            self._w3(po, sub)
+            self._w4_w6_w8()
+            self._w10()
+        self._w9()
+
+    def _w2(self, po):
+        pn = self.plan_name
+        for code in sorted({_g(r, "item_code") for r in po}):
+            want = sum(_f(_g(r, "planned_qty")) for r in po if _g(r, "item_code") == code)
+            wos = [w for w in self.work_orders if w.get("production_item") == code
+                   and w.get("production_plan_item") in {_g(r, "name") for r in po}]
+            if len(wos) != 1:
+                self.bad("W2", "P", pn, f"{len(wos)} órdenes para el artículo terminado {code}, se espera una")
+            elif abs(_f(wos[0].get("qty")) - want) > 0.001:
+                self.bad("W2", "P", wos[0].name, f"cantidad {_q(wos[0].get('qty'))}, el plan pide {_q(want)}")
+            else:
+                self.good("W2")
+
+    def _w3(self, po, sub):
+        rows = {_g(r, "name"): ("po", r) for r in po}
+        rows.update({_g(r, "name"): ("sub", r) for r in sub})
+        for w in self.work_orders:
+            key = w.get("production_plan_sub_assembly_item") or w.get("production_plan_item")
+            kind, row = rows.get(key, (None, None))
+            if row is None:
+                self.bad("W3", "D", w.name, "no corresponde a ningún renglón del plan")
+                continue
+            item = _g(row, "item_code") if kind == "po" else _g(row, "production_item")
+            qty = _g(row, "planned_qty") if kind == "po" else _g(row, "qty")
+            why = []
+            if w.get("production_item") != item:
+                why.append(f"artículo {w.get('production_item')}, el renglón dice {item}")
+            if w.get("bom_no") != _g(row, "bom_no"):
+                why.append(f"BOM {w.get('bom_no') or '-'}, el renglón dice {_g(row, 'bom_no') or '-'}")
+            if abs(_f(w.get("qty")) - _f(qty)) > 0.001:
+                why.append(f"cantidad {_q(w.get('qty'))}, el renglón dice {_q(qty)}")
+            if why:
+                self.bad("W3", "D", w.name, "; ".join(why))
+            else:
+                self.good("W3")
+
+    def _settings(self):
+        """The rows of the settings table read through the document API with
+        the author's read right; None (and the reason) when not readable."""
+        try:
+            exists = frappe.db.exists("DocType", SETTINGS)
+        except Exception:
+            exists = None
+        if not exists:
+            self.settings_why = "la tabla AMB Plan Work Order Defaults no está instalada"
+            return None
+        doc = self.a.doc(SETTINGS, SETTINGS)
+        if doc is None:
+            self.settings_why = f"la tabla AMB Plan Work Order Defaults: {NOT_READABLE}"
+            return None
+        return [{f: _g(r, f) for f in ROW_FIELDS} for r in _rows(doc, "plants")]
+
+    def _w4_w6_w8(self):
+        a = self.a
+        item_ok = a.may("Item")
+        self.settings_rows = self._settings()
+        matcher = _matcher()
+        for w in self.work_orders:
+            item = w.get("production_item")
+            iv = _value("Item", item, [ITEM_PLANT_FIELD, "item_group"]) if item_ok else None
+            code = ((iv or {}).get(ITEM_PLANT_FIELD) or "").strip()
+            # W4
+            if w.get(WO_PLANT_FIELD):
+                self.good("W4")
+            elif iv is None:
+                self.bad("W4", "D", w.name, f"Production Plant AMB vacía (artículo {NOT_READABLE})", first=True)
+            else:
+                self.bad("W4", "D" if code else "S", w.name,
+                         "Production Plant AMB vacía: su número de lote tomaría el dígito de Mix"
+                         + ("" if code else f" (el artículo {item} no tiene Plant Code)"), first=True)
+            # W6
+            self._w6(w, iv, code, matcher)
+            # W8
+            self._w8(w)
+
+    def _w6(self, w, iv, code, matcher):
+        if self.settings_rows is None:
+            self.bad("W6", "D", w.name, self.settings_why)
+            return
+        if iv is None:
+            self.unreadable("W6", "D", w.name)
+            return
+        if matcher is None:
+            self.bad("W6", "D", w.name, "la app de almacén (plan_defaults) no está instalada")
+            return
+        if not code:
+            self.bad("W6", "S", w.name, f"el artículo {w.get('production_item')} no tiene Plant Code: ningún renglón aplica")
+            return
+        if iv.get("item_group") and not self.a.may("Item Group"):
+            self.unreadable("W6", "D", w.name)
+            return
+        try:
+            row, why = matcher(self.settings_rows, code, w.get("production_item"), iv.get("item_group"))
+        except Exception:
+            row, why = None, "no se pudo elegir el renglón"
+        if row is None:
+            self.bad("W6", "D", w.name, str(why))
+            return
+        wrong = []
+        skip_row = bool(int(_f(row.get("skip_material_transfer"))))
+        for field in ("source_warehouse", "wip_warehouse", "fg_warehouse"):
+            want = row.get(field)
+            if field == "wip_warehouse" and (skip_row or int(_f(w.get("skip_transfer")))):
+                continue
+            if want and w.get(field) != want:
+                wrong.append((field, f"{field} {w.get(field) or '-'}, la tabla dice {want}"))
+        if skip_row and not int(_f(w.get("skip_transfer"))):
+            wrong.append(("skip_transfer", "Skip Material Transfer apagado, la tabla lo pide"))
+        if int(_f(w.get("use_multi_level_bom"))):
+            wrong.append(("use_multi_level_bom", "Use Multi-Level BOM encendido"))
+        if not wrong:
+            self.good("W6")
+            return
+        hand = self._hand_changes(w.name, [f for f, _t in wrong])
+        texts = []
+        grade = "D"
+        for field, text in wrong:
+            h = hand.get(field) if hand is not None else None
+            if h:
+                grade = "S"
+                text += f" (cambio a mano: {field}, {h[0]}, {h[1]})"
+            texts.append(text)
+        if hand is None:
+            texts.append("historial no legible")
+        self.bad("W6", grade, w.name, "; ".join(texts))
+
+    def _hand_changes(self, wo, fields):
+        """{field: (time, role)} of the latest Version row changing each field;
+        None when the history cannot be read (no read on the Work Order)."""
+        if not self.a.may("Work Order", wo):
+            return None
+        out = {}
+        for v in _all("Version", filters={"ref_doctype": "Work Order", "docname": wo},
+                      fields=["data", "owner", "creation"], order_by="creation desc"):
+            try:
+                data = json.loads(_g(v, "data") or "{}")
+            except (TypeError, ValueError):
+                continue
+            for change in data.get("changed") or []:
+                if isinstance(change, (list, tuple)) and change and change[0] in fields and change[0] not in out:
+                    out[change[0]] = (str(_g(v, "creation") or "")[:16], role_label(_g(v, "owner")))
+        return out
+
+    def _w8(self, w):
+        if not w.get("production_plan"):
+            return
+        if self.settings_rows is None:
+            self.bad("W8", "D", w.name, self.settings_why)
+            return
+        if not self.settings_rows:
+            self.good("W8")  # with no row the plan defaults write nothing, by design
+            return
+        prefixes = {PLAN_DEFAULTS_PREFIX}
+        try:
+            prefixes.add(frappe._("Work Order plant defaults ({0}) set for {1}: {2}").split("{0}")[0])
+            prefixes.add(frappe._("Work Order plant defaults ({0}) set nothing for {1}").split("{0}")[0])
+        except Exception:
+            pass
+        found = any(any(str(_g(c, "content") or "").startswith(p) for p in prefixes if p)
+                    for c in _all("Comment", filters={"reference_doctype": "Work Order", "reference_name": w.name,
+                                                      "comment_type": "Info"}, fields=["content"]))
+        if found:
+            self.good("W8")
+        else:
+            self.bad("W8", "D", w.name, "falta el comentario Info de los valores por defecto del plan")
+
+    def _w9(self):
+        a, plan, pn = self.a, self.plan, self.plan_name
+        if plan.get("docstatus") != 1:
+            return
+        if not a.may("Material Request"):
+            self.unreadable("W9", "S", pn)
+            return
+        want = {}
+        for r in _rows(plan, "mr_items"):
+            if (_g(r, "material_request_type") or "Purchase") == "Purchase":
+                want[_g(r, "item_code")] = want.get(_g(r, "item_code"), 0.0) + _f(_g(r, "quantity"))
+        rows = _all("Material Request Item", filters={"production_plan": pn},
+                    fields=["parent", "item_code", "stock_qty", "qty"])
+        parents = sorted({_g(r, "parent") for r in rows if _g(r, "parent")})
+        submitted, drafts, hidden = [], [], 0
+        for mr in parents:
+            if not a.may("Material Request", mr):
+                hidden += 1
+                continue
+            v = _value("Material Request", mr, ["docstatus", "material_request_type"])
+            if v.get("docstatus") == 1:
+                submitted.append(mr)
+            elif v.get("docstatus") == 0:
+                drafts.append(mr)
+        got = {}
+        for r in rows:
+            if _g(r, "parent") in submitted:
+                got[_g(r, "item_code")] = got.get(_g(r, "item_code"), 0.0) + _f(_g(r, "stock_qty") or _g(r, "qty"))
+        why = []
+        if hidden:
+            why.append(f"{hidden} solicitudes de material {NOT_READABLE}")
+        if not submitted:
+            why.append("no hay solicitud de material validada"
+                       + (f" ({', '.join(drafts)} en borrador)" if drafts else ""))
+        else:
+            for code in sorted(set(want) | set(got), key=str):
+                if abs(want.get(code, 0.0) - got.get(code, 0.0)) > 0.001:
+                    why.append(f"{code}: plan {_q(want.get(code, 0.0))}, solicitud {_q(got.get(code, 0.0))}")
+        if why:
+            self.bad("W9", "S", pn, "; ".join(why))
+        else:
+            self.good("W9")
+
+    def _w10(self):
+        for w in self.work_orders:
+            if w.get("workflow_state") == SCHEDULED:
+                self.good("W10")
+            else:
+                self.bad("W10", "S", w.name, f"estado {w.get('workflow_state') or '-'}, no Scheduled")
+
+    # ------------------------------------------------------------ around ----
+    def check_around(self):
+        try:
+            installed = frappe.db.exists("DocType", LOT)
+        except Exception:
+            installed = None
+        if not installed:
+            return
+        if not self.a.may(LOT):
+            self.unreadable("X1", "I", LOT)
+            self.unreadable("X2", "I", LOT)
+            return
+        wos = [w.name for w in self.work_orders]
+        if wos:
+            lots = set()
+            for field in ("work_order_ref", "work_order", "custom_minted_from_work_order"):
+                lots.update(_g(r, "name") for r in _all(LOT, filters={field: ["in", wos]}, fields=["name"]))
+            if lots:
+                self.bad("X1", "I", self.plan_name, f"{len(lots)} registros de lote nombran estas órdenes "
+                                                    f"(en esta rama no se espera ninguno)")
+            else:
+                self.good("X1")
+        try:
+            n = frappe.db.count(LOT, {"title": ["is", "not set"], "custom_golden_number": ["is", "not set"],
+                                      "work_order_ref": ["is", "not set"], "work_order": ["is", "not set"]})
+        except Exception:
+            n = None
+        if n:
+            self.bad("X2", "I", LOT, f"{n} registros de lote en el sitio sin título, número de lote ni orden de trabajo")
+        elif n == 0:
+            self.good("X2")
+
+    # ------------------------------------------------------------ states ----
+    def _stop(self):
+        """(state reached, next step, role) — the highest state reached
+        without a gap and the first check that stops the next."""
+        so = sorted(self.demand)[0] if self.demand else self.a.name
+        steps = [
+            ("R0.1", self.passed("O1"), f"Submit del pedido {self._first_bad('O1') or so} (O1)", "Ventas"),
+            ("R0.3", self.plan is not None, "crear el plan de producción desde los pedidos (R0.3; la entrega R0.2 "
+                                            "es manual y no se revisa)", "Planeación"),
+            ("R0.3", self.state.get("ASSEMBLY") is True, "obtener el artículo terminado en el plan (R0.3)",
+             "Planeación"),
+            ("R0.3", self.passed("P1"), "que el plan nombre todos los pedidos con su cantidad (P1)", "Planeación"),
+            ("R0.3", self.passed("P2"), "poner en el renglón de ensamble la BOM por defecto, activa y validada (P2)",
+             "Planeación"),
+            ("R0.4", bool(_rows(self.plan, "sub_assembly_items")) or self.sub_expected == set(),
+             "obtener los sub-ensambles: explotar la cadena (R0.4)", "Planeación"),
+            ("R0.4", self.state.get("P5") is not False, "corregir los renglones de sub-ensamble (P5)", "Planeación"),
+            ("R0.5", bool(_rows(self.plan, "mr_items")), "obtener las materias primas del plan (R0.5)", "Planeación"),
+            ("R0.6", self.passed("C1"), "pedir las confirmaciones escritas de Producción y Calidad en el plan (C1)",
+             "Planeación"),
+            ("R0.7", self.passed("W1"), "Submit del plan y crear las órdenes de trabajo (W1)", "Planeación"),
+            ("R0.7", self.passed("W9"), "crear y validar la solicitud de material del plan (W9)", "Planeación"),
+            ("R0.8", self.passed("W2"), "revisar las órdenes: una sola orden del artículo terminado por toda la "
+                                        "cantidad (W2)", "Planeación"),
+            ("R0.8", self.passed("W3"), "revisar las órdenes contra su renglón del plan (W3)", "Planeación"),
+            ("R0.8", self.passed("W4"), "revisar las órdenes: Production Plant AMB (W4)", "Planeación"),
+            ("R0.8", self.passed("W6"), "revisar las órdenes: almacenes y opciones de la tabla de planta (W6)",
+             "Planeación"),
+            ("R0.9", self.passed("W10"), "programar las órdenes (estado Scheduled) (W10)", "Planeación"),
+        ]
+        reached = "R0.0"
+        for i, (state, ok, step, role) in enumerate(steps):
+            if not ok:
+                return reached, step, role
+            # a state is reached when the last of its gates has passed
+            if i + 1 == len(steps) or steps[i + 1][0] != state:
+                reached = state
+        return reached, "entregar a Producción (R0.10, manual)", "Planeación"
+
+    def _first_bad(self, cid):
+        for f in self.findings:
+            if f.cid == cid:
+                return f.doc
+        return None
+
+    # ------------------------------------------------------------ render ----
+    def render(self):
+        reached, step, role = self._stop()
+        subject = f"del plan {self.plan_name}" if self.plan_name else f"del pedido {self.a.name}"
+        lines = [f"Rama 0 {subject}: estado {reached} de R0.10. Siguiente paso: {step}, de {role}."]
+        shown = 0
+        left = 0
+        for grade, label in GRADES:
+            group = [f for f in self.findings if f.grade == grade]
+            group.sort(key=lambda f: (not f.first,))
+            if not group:
+                continue
+            if shown >= LIMIT:
+                left += len(group)
+                continue
+            lines.append(f"{grade} ({label}):")
+            for f in group:
+                if shown >= LIMIT:
+                    left += 1
+                    continue
+                lines.append(f.line())
+                shown += 1
+        if left:
+            lines.append(f"(lista cortada en {LIMIT} líneas; {left} líneas más no se muestran)")
+        lines.append(f"{self.ok} revisiones correctas")
+        return "\n".join(lines)
+
+
+def _matcher():
+    """The warehouse app's own row rule (``plan_defaults.match_row``), or None
+    when that app is not installed. Its rows come from the document read with
+    the author's right, never from a copy in this app."""
+    try:
+        from rnd_warehouse_management.rnd_warehouse_management.plan_defaults import match_row
+    except Exception:
+        return None
+    return match_row
