@@ -530,15 +530,27 @@ def _pre_outcome(replay: bool, route: str, called: bool, result, raised):
     return chat_guard.failure_reply(chat_guard.COMMAND_FAILED, route)
 
 
-def _post_pre_reply(channel_id: str, text: str, bot_name=None) -> None:
+def _post_pre_reply(channel_id: str, text: str, bot_name=None, audit_plain: bool = False) -> None:
     """TASKS-501 I1: a reply of the @ai pre-processor, posted as the main V1
     path posts one: through the answering Raven Bot (``bot.send_message``),
     else as a Raven Message that names that bot (a bot message with no bot
     makes Raven raise "Raven User None not found" after saving the row).
     A failed post is logged (class only) and changes nothing else: the
-    caller has already decided what happened and ends the message."""
+    caller has already decided what happened and ends the message.
+
+    TASKS-527 ``audit_plain``: ``text`` is the Branch 0 audit's PLAIN answer.
+    The bot branch posts its markdown form (``for_raven``, rendered by
+    send_message's md_to_html); the raw-insert fallback stores the same HTML
+    (md_to_html of that form) so it reads alike. Other pre-replies are
+    unchanged."""
     try:
         bot = _answering_bot(bot_name)
+        if audit_plain:
+            from raven_ai_agent.api.handlers import branch0_audit
+
+            text = branch0_audit.for_raven(text)
+            if not bot:
+                text = frappe.utils.md_to_html(text).rstrip("\n")
         if bot:
             bot.send_message(channel_id=channel_id, text=text, markdown=True)
             return
@@ -786,8 +798,8 @@ def handle_raven_message_internal(doc=None, method=None):
             if branch0_audit.target(_ai_query(plain_text)) is not None:
                 with chat_guard.chat_scope(doc.owner, doc.channel_id, typed_route(plain_text), message=doc.name):
                     _text = branch0_audit.safe_answer(_ai_query(plain_text))
-                # the answer is plain text; escaped here only, for the markdown post
-                _post_pre_reply(doc.channel_id, branch0_audit.for_raven(_text), reply_bot)
+                # the answer is plain text; its markdown form is made at the post
+                _post_pre_reply(doc.channel_id, _text, reply_bot, audit_plain=True)
                 return
 
         # ==================== PIPELINE V2 (feature-flagged) ====================
@@ -1101,6 +1113,19 @@ def handle_raven_message_internal(doc=None, method=None):
             bot_name = "workflow_orchestrator"
 
         if not query:
+            return
+
+        # TASKS-527 SF2: the Branch 0 audit for any agent handle (e.g.
+        # @sales_order_bot), answered here as the @ai route does, before the
+        # bot dispatch / SkillRouter / process_query (no provider), and posted
+        # in its markdown form by the bot that would have answered.
+        from raven_ai_agent.api.handlers import branch0_audit
+
+        if branch0_audit.target(query) is not None:
+            with chat_guard.chat_scope(doc.owner, doc.channel_id, typed_route(plain_text), bot=bot_name,
+                                       message=doc.name):
+                _text = branch0_audit.safe_answer(query)
+            _post_pre_reply(doc.channel_id, _text, bot_name, audit_plain=True)
             return
 
         user = doc.owner
