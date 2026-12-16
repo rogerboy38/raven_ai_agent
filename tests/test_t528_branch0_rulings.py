@@ -152,11 +152,12 @@ def test_c1_a_send_back_from_quality_names_no_confirmer(w):
 
 
 def test_c1_a_move_out_of_awaiting_quality_not_into_confirmed_is_no_confirmation(w):
-    """The new value is checked too: Awaiting Quality -> Awaiting Production (a state edited outside the
-    workflow's own send-back, which goes to Draft) confirms nothing."""
+    """The new value is checked too: Awaiting Quality -> Submitted (a state edited outside the workflow, which
+    passes through Confirmed) confirms nothing. (Not a move into Draft or Awaiting Production: those start a
+    round, round 2c, and would hide the check.)"""
     _order(w, SO1)
     _plan(w, docstatus=1, wf="Submitted")
-    _version(w, "2026-12-15 09:00:00", QUALITY, changed=[["workflow_state", "Awaiting Quality", "Awaiting Production"]])
+    _version(w, "2026-12-15 09:00:00", QUALITY, changed=[["workflow_state", "Awaiting Quality", "Submitted"]])
     out = _audit(f"auditar rama 0 {PLAN}")
     assert _lines(out, "C1") == [UNRECORDED] and "Calidad por" not in out
 
