@@ -35,9 +35,10 @@ could not be checked by this asker and which DocType reader to ask.
 
 C1 (Hugh's ruling, fix round 2) reads the Production Plan's workflow state
 (Draft, Awaiting Production, Awaiting Quality, Confirmed, Submitted,
-Cancelled); the confirming roles come from the workflow's own records (the
-"Workflow" Comments ``frappe.model.workflow.apply_workflow`` adds on each
-transition). With no active workflow on Production Plan, C1 is "not
+Cancelled), in the field the Workflow names (workflow_state_field); the
+confirming roles come from the workflow's own records (completed Workflow
+Action rows, else Version rows of that field, else the "Workflow" Comments
+``frappe.model.workflow.apply_workflow`` adds). With no active workflow on Production Plan, C1 is "not
 checkable" and R0.6 is not reached.
 
 W7 (Hugh's ruling, grade I): a plan-made order whose product is a component of
@@ -100,6 +101,8 @@ UNREAD_DOCTYPE = {"pedidos de venta": "Sales Order", "la tabla AMB Plan Work Ord
 UNREAD_ROLE = {"Sales Order": "Ventas", SETTINGS: "Sistemas"}
 HOLD_FIELD = "custom_qc_hold"  # Warehouse "QC Hold Warehouse" (rnd fixture), permission level 1
 HOLD_PERMLEVEL = 1
+NO_HOLD_FIELD = ("no verificable: este sitio no tiene la marca de retención en Almacén / "
+                 "not checkable: this site has no hold flag on Warehouse")
 
 # the labels of the Work Order fields W6 names (ERPNext 16.17 work_order.json)
 FIELD_LABELS = {
@@ -112,8 +115,14 @@ FIELD_LABELS = {
 
 
 def _md(text):
-    """Markdown-safe text: ``_ * ` `` escaped, so a name never turns italic."""
-    return re.sub(r"([_*`])", r"\\\1", str(text))
+    """Markdown-safe text, so no name renders as emphasis, code, a link, a
+    heading or a quote: backslash, _ * ` [ ] ( ) # > backslash-escaped, a
+    leading -, + or <digits>. escaped, and ~ written as &#126; (Frappe's
+    md_to_html keeps a backslash before ~)."""
+    out = re.sub(r"([\\_*`\[\]()#>])", r"\\\1", str(text))
+    out = re.sub(r"^(\s*)([-+])", r"\1\\\2", out)
+    out = re.sub(r"^(\s*\d+)\.", r"\1\\.", out)
+    return out.replace("~", "&#126;")
 
 # role labels, first match wins (rule 5); never a name or an id
 ROLE_LABELS = (
@@ -306,7 +315,7 @@ class Finding:
         self.cid, self.grade, self.doc, self.text, self.first = cid, grade, doc, text, first
 
     def line(self):
-        return _md(f"- {self.cid} {self.doc}: {self.text}")
+        return f"- {self.cid} {_md(self.doc)}: {_md(self.text)}"
 
 
 # ------------------------------------------------------------------ audit ----
@@ -388,12 +397,15 @@ class Audit:
         read. {name: Sales Order document}."""
         docs = {}
         self.blind_orders = []  # named orders the author may not read (no name shown, no count)
+        self.missing_orders = []  # named orders that do not exist (the name is the plan's own row)
         for so in orders:
             d = self.doc("Sales Order", so)
-            if d is None:
+            if d is not None:
+                docs[so] = d  # every own order stays, a cancelled one too (O1 "pedido cancelado")
+            elif not frappe.db.exists("Sales Order", so):
+                self.missing_orders.append(so)  # an existence check, not a read of the order
+            else:
                 self.blind_orders.append(so)
-            elif d.get("docstatus") != 2 or so == self.name:
-                docs[so] = d
         return docs
 
     def _strays(self, docs):
@@ -498,8 +510,10 @@ class _Run:
         if getattr(a, "blind_orders", None):
             for cid, grade in (("O1", "S"), ("O2", "S"), ("O3", "I"), ("O4", "I"), ("O5", "P"), ("O6", "P")):
                 self.unreadable(cid, grade, subject, "pedidos de venta")
-        elif not self.demand and self.plan_name:
+        elif not self.demand and self.plan_name and not getattr(a, "missing_orders", None):
             self.bad("O1", "S", subject, "el plan no nombra ningún pedido de venta")
+        for so in getattr(a, "missing_orders", None) or []:
+            self.bad("O1", "S", so, "el plan nombra un pedido que no existe")
         item_ok = a.may("Item")
         named = self._named_by_plans()
         groups = {}
@@ -746,19 +760,17 @@ class _Run:
     # ----------------------------------------------------- confirmations ----
     def check_confirmations(self):
         """C1: the Production Plan's workflow state (Hugh's ruling). The active
-        workflow is found as Frappe finds it (``get_workflow_name``)."""
+        workflow is the active Workflow on Production Plan (no framework cache)."""
         pn, plan = self.plan_name, self.plan
-        try:
-            from frappe.model.workflow import get_workflow_name
-
-            workflow = get_workflow_name("Production Plan")
-        except Exception:
-            workflow = None
+        # the lookup of frappe.model.workflow.get_workflow_name, made straight
+        # on the table, so no framework cache key is written (rule 1)
+        wf = _value("Workflow", {"document_type": "Production Plan", "is_active": 1}, ["name", "workflow_state_field"])
+        workflow = wf.get("name")
         if not workflow:
             self.bad("C1", "P", pn, NO_WORKFLOW)
             self.c1_step = ("instalar el flujo de confirmación del plan de producción (C1)", "Sistemas")
             return
-        field = _value("Workflow", workflow, ["workflow_state_field"]).get("workflow_state_field") or "workflow_state"
+        field = wf.get("workflow_state_field") or "workflow_state"
         state = plan.get(field) or ""
         if state in WF_DONE:
             self.good("C1")
@@ -1106,6 +1118,9 @@ class _Run:
             if not consumers or not target:
                 continue
             if level_ok is None:
+                if not self._hold_field_installed():
+                    self.bad("W7", "I", self.plan_name, NO_HOLD_FIELD)
+                    return
                 level_ok = self._hold_level_readable()
             if not (level_ok and self.a.may("Warehouse", target)):
                 self.unreadable("W7", "I", a.name, "Warehouse")
@@ -1117,6 +1132,14 @@ class _Run:
                                                 f"almacén en retención y no es el origen {src or '-'} de {b.name}")
                 else:
                     self.good("W7")
+
+    @staticmethod
+    def _hold_field_installed():
+        """The site has the hold flag on Warehouse (its meta has the field)."""
+        try:
+            return bool(frappe.get_meta("Warehouse").has_field(HOLD_FIELD))
+        except Exception:
+            return False
 
     @staticmethod
     def _hold_level_readable():
@@ -1184,7 +1207,8 @@ class _Run:
             ("R0.3", self.passed("P1"), "que el plan nombre todos los pedidos con su cantidad (P1)", "Planeación"),
             ("R0.3", self.passed("P2"), "poner en el renglón de ensamble la BOM por defecto, activa y validada (P2)",
              "Planeación"),
-            ("R0.4", bool(_rows(self.plan, "sub_assembly_items")) or self.sub_expected == set(),
+            ("R0.4", bool(_rows(self.plan, "sub_assembly_items")) or self.sub_expected == set()
+             or (_Unread("P6") if self.state.get("P6") == "U" else False),
              "obtener los sub-ensambles: explotar la cadena (R0.4)", "Planeación"),
             ("R0.4", self.state.get("P5") is not False, "corregir los renglones de sub-ensamble (P5)", "Planeación"),
             ("R0.5", bool(_rows(self.plan, "mr_items")), "obtener las materias primas del plan (R0.5)", "Planeación"),
