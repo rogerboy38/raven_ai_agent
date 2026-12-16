@@ -87,7 +87,8 @@ def test_no_article_before_a_vowel_in_any_description():
 BASE_SHA = "440737fb"
 SNAPSHOT = os.path.join(HERE, "t490_a8_base_fields.json")
 # Fields added at this round by other items (A3, A5); A8 adds layout only.
-OTHER_ITEMS = {"crm_hooks_enabled", "provider_retries"}
+# TASKS-530 adds the ai handle's reply bot (a later round, not layout).
+OTHER_ITEMS = {"crm_hooks_enabled", "provider_retries", "ai_reply_bot"}
 
 
 def _snapshot():

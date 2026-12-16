@@ -501,7 +501,43 @@ def _agent_addressed(plain_text: str) -> bool:
 # "Raven Bot iot not found", a message that reached the poster.
 _REPLY_BOT = {"iot": "iot_sensor_bot"}
 # TASKS-493 A7: the bot V1 answers a plain @ai with (``_answering_bot(None)``).
+# TASKS-530: the fallback when AI Agent Settings names no usable reply bot.
 AI_REPLY_BOT = "iot_sensor_bot"
+# TASKS-530: the set values already logged as unusable by this process
+_AI_REPLY_BOT_SKIPPED = set()
+
+
+def ai_reply_bot():
+    """TASKS-530: the one resolver of the ai handle's reply identity. The
+    Raven Bot named in AI Agent Settings (``ai_settings.ai_reply_bot_setting``)
+    when it is usable, else None: then today's names answer, unchanged.
+
+    Usable on Raven 2.8.11: the Raven Bot exists, it has its Raven User
+    (``raven_user``: ``send_message`` posts as that user), and that Raven
+    User is enabled. Raven Bot has no switch of its own; its Raven User's
+    ``enabled`` is the only one (Raven's member lists leave a disabled
+    Raven User out). A set value that is missing or disabled leaves one
+    warning line per value and process, never an error for the answer."""
+    from raven_ai_agent.api import ai_settings
+
+    name = ai_settings.ai_reply_bot_setting()
+    if not name:
+        return None
+    try:
+        user = frappe.db.get_value("Raven Bot", name, "raven_user")
+        usable = isinstance(user, str) and bool(user) and str(
+            frappe.db.get_value("Raven User", user, "enabled")) == "1"
+    except Exception:
+        usable = False
+    if usable:
+        return name
+    if name not in _AI_REPLY_BOT_SKIPPED:
+        _AI_REPLY_BOT_SKIPPED.add(name)
+        app_logger().warning(
+            f"[AI Agent] AI Agent Settings' reply bot {name} is missing or its Raven User is disabled: "
+            f"the ai handle answers as before"
+        )
+    return None
 
 
 def _answering_bot(bot_name):
@@ -628,12 +664,30 @@ def typed_route(plain_text: str) -> str:
 
 
 def addressed_bot_name(plain_text: str):
-    """TASKS-493 A7: the Raven Bot a message addressed, by its mentions only
-    (no settings read), in the order of the routing below: @ai, the named
-    bots' handles, then @ai payment / @payment and the workflow handles,
-    which take over. ``@ai`` maps to the bot V1 answers it with when no
-    content rule picks another (``_answering_bot(None)``: iot_sensor_bot).
+    """TASKS-493 A7: the Raven Bot a message addressed, by its mentions, in
+    the order of the routing below: @ai, the named bots' handles, then @ai
+    payment / @payment and the workflow handles, which take over. ``@ai``
+    maps to the bot V1 answers it with when no content rule picks another
+    (``_answering_bot(None)``: iot_sensor_bot), or, TASKS-530, to the usable
+    reply bot AI Agent Settings names (``ai_reply_bot``; read only for @ai).
     None when no mention matches."""
+    label = addressed_label(plain_text)
+    return _reply_bot_of(label, ai_reply_bot() if label == "ai" else None)
+
+
+def _reply_bot_of(label, ai_bot):
+    """The Raven Bot name of an addressed ``label``; ``ai_bot`` (TASKS-530)
+    answers for the ai handle when given."""
+    if label is None:
+        return None
+    if label == "ai":
+        return ai_bot or AI_REPLY_BOT
+    return _REPLY_BOT.get(label, label)
+
+
+def addressed_label(plain_text: str):
+    """The handle a message addressed (``addressed_bot_name``'s order): "ai"
+    for the ai handle, else the routing label of the other handle, or None."""
     label = None
     if _mentions(plain_text, "ai"):
         label = "ai"
@@ -653,11 +707,7 @@ def addressed_bot_name(plain_text: str):
         label = "payment_bot"
     elif any(_mentions(plain_text, h) for h in ("workflow", "orchestrator", "pipeline")):
         label = "workflow_orchestrator"
-    if label is None:
-        return None
-    if label == "ai":
-        return AI_REPLY_BOT
-    return _REPLY_BOT.get(label, label)
+    return label
 
 
 def _reply_settings_unreadable(channel_id: str, exc, bot_name: str = None) -> None:
@@ -781,7 +831,11 @@ def handle_raven_message_internal(doc=None, method=None):
             # the confirmation of any plan: it drops the author's plan here
             chat_guard.drop(doc.owner, doc.channel_id)
             return
-        reply_bot = addressed_bot_name(plain_text)
+        # TASKS-530: the ai handle's reply bot from AI Agent Settings (None:
+        # today's names); every reply to an ai-handle message below uses it
+        _label = addressed_label(plain_text)
+        ai_bot = ai_reply_bot() if _label == "ai" else None
+        reply_bot = _reply_bot_of(_label, ai_bot)
         # TASKS-472 E.4: on, the settings must load (strictly, before any
         # routing). If the switch or the settings cannot be read: one Error
         # Log row, the bilingual reply, and nothing else.
@@ -1146,7 +1200,7 @@ def handle_raven_message_internal(doc=None, method=None):
             with chat_guard.chat_scope(doc.owner, doc.channel_id, typed_route(plain_text), bot=bot_name,
                                        message=doc.name):
                 _text = branch0_audit.safe_answer(_typed)
-            _post_pre_reply(doc.channel_id, _text, bot_name, audit_plain=True)
+            _post_pre_reply(doc.channel_id, _text, ai_bot or bot_name, audit_plain=True)
             return
 
         user = doc.owner
@@ -1163,7 +1217,7 @@ def handle_raven_message_internal(doc=None, method=None):
         episode = contextlib.ExitStack()
         episode.enter_context(
             retry.episode(
-                progress=retry.ChatProgress(doc.channel_id, lambda: _answering_bot(bot_name))
+                progress=retry.ChatProgress(doc.channel_id, lambda: _answering_bot(ai_bot or bot_name))
             )
         )
 
@@ -1292,7 +1346,8 @@ def handle_raven_message_internal(doc=None, method=None):
 
         # Get bot for proper message sending (TASKS-473 F.5 (3): by its Raven
         # Bot name, and a bot that is missing leaves no message for the poster)
-        bot = _answering_bot(bot_name)
+        # TASKS-530: the ai handle answers as its set reply bot, whichever agent answered
+        bot = _answering_bot(ai_bot or bot_name)
 
         response_text = result.get("response") or result.get("message") or result.get("error") or "No response generated"
         link_doctype = result.get("link_doctype")
@@ -1309,7 +1364,7 @@ def handle_raven_message_internal(doc=None, method=None):
         else:
             # Fallback: create message directly - use default bot to avoid "Raven User None not found" error
             # Try to get a valid bot, fallback to sales_order_bot if not specified
-            default_bot = _REPLY_BOT.get(bot_name, bot_name) if bot_name else "iot_sensor_bot"
+            default_bot = ai_bot or (_REPLY_BOT.get(bot_name, bot_name) if bot_name else "iot_sensor_bot")
             reply_doc = frappe.get_doc({
                 "doctype": "Raven Message",
                 "channel_id": doc.channel_id,

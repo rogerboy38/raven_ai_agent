@@ -88,6 +88,22 @@ def is_enabled() -> bool:
     return _read_check("enabled")
 
 
+# TASKS-530: the default reply bot for the ai handle (a Link to Raven Bot)
+AI_REPLY_BOT_FIELD = "ai_reply_bot"
+
+
+def ai_reply_bot_setting():
+    """TASKS-530: the Raven Bot named in AI Agent Settings' "Default Reply Bot
+    (ai handle)", or None: empty, never saved, not a name, or a read that
+    fails. None means today's reply bots answer, so a failed read here never
+    stops an answer (whether the agent runs is ``is_enabled``'s business)."""
+    try:
+        value = frappe.db.get_single_value(SETTINGS_DOCTYPE, AI_REPLY_BOT_FIELD)
+    except Exception:
+        return None
+    return value if isinstance(value, str) and value.strip() else None
+
+
 def job_may_run() -> bool:
     """TASKS-473 F.2: the first thing a scheduled job of the agent asks.
 

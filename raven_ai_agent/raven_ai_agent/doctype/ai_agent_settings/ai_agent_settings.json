@@ -44,6 +44,7 @@
   "sb_raven",
   "raven_enabled",
   "raven_trigger",
+  "ai_reply_bot",
   "sb_pipeline",
   "agent_pipeline_v2_enabled",
   "pipeline_ack_enabled",
@@ -304,6 +305,13 @@
    "label": "Trigger Word"
   },
   {
+   "description": "The Raven Bot that posts the answers to the ai handle. Empty: as before (iot_sensor_bot, or the bot the request's subject picks). A bot that no longer exists, or whose Raven User is disabled, is skipped as if empty and logged once. / El Raven Bot que publica las respuestas al handle ai. Vacío: como antes (iot_sensor_bot, o el bot que elige el tema de la solicitud). Un bot que ya no existe, o cuyo Raven User está deshabilitado, se omite como si estuviera vacío y se registra una vez.",
+   "fieldname": "ai_reply_bot",
+   "fieldtype": "Link",
+   "label": "Default Reply Bot (ai handle)",
+   "options": "Raven Bot"
+  },
+  {
    "fieldname": "sb_pipeline",
    "fieldtype": "Section Break",
    "label": "Pipeline V2"
@@ -395,7 +403,7 @@
  ],
  "issingle": 1,
  "links": [],
- "modified": "2026-12-10 10:09:00.000000",
+ "modified": "2026-12-16 15:00:00.000000",
  "modified_by": "Administrator",
  "module": "Raven AI Agent",
  "name": "AI Agent Settings",
