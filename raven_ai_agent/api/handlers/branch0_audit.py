@@ -28,11 +28,30 @@ a user appears only as a role label derived from their roles. No count of
 documents the author may not read: such a DocType answers "no legible para
 ti" with no number.
 
-Not built (W5, W7 no construido): W5 "the plant fits the product" waits for
-the owner's ruling on how an item's form is read (TASKS-527 W5 report). W7
-(an order whose target is a finished-goods hold while its product feeds
-another order of the plan) waits for a ruling too: no stored field marks a
-warehouse as a finished-goods hold. Neither appears in the answer.
+A check whose read is refused is not judged: its line goes to the group
+"No legible para ti / not readable by you" (never under a grade), and it does
+not stop the state: the first line names the gates it could not check.
+
+C1 (Hugh's ruling, fix round 2) reads the Production Plan's workflow state
+(Draft, Awaiting Production, Awaiting Quality, Confirmed, Submitted,
+Cancelled); the confirming roles come from the workflow's own records (the
+"Workflow" Comments ``frappe.model.workflow.apply_workflow`` adds on each
+transition). With no active workflow on Production Plan, C1 is "not
+checkable" and R0.6 is not reached.
+
+W7 (Hugh's ruling, grade I): a plan-made order whose product is a component of
+another order of the same plan, when its target warehouse carries the hold
+flag (Warehouse ``custom_qc_hold``, a permission-level-1 field) and is not
+where the consuming order takes that component from (the consuming order's
+required-items row for it, ``source_warehouse``, else the order's own Source
+Warehouse).
+
+Not built (W5 no construido): W5 "the plant fits the product" waits for the
+owner's ruling on how an item's form is read (TASKS-527 W5 report). It does
+not appear in the answer.
+
+Text is markdown-safe: fields are named by their labels, and ``_ * ` `` in
+names are escaped (Raven renders bot replies as markdown).
 """
 
 import json
@@ -62,9 +81,34 @@ PLAN_DEFAULTS_PREFIX = "Work Order plant defaults ("
 SCHEDULED = "Scheduled"
 LOT = "Batch AMB"
 
-# W5 and W7 no construido (see the module docstring): no check, no line.
+# W5 no construido (see the module docstring): no check, no line.
 GRADES = (("D", "defecto de la app"), ("P", "hueco del procedimiento"),
           ("S", "descuido de una persona"), ("I", "información"))
+UNREADABLE_GROUP = "No legible para ti / not readable by you"
+
+# C1: the Production Plan workflow (built by the warehouse app, TASKS-528)
+WF_DONE = ("Confirmed", "Submitted")
+WF_AWAITING = {"Awaiting Production": "Producción", "Awaiting Quality": "Calidad"}
+# the Workflow Comment fallback: the state a confirmation leads into -> the awaiting state it confirmed
+WF_INTO = {"Awaiting Quality": "Awaiting Production", "Confirmed": "Awaiting Quality"}
+NO_WORKFLOW = ("no verificable: este sitio no tiene el flujo de confirmación / "
+               "not checkable: this site has no confirmation workflow")
+HOLD_FIELD = "custom_qc_hold"  # Warehouse "QC Hold Warehouse" (rnd fixture), permission level 1
+HOLD_PERMLEVEL = 1
+
+# the labels of the Work Order fields W6 names (ERPNext 16.17 work_order.json)
+FIELD_LABELS = {
+    "source_warehouse": "Source Warehouse",
+    "wip_warehouse": "Work-in-Progress Warehouse",
+    "fg_warehouse": "Target Warehouse",
+    "skip_transfer": "Skip Material Transfer",
+    "use_multi_level_bom": "Use Multi-Level BOM",
+}
+
+
+def _md(text):
+    """Markdown-safe text: ``_ * ` `` escaped, so a name never turns italic."""
+    return re.sub(r"([_*`])", r"\\\1", str(text))
 
 # role labels, first match wins (rule 5); never a name or an id
 ROLE_LABELS = (
@@ -79,8 +123,6 @@ ROLE_LABELS = (
     ("Sistemas", {"System Manager"}),
 )
 OTHER_USER = "otro usuario"
-PRODUCTION_ROLES = ROLE_LABELS[2][1]
-QUALITY_ROLES = ROLE_LABELS[3][1]
 
 P3_FIELDS = (
     ("ignore_existing_ordered_qty", "Consider Projected Qty in Calculation (RM)"),
@@ -138,7 +180,7 @@ def answer(name):
         return refused
     doctype = _exact(name)
     if doctype is None:
-        return UNKNOWN.format(name=name)
+        return UNKNOWN.format(name=_md(name))
     return Audit(doctype, name).run()
 
 
@@ -173,6 +215,14 @@ def role_label(user):
         if roles & names:
             return label
     return OTHER_USER
+
+
+def _label_of_role(role):
+    """The label of one role name (never a user), or None."""
+    for label, names in ROLE_LABELS:
+        if role in names:
+            return label
+    return None
 
 
 def _roles(user):
@@ -241,7 +291,7 @@ class Finding:
         self.cid, self.grade, self.doc, self.text, self.first = cid, grade, doc, text, first
 
     def line(self):
-        return f"- {self.cid} {self.doc}: {self.text}"
+        return _md(f"- {self.cid} {self.doc}: {self.text}")
 
 
 # ------------------------------------------------------------------ audit ----
@@ -322,9 +372,12 @@ class Audit:
         cancelled order of the same customer, finished item and delivery
         date. {name: Sales Order document}."""
         docs = {}
+        self.blind_orders = []  # named orders the author may not read (no name shown, no count)
         for so in orders:
             d = self.doc("Sales Order", so)
-            if d is not None and (d.get("docstatus") != 2 or so == self.name):
+            if d is None:
+                self.blind_orders.append(so)
+            elif d.get("docstatus") != 2 or so == self.name:
                 docs[so] = d
         keys = set()
         for so, d in docs.items():
@@ -365,6 +418,8 @@ class _Run:
         self.sub_expected = None  # P6: the items the chain should have rows for (None: not known)
         self.settings_rows = None  # W6/W8: rows of the settings table; None when not readable
         self.settings_why = ""
+        self.blind = set()  # gates passed only because they could not be read
+        self.c1_step = None  # (step, role) when C1 stops the state
 
     # -- recording --
     def bad(self, cid, grade, doc, text, first=False):
@@ -375,11 +430,24 @@ class _Run:
         self.ok += 1
         self.state.setdefault(cid, True)
 
-    def unreadable(self, cid, grade, doc):
-        self.bad(cid, grade, doc, NOT_READABLE)
+    def unreadable(self, cid, grade, doc, what=""):
+        """A check whose read is refused: not judged, filed under the
+        unreadable group (``grade`` is kept for the record only)."""
+        self.findings.append(Finding(cid, "U", doc, f"{what}: {NOT_READABLE}" if what else NOT_READABLE))
+        if self.state.get(cid) is not False:
+            self.state[cid] = "U"
+
+    def info(self, cid, doc, text):
+        """An information line about a check that passed (does not fail it)."""
+        self.findings.append(Finding(cid, "I", doc, text))
 
     def passed(self, *cids):
-        return all(self.state.get(c) is True for c in cids)
+        """True when every check passed or could not be read (not judged);
+        the unread ones are named in the first line."""
+        ok = all(self.state.get(c) in (True, "U") for c in cids)
+        if ok:
+            self.blind.update(c for c in cids if self.state.get(c) == "U")
+        return ok
 
     # -- all checks --
     def check_all(self):
@@ -395,6 +463,12 @@ class _Run:
     # ------------------------------------------------------------ orders ----
     def check_orders(self):
         a = self.a
+        subject = self.plan_name or a.name
+        if getattr(a, "blind_orders", None):
+            for cid, grade in (("O1", "S"), ("O2", "S"), ("O3", "I"), ("O4", "I"), ("O5", "P"), ("O6", "P")):
+                self.unreadable(cid, grade, subject, "pedidos de venta")
+        elif not self.demand and self.plan_name:
+            self.bad("O1", "S", subject, "el plan no nombra ningún pedido de venta")
         item_ok = a.may("Item")
         named = self._named_by_plans()
         groups = {}
@@ -500,7 +574,9 @@ class _Run:
             self.state["ASSEMBLY"] = False
         else:
             self.state["ASSEMBLY"] = True
-        if p1:
+        if getattr(a, "blind_orders", None):
+            self.unreadable("P1", "S", pn, "pedidos de venta")  # not judged on the orders it cannot read
+        elif p1:
             self.bad("P1", "S", pn, "; ".join(p1))
         else:
             self.good("P1")
@@ -589,7 +665,7 @@ class _Run:
     def _p6(self, po, sub):
         a, pn = self.a, self.plan_name
         if not (a.may("BOM") and a.may("Item")):
-            self.unreadable("P6", "I", pn)
+            self.unreadable("P6", "I", pn, "BOM")
             return
         expected, manufacture, unreadable = set(), set(), set()
         seen = set()
@@ -614,7 +690,7 @@ class _Run:
         for row in po:
             explode(_g(row, "bom_no"), 0)
         if unreadable:
-            self.bad("P6", "I", ", ".join(sorted(unreadable)), NOT_READABLE)
+            self.unreadable("P6", "I", pn, "BOM")
             return
         self.sub_expected = expected
         have = {_g(r, "production_item") for r in sub}
@@ -628,19 +704,81 @@ class _Run:
 
     # ----------------------------------------------------- confirmations ----
     def check_confirmations(self):
-        pn = self.plan_name
-        comments = _all("Comment", filters={"reference_doctype": "Production Plan", "reference_name": pn,
-                                            "comment_type": "Comment"}, fields=["owner"])
-        production = quality = False
-        for c in comments:
-            roles = _roles(_g(c, "owner"))
-            production = production or bool(roles & PRODUCTION_ROLES)
-            quality = quality or bool(roles & QUALITY_ROLES)
-        missing = [label for label, has in (("Producción", production), ("Calidad", quality)) if not has]
-        if missing:
-            self.bad("C1", "P", pn, "falta la confirmación escrita (comentario en el plan) de " + " y ".join(missing))
-        else:
+        """C1: the Production Plan's workflow state (Hugh's ruling). The active
+        workflow is found as Frappe finds it (``get_workflow_name``)."""
+        pn, plan = self.plan_name, self.plan
+        try:
+            from frappe.model.workflow import get_workflow_name
+
+            workflow = get_workflow_name("Production Plan")
+        except Exception:
+            workflow = None
+        if not workflow:
+            self.bad("C1", "P", pn, NO_WORKFLOW)
+            self.c1_step = ("instalar el flujo de confirmación del plan de producción (C1)", "Sistemas")
+            return
+        field = _value("Workflow", workflow, ["workflow_state_field"]).get("workflow_state_field") or "workflow_state"
+        state = plan.get(field) or ""
+        if state in WF_DONE:
             self.good("C1")
+            confirmed = self._confirmers(pn, field)
+            if confirmed:
+                self.info("C1", pn, "confirmado en el flujo: " + "; ".join(confirmed))
+            return
+        if state in WF_AWAITING:
+            role = WF_AWAITING[state]
+            self.bad("C1", "P", pn, f"falta la confirmación de {role}")
+            self.c1_step = (f"confirmar el plan en su flujo (C1, estado {state})", role)
+            return
+        self.bad("C1", "P", pn, f"el plan no está confirmado (estado {state or '-'})")
+        self.c1_step = ("enviar el plan a confirmación de Producción y Calidad en su flujo (C1)", "Planeación")
+
+    def _confirmers(self, pn, field="workflow_state"):
+        """"<Producción|Calidad> por <role>" for each confirmation taken, as
+        role labels, read with the read right on the plan (what its form
+        shows its reader). Frappe 16.17's own records, in this order:
+        1. Workflow Action rows (status Completed): ``workflow_state`` is the
+           state the action was taken from, ``completed_by_role`` the role it
+           was taken with (frappe/workflow/doctype/workflow_action);
+        2. else Version rows that changed the workflow state field (old value
+           = the awaiting state, owner -> role label);
+        3. else the "Workflow" Comments apply_workflow writes (content = the
+           new state, translated)."""
+        took = {}
+        for r in _all("Workflow Action", filters={"reference_doctype": "Production Plan", "reference_name": pn,
+                                                  "status": "Completed",
+                                                  "workflow_state": ["in", list(WF_AWAITING)]},
+                      fields=["workflow_state", "completed_by", "completed_by_role", "modified"],
+                      order_by="modified desc"):
+            state = _g(r, "workflow_state")
+            if state not in took:
+                took[state] = _label_of_role(_g(r, "completed_by_role")) or role_label(_g(r, "completed_by"))
+        if not took:
+            for v in _all("Version", filters={"ref_doctype": "Production Plan", "docname": pn},
+                          fields=["data", "owner", "creation"], order_by="creation desc"):
+                try:
+                    data = json.loads(_g(v, "data") or "{}")
+                except (TypeError, ValueError):
+                    continue
+                for change in data.get("changed") or []:
+                    if (isinstance(change, (list, tuple)) and len(change) > 1 and change[0] == field
+                            and change[1] in WF_AWAITING and change[1] not in took):
+                        took[change[1]] = role_label(_g(v, "owner"))
+        if not took:
+            names = {}
+            for into in WF_INTO:
+                names[into] = into
+                try:
+                    names[frappe._(into)] = into
+                except Exception:
+                    pass
+            for c in _all("Comment", filters={"reference_doctype": "Production Plan", "reference_name": pn,
+                                              "comment_type": "Workflow"},
+                          fields=["content", "owner", "creation"], order_by="creation desc"):
+                into = names.get(str(_g(c, "content") or "").strip())
+                if into and WF_INTO[into] not in took:
+                    took[WF_INTO[into]] = role_label(_g(c, "owner"))
+        return [f"{WF_AWAITING[state]} por {took[state]}" for state in WF_AWAITING if state in took]
 
     # ------------------------------------------------------- orders made ----
     def check_orders_made(self):
@@ -651,8 +789,8 @@ class _Run:
         expected = len(po) + len(in_house)
         if not a.may("Work Order"):
             for cid, grade in (("W1", "S"), ("W2", "P"), ("W3", "D"), ("W4", "D"), ("W6", "D"),
-                               ("W8", "D"), ("W10", "S")):
-                self.unreadable(cid, grade, pn)
+                               ("W7", "I"), ("W8", "D"), ("W10", "S")):
+                self.unreadable(cid, grade, pn, "Work Order")
             self._w9()
             return
         names = [_g(r, "name") for r in _all("Work Order", filters={"production_plan": pn, "docstatus": ["!=", 2]},
@@ -669,7 +807,7 @@ class _Run:
             self.bad("W1", "S", pn, "el plan sigue en borrador, falta Submit")
         elif self.wo_unreadable:
             # no count of documents the author may not read (TASKS-527 S4)
-            self.bad("W1", "S", pn, f"órdenes de trabajo: {NOT_READABLE}")
+            self.unreadable("W1", "S", pn, "Work Order")
         elif self.wo_count != expected:
             self.bad("W1", "S", pn, f"{self.wo_count} órdenes de trabajo para {expected} renglones del plan")
         else:
@@ -678,6 +816,7 @@ class _Run:
             self._w2(po)
             self._w3(po, sub)
             self._w4_w6_w8()
+            self._w7()
             self._w10()
         self._w9()
 
@@ -729,7 +868,7 @@ class _Run:
             return None
         doc = self.a.doc(SETTINGS, SETTINGS)
         if doc is None:
-            self.settings_why = f"la tabla AMB Plan Work Order Defaults: {NOT_READABLE}"
+            self.settings_why = "U"
             return None
         return [{f: _g(r, f) for f in ROW_FIELDS} for r in _rows(doc, "plants")]
 
@@ -746,7 +885,7 @@ class _Run:
             if w.get(WO_PLANT_FIELD):
                 self.good("W4")
             elif iv is None:
-                self.bad("W4", "D", w.name, f"Production Plant AMB vacía (artículo {NOT_READABLE})", first=True)
+                self.unreadable("W4", "D", w.name, "Item")
             else:
                 self.bad("W4", "D" if code else "S", w.name,
                          "Production Plant AMB vacía: su número de lote tomaría el dígito de Mix"
@@ -758,10 +897,13 @@ class _Run:
 
     def _w6(self, w, iv, code, matcher):
         if self.settings_rows is None:
-            self.bad("W6", "D", w.name, self.settings_why)
+            if self.settings_why == "U":
+                self.unreadable("W6", "D", w.name, "la tabla AMB Plan Work Order Defaults")
+            else:
+                self.bad("W6", "D", w.name, self.settings_why)
             return
         if iv is None:
-            self.unreadable("W6", "D", w.name)
+            self.unreadable("W6", "D", w.name, "Item")
             return
         if matcher is None:
             self.bad("W6", "D", w.name, "la app de almacén (plan_defaults) no está instalada")
@@ -770,7 +912,7 @@ class _Run:
             self.bad("W6", "S", w.name, f"el artículo {w.get('production_item')} no tiene Plant Code: ningún renglón aplica")
             return
         if iv.get("item_group") and not self.a.may("Item Group"):
-            self.unreadable("W6", "D", w.name)
+            self.unreadable("W6", "D", w.name, "Item Group")
             return
         try:
             row, why = matcher(self.settings_rows, code, w.get("production_item"), iv.get("item_group"))
@@ -786,7 +928,7 @@ class _Run:
             if field == "wip_warehouse" and (skip_row or int(_f(w.get("skip_transfer")))):
                 continue
             if want and w.get(field) != want:
-                wrong.append((field, f"{field} {w.get(field) or '-'}, la tabla dice {want}"))
+                wrong.append((field, f"{FIELD_LABELS[field]} {w.get(field) or '-'}, la tabla dice {want}"))
         if skip_row and not int(_f(w.get("skip_transfer"))):
             wrong.append(("skip_transfer", "Skip Material Transfer apagado, la tabla lo pide"))
         if int(_f(w.get("use_multi_level_bom"))):
@@ -801,7 +943,7 @@ class _Run:
             h = hand.get(field) if hand is not None else None
             if h:
                 grade = "S"
-                text += f" (cambio a mano: {field}, {h[0]}, {h[1]})"
+                text += f" (cambio a mano: {FIELD_LABELS.get(field, field)}, {h[0]}, {h[1]})"
             texts.append(text)
         if hand is None:
             texts.append("historial no legible")
@@ -828,7 +970,10 @@ class _Run:
         if not w.get("production_plan"):
             return
         if self.settings_rows is None:
-            self.bad("W8", "D", w.name, self.settings_why)
+            if self.settings_why == "U":
+                self.unreadable("W8", "D", w.name, "la tabla AMB Plan Work Order Defaults")
+            else:
+                self.bad("W8", "D", w.name, self.settings_why)
             return
         if not self.settings_rows:
             self.good("W8")  # with no row the plan defaults write nothing, by design
@@ -856,7 +1001,7 @@ class _Run:
         if plan.get("docstatus") != 1:
             return
         if not a.may("Material Request"):
-            self.unreadable("W9", "S", pn)
+            self.unreadable("W9", "S", pn, "Material Request")
             return
         want = {}
         for r in _rows(plan, "mr_items"):
@@ -883,7 +1028,7 @@ class _Run:
                 got[key] = got.get(key, 0.0) + _f(_g(r, "stock_qty") or _g(r, "qty"))
         why = []
         if hidden:
-            why.append(f"solicitudes de material: {NOT_READABLE}")
+            self.unreadable("W9", "S", pn, "Material Request")
         if want and not submitted:
             why.append("no hay solicitud de material validada"
                        + (f" ({', '.join(drafts)} en borrador)" if drafts else ""))
@@ -896,6 +1041,51 @@ class _Run:
             self.bad("W9", "S", pn, "; ".join(why))
         else:
             self.good("W9")
+
+    def _w7(self):
+        """W7 (grade I, Hugh's ruling): a plan-made order A whose product is a
+        component of another order B of the plan, when A's Target Warehouse
+        carries the hold flag and is not where B takes that component from:
+        B's required-items row for it (``source_warehouse``), else B's own
+        Source Warehouse. Read: the author's Warehouse read on that warehouse
+        and read access to the flag's permission level."""
+        takes = {}
+        for b in self.work_orders:
+            for r in _rows(b, "required_items"):
+                code = _g(r, "item_code")
+                if code:
+                    takes.setdefault(code, []).append((b, _g(r, "source_warehouse") or b.get("source_warehouse")))
+        level_ok = None
+        for a in self.work_orders:
+            if not a.get("production_plan"):
+                continue
+            item = a.get("production_item")
+            consumers = [(b, src) for b, src in takes.get(item, []) if b.name != a.name]
+            target = a.get("fg_warehouse")
+            if not consumers or not target:
+                continue
+            if level_ok is None:
+                level_ok = self._hold_level_readable()
+            if not (level_ok and self.a.may("Warehouse", target)):
+                self.unreadable("W7", "I", a.name, "Warehouse")
+                continue
+            hold = int(_f(_value("Warehouse", target, [HOLD_FIELD]).get(HOLD_FIELD)))
+            for b, src in consumers:
+                if hold and target != src:
+                    self.bad("W7", "I", a.name, f"su producto {item} lo consume {b.name}: el destino {target} es un "
+                                                f"almacén en retención y no es el origen {src or '-'} de {b.name}")
+                else:
+                    self.good("W7")
+
+    @staticmethod
+    def _hold_level_readable():
+        """The author may read the flag's permission level on Warehouse
+        (``Meta.get_permlevel_access``, the framework's own rule)."""
+        try:
+            levels = frappe.get_meta("Warehouse").get_permlevel_access("read", user=chat_guard._user())
+        except Exception:
+            return False
+        return isinstance(levels, (list, tuple, set)) and HOLD_PERMLEVEL in levels
 
     def _w10(self):
         for w in self.work_orders:
@@ -940,9 +1130,12 @@ class _Run:
     def _stop(self):
         """(state reached, next step, role) — the highest state reached
         without a gap and the first check that stops the next."""
-        so = sorted(self.demand)[0] if self.demand else self.a.name
+        o1 = self._first_bad("O1")
+        o1_step = (f"Submit del pedido {o1} (O1)" if o1 in self.demand
+                   else "capturar los pedidos de venta y nombrarlos en el plan (O1)")
+        c1_step, c1_role = self.c1_step or ("confirmar el plan en su flujo (C1)", "Planeación")
         steps = [
-            ("R0.1", self.passed("O1"), f"Submit del pedido {self._first_bad('O1') or so} (O1)", "Ventas"),
+            ("R0.1", self.passed("O1"), o1_step, "Ventas"),
             ("R0.3", self.plan is not None, "crear el plan de producción desde los pedidos (R0.3; la entrega R0.2 "
                                             "es manual y no se revisa)", "Planeación"),
             ("R0.3", self.state.get("ASSEMBLY") is True, "obtener el artículo terminado en el plan (R0.3)",
@@ -954,8 +1147,7 @@ class _Run:
              "obtener los sub-ensambles: explotar la cadena (R0.4)", "Planeación"),
             ("R0.4", self.state.get("P5") is not False, "corregir los renglones de sub-ensamble (P5)", "Planeación"),
             ("R0.5", bool(_rows(self.plan, "mr_items")), "obtener las materias primas del plan (R0.5)", "Planeación"),
-            ("R0.6", self.passed("C1"), "pedir las confirmaciones escritas de Producción y Calidad en el plan (C1)",
-             "Planeación"),
+            ("R0.6", self.passed("C1"), c1_step, c1_role),
             ("R0.7", self.passed("W1"), "Submit del plan y crear las órdenes de trabajo (W1)", "Planeación"),
             ("R0.7", self.passed("W9"), "crear y validar la solicitud de material del plan (W9)", "Planeación"),
             ("R0.8", self.passed("W2"), "revisar las órdenes: una sola orden del artículo terminado por toda la "
@@ -985,10 +1177,15 @@ class _Run:
     def render(self):
         reached, step, role = self._stop()
         subject = f"del plan {self.plan_name}" if self.plan_name else f"del pedido {self.a.name}"
-        lines = [f"Rama 0 {subject}: estado {reached} de R0.10. Siguiente paso: {step}, de {role}."]
+        blind = ""
+        if self.blind:
+            order = [c for c in ("O1", "P1", "P2", "P5", "C1", "W1", "W9", "W2", "W3", "W4", "W6", "W10")
+                     if c in self.blind]
+            blind = f" Sin comprobar (no legible para ti): {', '.join(order)}."
+        lines = [_md(f"Rama 0 {subject}: estado {reached} de R0.10. Siguiente paso: {step}, de {role}.{blind}")]
         shown = 0
         left = 0
-        for grade, label in GRADES:
+        for grade, label in GRADES + (("U", None),):
             group = [f for f in self.findings if f.grade == grade]
             group.sort(key=lambda f: (not f.first,))
             if not group:
@@ -996,7 +1193,7 @@ class _Run:
             if shown >= LIMIT:
                 left += len(group)
                 continue
-            lines.append(f"{grade} ({label}):")
+            lines.append(f"{grade} ({label}):" if label else f"{UNREADABLE_GROUP}:")
             for f in group:
                 if shown >= LIMIT:
                     left += 1
