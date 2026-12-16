@@ -1385,3 +1385,21 @@ def test_a_plan_naming_no_order_never_names_the_plan_as_an_order(w):
     assert _lines(out, "O1") == [f"- O1 {PLAN}: el plan no nombra ningún pedido de venta"]
     state, step, role = _state(out)
     assert state == "R0.0" and "Submit del pedido" not in step and "(O1)" in step
+
+
+def test_c1_open_workflow_actions_name_no_one(w):
+    _wf_plan(w, "Confirmed")
+    w.row("Workflow Action", reference_doctype="Production Plan", reference_name=PLAN, status="Open",
+          workflow_state="Awaiting Quality", completed_by=None, completed_by_role=None, modified="2026-12-15 11:00:00")
+    out = _audit(f"auditar rama 0 {PLAN}")
+    assert "C1" not in _ids(out)
+
+
+def test_c1_version_fallback_reads_only_the_state_field(w):
+    _wf_plan(w, "Confirmed")
+    w.row("Version", ref_doctype="Production Plan", docname=PLAN, owner=SELLER, creation="2026-12-15 11:00:00",
+          data=json.dumps({"changed": [["description", "Awaiting Quality", "otra cosa"]]}))
+    w.row("Version", ref_doctype="Production Plan", docname=PLAN, owner=QUALITY, creation="2026-12-15 10:00:00",
+          data=json.dumps({"changed": [["workflow_state", "Awaiting Quality", "Confirmed"]]}))
+    out = _audit(f"auditar rama 0 {PLAN}")
+    assert _lines(out, "C1") == [f"- C1 {PLAN}: confirmado en el flujo: Calidad por Calidad"]
