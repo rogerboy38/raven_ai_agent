@@ -48,6 +48,15 @@ where the consuming order takes that component from (the consuming order's
 required-items row for it, ``source_warehouse``, else the order's own Source
 Warehouse).
 
+TASKS-528 (Hugh's rulings on REPLY-527): a plan submitted before the
+workflow existed passes C1 with "sin confirmación registrada" (I); O2 fails
+only a template; an empty packing plan is O5 grade I; W4 is a problem only
+when both production_plant_amb and the order's own custom_plant_code are
+empty (else an I line names the field the lot number will use); no autonomy
+prefix before the first line on any route; C2 (grade P, not a gate): the
+plan's rows or switches changed after a confirmation (labels, time, role; no
+row values).
+
 Not built (W5 no construido): W5 "the plant fits the product" waits for the
 owner's ruling on how an item's form is read (TASKS-527 W5 report). It does
 not appear in the answer.
@@ -77,7 +86,8 @@ MAX_PLANS = 3
 
 SETTINGS = "AMB Plan Work Order Defaults"
 ITEM_PLANT_FIELD = "custom_plant_code1"  # Item "Plant Code" (amb_w_tds fixture)
-WO_PLANT_FIELD = "production_plant_amb"  # Work Order "Production Plant AMB" (a site custom field)
+WO_PLANT_FIELD = "production_plant_amb"
+WO_OWN_PLANT_FIELD = "custom_plant_code"  # Work Order "Plant Code" (spc and rnd fixtures)  # Work Order "Production Plant AMB" (a site custom field)
 ROW_FIELDS = ("plant_code", "production_plant", "item_group", "item_code", "source_warehouse",
               "wip_warehouse", "fg_warehouse", "skip_material_transfer")
 PLAN_DEFAULTS_PREFIX = "Work Order plant defaults ("
@@ -146,6 +156,11 @@ P3_FIELDS = (
     ("include_safety_stock", "Include Safety Stock"),
     ("reserve_stock", "Reserve Stock"),
 )
+
+# C2: the plan's tables and switches watched after a confirmation, by label
+# (ERPNext 16.17 production_plan.json; sub_assembly_items has no label there)
+C2_TABLES = {"po_items": "Assembly Items", "sub_assembly_items": "Sub Assembly Items", "mr_items": "Raw Materials"}
+C2_SWITCHES = dict(P3_FIELDS, for_warehouse="For Warehouse")
 
 
 # ------------------------------------------------------------------ entry ----
@@ -262,6 +277,15 @@ def role_label(user):
         if roles & names:
             return label
     return OTHER_USER
+
+
+def _version_data(v):
+    """A Version row's ``data`` as a dict ({} when it does not parse)."""
+    try:
+        data = json.loads(_g(v, "data") or "{}")
+    except (TypeError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
 
 
 def _label_of_role(role):
@@ -566,10 +590,9 @@ class _Run:
                     self.unreadable("O2", "S", so, "Item")
                     break
                 v = _value("Item", code, ["variant_of", "has_variants"])
+                # TASKS-528 ruling: only a template fails; a variant or a plain item passes
                 if v.get("has_variants"):
                     self.bad("O2", "S", so, f"el artículo {code} es una plantilla, no una variante")
-                elif not v.get("variant_of"):
-                    self.bad("O2", "S", so, f"el artículo {code} no es una variante")
                 else:
                     self.good("O2")
                 key = (d.get("customer"), code, str(_g(it, "delivery_date") or d.get("delivery_date") or ""))
@@ -598,7 +621,7 @@ class _Run:
         plan = _rows(d, "custom_pack_plan")
         items = _rows(d, "items")
         if not plan:
-            self.bad("O5", "P", so, "sin renglones de plan de empaque")
+            self.bad("O5", "I", so, "sin renglones de plan de empaque")  # TASKS-528 ruling: grade I
             return
         sums = {}
         for row in plan:
@@ -805,11 +828,18 @@ class _Run:
             return
         field = wf.get("workflow_state_field") or "workflow_state"
         state = plan.get(field) or ""
+        took = self._confirmations(pn, field)
+        self._c2(pn, took, field)
+        if not state and plan.get("docstatus") == 1:
+            state = "Submitted"  # submitted before the workflow existed (no state stored)
         if state in WF_DONE:
             self.good("C1")
-            confirmed = self._confirmers(pn, field)
+            confirmed = [f"{WF_AWAITING[st]} por {took[st][0]}" for st in WF_AWAITING if st in took]
             if confirmed:
                 self.info("C1", pn, "confirmado en el flujo: " + "; ".join(confirmed))
+            elif state == "Submitted":
+                # TASKS-528 ruling: a plan submitted before the workflow existed passes, with this note
+                self.info("C1", pn, "sin confirmación registrada (plan enviado antes del flujo de confirmación)")
             return
         if state in WF_AWAITING:
             role = WF_AWAITING[state]
@@ -819,15 +849,15 @@ class _Run:
         self.bad("C1", "P", pn, f"el plan no está confirmado (estado {state or '-'})")
         self.c1_step = ("enviar el plan a confirmación de Producción y Calidad en su flujo (C1)", "Planeación")
 
-    def _confirmers(self, pn, field="workflow_state"):
-        """"<Producción|Calidad> por <role>" for each confirmation taken, as
-        role labels, read with the read right on the plan (what its form
-        shows its reader). Frappe 16.17's own records, in this order:
+    def _confirmations(self, pn, field="workflow_state"):
+        """{awaiting state: (role label, time)} for each confirmation taken
+        (the newest per state), read with the read right on the plan (what
+        its form shows its reader). Frappe 16.17's own records, in order:
         1. Workflow Action rows (status Completed): ``workflow_state`` is the
            state the action was taken from, ``completed_by_role`` the role it
-           was taken with (frappe/workflow/doctype/workflow_action);
+           was taken with, ``modified`` when (frappe/workflow/doctype/workflow_action);
         2. else Version rows that changed the workflow state field (old value
-           = the awaiting state, owner -> role label);
+           = the awaiting state, owner -> role label, creation);
         3. else the "Workflow" Comments apply_workflow writes (content = the
            new state, translated)."""
         took = {}
@@ -838,18 +868,15 @@ class _Run:
                       order_by="modified desc"):
             state = _g(r, "workflow_state")
             if state not in took:
-                took[state] = _label_of_role(_g(r, "completed_by_role")) or role_label(_g(r, "completed_by"))
+                took[state] = (_label_of_role(_g(r, "completed_by_role")) or role_label(_g(r, "completed_by")),
+                               str(_g(r, "modified") or ""))
         if not took:
             for v in _all("Version", filters={"ref_doctype": "Production Plan", "docname": pn},
                           fields=["data", "owner", "creation"], order_by="creation desc"):
-                try:
-                    data = json.loads(_g(v, "data") or "{}")
-                except (TypeError, ValueError):
-                    continue
-                for change in data.get("changed") or []:
+                for change in _version_data(v).get("changed") or []:
                     if (isinstance(change, (list, tuple)) and len(change) > 1 and change[0] == field
                             and change[1] in WF_AWAITING and change[1] not in took):
-                        took[change[1]] = role_label(_g(v, "owner"))
+                        took[change[1]] = (role_label(_g(v, "owner")), str(_g(v, "creation") or ""))
         if not took:
             names = {}
             for into in WF_INTO:
@@ -863,8 +890,46 @@ class _Run:
                           fields=["content", "owner", "creation"], order_by="creation desc"):
                 into = names.get(str(_g(c, "content") or "").strip())
                 if into and WF_INTO[into] not in took:
-                    took[WF_INTO[into]] = role_label(_g(c, "owner"))
-        return [f"{WF_AWAITING[state]} por {took[state]}" for state in WF_AWAITING if state in took]
+                    took[WF_INTO[into]] = (role_label(_g(c, "owner")), str(_g(c, "creation") or ""))
+        return took
+
+    def _c2(self, pn, took, field):
+        """C2 (grade P, not a gate): the plan's rows (Assembly Items, Sub
+        Assembly Items, Raw Materials) or its switches changed after the first
+        confirmation of the current round was given. From the plan's Version
+        rows created after that time, read under the read right on the plan
+        as C1 is: the labels changed, the time and the role label; never a
+        row value. With no workflow, C2 is not reached (says nothing)."""
+        times = sorted((t, st) for st, (_r, t) in took.items() if t)
+        if not times:
+            self.good("C2")
+            return
+        since, first = times[0]
+        lines = []
+        for v in _all("Version", filters={"ref_doctype": "Production Plan", "docname": pn},
+                      fields=["data", "owner", "creation"], order_by="creation asc"):
+            when = str(_g(v, "creation") or "")
+            if not when or when <= since:
+                continue
+            data = _version_data(v)
+            labels = []
+            for change in data.get("changed") or []:
+                if isinstance(change, (list, tuple)) and change and change[0] in C2_SWITCHES and change[0] != field:
+                    labels.append(C2_SWITCHES[change[0]])
+            for key in ("added", "removed", "row_changed"):
+                for change in data.get(key) or []:
+                    if isinstance(change, (list, tuple)) and change and change[0] in C2_TABLES:
+                        labels.append(C2_TABLES[change[0]])
+            order = list(C2_SWITCHES.values()) + list(C2_TABLES.values())
+            labels = sorted(set(labels), key=order.index)
+            if labels:
+                lines.append(f"{', '.join(labels)} cambiado el {when[:16]} por {role_label(_g(v, 'owner'))}, después "
+                             f"de la confirmación de {WF_AWAITING[first]} ({since[:16]})")
+        if lines:
+            for text in lines:
+                self.bad("C2", "P", pn, text)
+        else:
+            self.good("C2")
 
     # ------------------------------------------------------- orders made ----
     def check_orders_made(self):
@@ -967,9 +1032,16 @@ class _Run:
             item = w.get("production_item")
             iv = _value("Item", item, [ITEM_PLANT_FIELD, "item_group"]) if item_ok else None
             code = ((iv or {}).get(ITEM_PLANT_FIELD) or "").strip()
-            # W4
+            # W4 (TASKS-528 ruling): a problem only when the site-made plant field
+            # AND the order's own Plant Code are both empty; the lot minter
+            # (batch_amb.get_plant_code_for_batch) falls back to the latter
+            own = str(w.get(WO_OWN_PLANT_FIELD) or "").strip()
             if w.get(WO_PLANT_FIELD):
                 self.good("W4")
+            elif own:
+                self.good("W4")
+                self.info("W4", w.name, f"Production Plant AMB vacía: el número de lote usará el Plant Code de la "
+                                        f"orden ({WO_OWN_PLANT_FIELD}): {own}")
             elif iv is None:
                 self.unreadable("W4", "D", w.name, "Item")
             else:

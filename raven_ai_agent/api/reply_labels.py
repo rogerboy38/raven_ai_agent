@@ -29,6 +29,8 @@ def autonomy(result: dict) -> int:
 
 
 def prefix(result: dict) -> str:
+    if (result or {}).get("branch0_audit") is True:
+        return ""  # TASKS-528 point 12: the Branch 0 audit's first line comes first, on every route
     conf = "[CONFIDENCE: HIGH] " if (result or {}).get("exact") is True else ""
     return f"{conf}[AUTONOMY: LEVEL {autonomy(result)}]\n\n"
 
