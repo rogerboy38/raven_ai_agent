@@ -164,6 +164,26 @@ C2_SWITCHES = dict(P3_FIELDS, for_warehouse="For Warehouse", include_non_stock_i
                    include_subcontracted_items="Include Subcontracted Items",
                    combine_items="Consolidate Sales Order Items", combine_sub_items="Consolidate Sub Assembly Items",
                    sub_assembly_warehouse="Sub Assembly Warehouse")
+
+
+def _watched():
+    """TASKS-532 (ruling 73): the rows and switches C2 watches, as label
+    maps (fields, tables). ONE definition with the warehouse app: its
+    ``pp_workflow.WATCHED_FIELDS`` / ``WATCHED_TABLES`` (the set its reset to
+    Draft uses) when that app is importable, else this app's copy
+    (``C2_SWITCHES`` / ``C2_TABLES``); tests/test_t532_watched_drift.py
+    fails when the copy and the warehouse constants differ."""
+    try:
+        from rnd_warehouse_management.rnd_warehouse_management import pp_workflow
+
+        fields, tables = pp_workflow.WATCHED_FIELDS, pp_workflow.WATCHED_TABLES
+        if isinstance(fields, dict) and isinstance(tables, dict):
+            return fields, tables
+    except Exception:
+        pass
+    return C2_SWITCHES, C2_TABLES
+
+
 NO_HISTORY = ("no verificable: el plan de producción no guarda historial de cambios / "
               "not checkable: the production plan keeps no change history")
 UNRECORDED = "confirmación sin registro en el flujo"
@@ -970,6 +990,7 @@ class _Run:
             self.bad("C2", "P", pn, NO_HISTORY)
             return
         since, first = times[0]
+        switches, tables = _watched()  # TASKS-532: the warehouse app's definition when it is installed
         lines = []
         for v in _all("Version", filters={"ref_doctype": "Production Plan", "docname": pn},
                       fields=["data", "owner", "creation"], order_by="creation asc"):
@@ -979,13 +1000,13 @@ class _Run:
             data = _version_data(v)
             labels = []
             for change in data.get("changed") or []:
-                if isinstance(change, (list, tuple)) and change and change[0] in C2_SWITCHES and change[0] != field:
-                    labels.append(C2_SWITCHES[change[0]])
+                if isinstance(change, (list, tuple)) and change and change[0] in switches and change[0] != field:
+                    labels.append(switches[change[0]])
             for key in ("added", "removed", "row_changed"):
                 for change in data.get(key) or []:
-                    if isinstance(change, (list, tuple)) and change and change[0] in C2_TABLES:
-                        labels.append(C2_TABLES[change[0]])
-            order = list(C2_SWITCHES.values()) + list(C2_TABLES.values())
+                    if isinstance(change, (list, tuple)) and change and change[0] in tables:
+                        labels.append(tables[change[0]])
+            order = list(switches.values()) + list(tables.values())
             labels = sorted(set(labels), key=order.index)
             if labels:
                 lines.append(f"{', '.join(labels)} cambiado el {when[:16]} por {role_label(_g(v, 'owner'))}, después "
