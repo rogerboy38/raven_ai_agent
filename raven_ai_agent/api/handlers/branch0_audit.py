@@ -52,8 +52,9 @@ Not built (W5 no construido): W5 "the plant fits the product" waits for the
 owner's ruling on how an item's form is read (TASKS-527 W5 report). It does
 not appear in the answer.
 
-Text is markdown-safe: fields are named by their labels, and ``_ * ` `` in
-names are escaped (Raven renders bot replies as markdown).
+The answer is PLAIN text (fields named by their labels). Only the chat post,
+which Raven renders as markdown, goes through ``for_raven``: names escaped and
+blank lines so the findings render as a list. API callers get the plain text.
 """
 
 import json
@@ -187,6 +188,38 @@ def safe_answer(text):
         return FAILED
 
 
+def _heading_lines():
+    return {f"{grade} ({label}):" for grade, label in GRADES} | {f"{UNREADABLE_GROUP}:"}
+
+
+def for_raven(text):
+    """The plain answer made ready for a Raven post with markdown rendering
+    (``send_message(markdown=True)`` -> ``frappe.utils.md_to_html``): names
+    escaped line by line (a finding keeps its list dash), the fixed group
+    headings kept as they are, and a blank line after the first line and
+    around each heading so the findings render as a list. API callers get
+    the plain text."""
+    heads = _heading_lines()
+    out = []
+    for line in str(text).split("\n"):
+        if line in heads:
+            out += ["", line, ""]
+        elif line.startswith("- "):
+            out.append("- " + _md(line[2:]))
+        elif line == "":
+            out.append("")
+        else:
+            if out and out[-1] != "":
+                out.append("")  # a paragraph after a list (the cut notice, the count) or a second block
+            out.append(_md(line))
+            if len(out) == 1 or line.startswith("Rama 0 "):
+                out.append("")
+    text = "\n".join(out)
+    while "\n\n\n" in text:
+        text = text.replace("\n\n\n", "\n\n")
+    return text.strip("\n")
+
+
 def answer(name):
     """The audit of ``name`` (a Sales Order or a Production Plan), as text."""
     refused = _who_may_ask()
@@ -194,7 +227,7 @@ def answer(name):
         return refused
     doctype = _exact(name)
     if doctype is None:
-        return UNKNOWN.format(name=_md(name))
+        return UNKNOWN.format(name=name)
     return Audit(doctype, name).run()
 
 
@@ -315,7 +348,7 @@ class Finding:
         self.cid, self.grade, self.doc, self.text, self.first = cid, grade, doc, text, first
 
     def line(self):
-        return f"- {self.cid} {_md(self.doc)}: {_md(self.text)}"
+        return f"- {self.cid} {self.doc}: {self.text}"
 
 
 # ------------------------------------------------------------------ audit ----
@@ -1195,11 +1228,18 @@ class _Run:
         """(state reached, next step, role) — the highest state reached
         without a gap and the first check that stops the next."""
         o1 = self._first_bad("O1")
-        o1_step = (f"Submit del pedido {o1} (O1)" if o1 in self.demand
-                   else "capturar los pedidos de venta y nombrarlos en el plan (O1)")
+        if o1 in self.demand and self.demand[o1].get("docstatus") == 2:
+            # a cancelled order cannot be submitted: amend it (Sales) or take it out of the plan
+            o1_step, o1_role = f"enmendar el pedido {o1} o quitarlo del plan (O1)", "Ventas"
+        elif o1 in self.demand:
+            o1_step, o1_role = f"Submit del pedido {o1} (O1)", "Ventas"
+        elif o1 in (getattr(self.a, "missing_orders", None) or []):
+            o1_step, o1_role = f"quitar del plan el pedido {o1}, que no existe (O1)", "Planeación"
+        else:
+            o1_step, o1_role = "capturar los pedidos de venta y nombrarlos en el plan (O1)", "Ventas"
         c1_step, c1_role = self.c1_step or ("confirmar el plan en su flujo (C1)", "Planeación")
         steps = [
-            ("R0.1", self.passed("O1"), o1_step, "Ventas"),
+            ("R0.1", self.passed("O1"), o1_step, o1_role),
             ("R0.3", self.plan is not None, "crear el plan de producción desde los pedidos (R0.3; la entrega R0.2 "
                                             "es manual y no se revisa)", "Planeación"),
             ("R0.3", self.state.get("ASSEMBLY") is True, "obtener el artículo terminado en el plan (R0.3)",
@@ -1246,7 +1286,7 @@ class _Run:
     def render(self):
         reached, step, role = self._stop()
         subject = f"del plan {self.plan_name}" if self.plan_name else f"del pedido {self.a.name}"
-        lines = [_md(f"Rama 0 {subject}: estado {reached} de R0.10. Siguiente paso: {step}, de {role}.")]
+        lines = [f"Rama 0 {subject}: estado {reached} de R0.10. Siguiente paso: {step}, de {role}."]
         shown = 0
         left = 0
         for grade, label in GRADES + (("U", None),):

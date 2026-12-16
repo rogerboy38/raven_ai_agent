@@ -786,7 +786,8 @@ def handle_raven_message_internal(doc=None, method=None):
             if branch0_audit.target(_ai_query(plain_text)) is not None:
                 with chat_guard.chat_scope(doc.owner, doc.channel_id, typed_route(plain_text), message=doc.name):
                     _text = branch0_audit.safe_answer(_ai_query(plain_text))
-                _post_pre_reply(doc.channel_id, _text, reply_bot)
+                # the answer is plain text; escaped here only, for the markdown post
+                _post_pre_reply(doc.channel_id, branch0_audit.for_raven(_text), reply_bot)
                 return
 
         # ==================== PIPELINE V2 (feature-flagged) ====================
