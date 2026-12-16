@@ -199,6 +199,56 @@ def test_c1_a_reset_by_sql_on_the_comment_path_too(w):
     assert "por Producción" not in out and "C2" not in _ids(out)
 
 
+def test_c1_c2_the_site_sequence_after_a_reset_with_no_record(w):
+    """Round 2d, the real-site run: round 1 Production confirmed -> SQL reset to Draft (no record) -> a Planner
+    edit in Draft -> request -> a new Production confirmation -> an edit. Only the last edit is a C2 line, against
+    the NEW confirmation time."""
+    _order(w, SO1)
+    _plan(w, wf="Awaiting Quality")
+    _move(w, "2026-12-15 08:50:00", PLANNER, "Draft", "Awaiting Production")
+    _move(w, "2026-12-15 09:00:00", PRODUCER, "Awaiting Production", "Awaiting Quality")
+    w.docs[("Production Plan", PLAN)].update(workflow_state="Draft", amb_production_confirmed_by="")  # SQL reset
+    _version(w, "2026-12-16 08:00:00", PLANNER, removed=[["po_items", {"idx": 1}]])  # edit in Draft
+    out = _audit(f"auditar rama 0 {PLAN}")
+    assert "C2" not in _ids(out) and "Producción por" not in out
+    assert _lines(out, "C1") == [f"- C1 {PLAN}: el plan no está confirmado (estado Draft)"]
+
+    _move(w, "2026-12-16 08:10:00", PLANNER, "Draft", "Awaiting Production")  # the new request
+    w.docs[("Production Plan", PLAN)]["workflow_state"] = "Awaiting Production"
+    out = _audit(f"auditar rama 0 {PLAN}")
+    assert "C2" not in _ids(out) and _lines(out, "C1") == [f"- C1 {PLAN}: falta la confirmación de Producción"]
+
+    _move(w, "2026-12-16 09:00:00", PRODUCER, "Awaiting Production", "Awaiting Quality")  # new confirmation
+    w.docs[("Production Plan", PLAN)].update(workflow_state="Awaiting Quality", amb_production_confirmed_by=PRODUCER)
+    out = _audit(f"auditar rama 0 {PLAN}")
+    assert "C2" not in _ids(out) and _lines(out, "C1") == [f"- C1 {PLAN}: falta la confirmación de Calidad"]
+
+    _version(w, "2026-12-16 09:30:00", PLANNER, changed=[["for_warehouse", "a", "b"]])
+    assert _lines(_audit(f"auditar rama 0 {PLAN}"), "C2") == [
+        f"- C2 {PLAN}: For Warehouse cambiado el 2026-12-16 09:30 por Planeación, después de la confirmación de "
+        f"Producción (2026-12-16 09:00)"]
+
+
+@pytest.mark.parametrize("state", ["Draft", "Awaiting Production"])
+def test_c1_c2_no_current_confirmation_while_draft_or_awaiting_production(w, state):
+    """A reset with no record of any kind: the records say Confirmed, the plan says otherwise."""
+    _confirmed(w, state)
+    w.docs[("Production Plan", PLAN)]["amb_production_confirmed_by"] = PRODUCER  # even a stale confirmer field
+    _version(w, "2026-12-16 08:00:00", PLANNER, changed=[["reserve_stock", 0, 1]])
+    out = _audit(f"auditar rama 0 {PLAN}")
+    assert "C2" not in _ids(out) and " por " not in "".join(_lines(out, "C1"))
+
+
+def test_c1_awaiting_quality_keeps_production_drops_quality(w):
+    """Production's confirmation is carried by Awaiting Quality; Quality's is not."""
+    _confirmed(w, "Awaiting Quality")  # records say Confirmed; the plan sits in Awaiting Quality (no record)
+    _version(w, "2026-12-16 08:00:00", PLANNER, changed=[["reserve_stock", 0, 1]])
+    out = _audit(f"auditar rama 0 {PLAN}")
+    assert _lines(out, "C1") == [f"- C1 {PLAN}: falta la confirmación de Calidad"]
+    assert _lines(out, "C2") == [f"- C2 {PLAN}: Reserve Stock cambiado el 2026-12-16 08:00 por Planeación, después "
+                                 f"de la confirmación de Producción (2026-12-15 09:00)"]
+
+
 def test_c1_spanish_comment_names_are_read_as_transitions(w):
     """A07 (the reader's Y2): the Spanish next-state names, and "Draft" untranslated, are transitions: a send-back
     in comments starts a new round, and the round's Spanish confirmations name their roles."""

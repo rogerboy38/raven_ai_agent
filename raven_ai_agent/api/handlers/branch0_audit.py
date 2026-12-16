@@ -175,6 +175,9 @@ WF_COMMENT_NAMES = {"Draft": "Draft", "Borrador": "Draft", "Awaiting Production"
 # the forward transitions that ARE confirmations: (from, to) -> the awaiting state confirmed
 WF_FORWARD = {("Awaiting Production", "Awaiting Quality"): "Awaiting Production",
               ("Awaiting Quality", "Confirmed"): "Awaiting Quality"}
+# the states that still carry each confirmation (TASKS-528 round 2d)
+WF_CARRIES = {"Awaiting Production": ("Awaiting Quality", "Confirmed", "Submitted"),
+              "Awaiting Quality": ("Confirmed", "Submitted")}
 CONFIRMER_FIELD = "amb_production_confirmed_by"  # warehouse app: the Production confirmer, emptied on send-back
 
 
@@ -913,7 +916,10 @@ class _Run:
         warehouse app's enable resets waiting plans to Draft by SQL, which
         leaves no record, so only the new request marks the round). The
         workflow has no other way into Awaiting Production, so for comments
-        (which name only the next state) any move into it counts. Sources, in order:
+        (which name only the next state) any move into it counts. On top, a
+        confirmation counts only while the plan's current state still carries
+        it (Production: Awaiting Quality, Confirmed, Submitted; Quality:
+        Confirmed, Submitted), so a reset with no record drops it. Sources, in order:
         1. Version rows of the state field (old and new value both checked);
         2. else the "Workflow" Comments apply_workflow writes (content = the
            next state, translated in the actor's language);
@@ -943,7 +949,11 @@ class _Run:
                     took[confirmed] = (role_label(owner), when)  # the newest of the round wins
         if "Awaiting Production" not in took and self.plan is not None and self.plan.get(CONFIRMER_FIELD):
             took["Awaiting Production"] = (role_label(self.plan.get(CONFIRMER_FIELD)), "")
-        return took
+        # a confirmation is current only while the plan's state still carries it: any reset that left no record
+        # (the warehouse enable's SQL reset to Draft) leaves the plan in Draft or Awaiting Production
+        plan = self.plan if self.plan is not None else {}
+        now = plan.get(field) or ("Submitted" if plan.get("docstatus") == 1 else "")
+        return {st: v for st, v in took.items() if now in WF_CARRIES[st]}
 
     def _c2(self, pn, took, field):
         """C2 (grade P, not a gate): the plan's rows (Assembly Items, Sub
