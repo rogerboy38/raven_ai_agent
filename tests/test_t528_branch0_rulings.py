@@ -355,6 +355,16 @@ def test_the_prefix_stays_for_other_workflow_results():
         "[AUTONOMY: LEVEL 1]")
 
 
+@pytest.mark.parametrize("result", [{"success": True, "message": "Rama 0 del plan, texto de otro handler"},
+                                    {"success": True, "message": "ok", "branch0_audit": "yes"},
+                                    {"success": True, "message": "ok", "branch0_audit": 1}])
+def test_only_the_audit_mark_itself_drops_the_prefix(result):
+    """The reader's M09 (a success whose text looks like the audit) and M08 (a truthy mark that is not True)."""
+    from raven_ai_agent.api import reply_labels
+
+    assert reply_labels.prefix(result).startswith("[AUTONOMY: LEVEL")
+
+
 # ------------------------------------------------------------ C2 ----
 
 def test_c2_rows_changed_after_a_confirmation_labels_time_role_no_values(w):
