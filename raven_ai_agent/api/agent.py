@@ -517,7 +517,8 @@ def ai_reply_bot():
     User is enabled. Raven Bot has no switch of its own; its Raven User's
     ``enabled`` is the only one (Raven's member lists leave a disabled
     Raven User out). A set value that is missing or disabled leaves one
-    warning line per value and process, never an error for the answer."""
+    log line (error level) per value and process, never an error for the
+    answer."""
     from raven_ai_agent.api import ai_settings
 
     name = ai_settings.ai_reply_bot_setting()
@@ -533,7 +534,9 @@ def ai_reply_bot():
         return name
     if name not in _AI_REPLY_BOT_SKIPPED:
         _AI_REPLY_BOT_SKIPPED.add(name)
-        app_logger().warning(
+        # error level: Frappe's app loggers write ERROR and above outside the
+        # dev server (frappe/utils/logger.py), and this line must be written
+        app_logger().error(
             f"[AI Agent] AI Agent Settings' reply bot {name} is missing or its Raven User is disabled: "
             f"the ai handle answers as before"
         )
@@ -832,9 +835,10 @@ def handle_raven_message_internal(doc=None, method=None):
             chat_guard.drop(doc.owner, doc.channel_id)
             return
         # TASKS-530: the ai handle's reply bot from AI Agent Settings (None:
-        # today's names); every reply to an ai-handle message below uses it
+        # today's names); every reply to an ai-handle message below uses it.
+        # Read only after the Enabled gate (off: no read, no log line).
         _label = addressed_label(plain_text)
-        ai_bot = ai_reply_bot() if _label == "ai" else None
+        ai_bot = None
         reply_bot = _reply_bot_of(_label, ai_bot)
         # TASKS-472 E.4: on, the settings must load (strictly, before any
         # routing). If the switch or the settings cannot be read: one Error
@@ -843,6 +847,9 @@ def handle_raven_message_internal(doc=None, method=None):
         try:
             if not ai_settings.is_enabled():
                 return
+            if _label == "ai":
+                ai_bot = ai_reply_bot()
+                reply_bot = _reply_bot_of(_label, ai_bot)
             # TASKS-475e ruling 1: right after the Enabled gate, the message's
             # author (doc.owner) must hold AI Agent User or System Manager.
             # Without it: one bilingual "no access" reply, nothing else.

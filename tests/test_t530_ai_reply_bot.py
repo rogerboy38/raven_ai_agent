@@ -42,6 +42,7 @@ class Site:
         self.sent = []  # (bot, kwargs)
         self.inserted = []  # raw Raven Message inserts: their "bot"
         self.warnings = []
+        self.errors = []
         self.reads = []
         self.bots = {}
         for b in BOTS:
@@ -84,7 +85,7 @@ class Site:
             name if dt == "Raven Bot" and name in self.existing else None)
         log = MagicMock()
         log.warning.side_effect = lambda m, *a, **k: self.warnings.append(m)
-        log.error.side_effect = lambda m, *a, **k: self.warnings.append("ERROR " + m)
+        log.error.side_effect = lambda m, *a, **k: self.errors.append(m)
         monkeypatch.setattr(agent, "app_logger", lambda: log)
         monkeypatch.setattr(agent, "_AI_REPLY_BOT_SKIPPED", set(), raising=False)
         monkeypatch.setattr(agent, "publish_message_created_event", lambda *a, **k: None)
@@ -310,7 +311,8 @@ def test_unusable_setting_falls_back_to_today_with_one_log_line(site, monkeypatc
     for _ in range(3):  # three messages, one process
         _run(site, monkeypatch, "@ai what is preventive maintenance", {})
     assert site.senders() == ["iot_sensor_bot"] * 3
-    lines = [w for w in site.warnings if "reply bot" in w]
+    assert not [w for w in site.warnings if "reply bot" in w]  # ERROR level: written outside the dev server
+    lines = [e for e in site.errors if "reply bot" in e]
     assert lines == [f"[AI Agent] AI Agent Settings' reply bot {CHOSEN} is missing or its Raven User is disabled: "
                      f"the ai handle answers as before"]
     assert site.w.local.message_log == []  # no red "not found" for the poster
@@ -326,7 +328,7 @@ def test_an_unreadable_setting_is_today_and_never_fails_the_answer(site, monkeyp
 def test_a_value_that_is_not_a_name_is_empty(site, monkeypatch, value):
     site.setting = value
     _run(site, monkeypatch, "@ai what is preventive maintenance", {})
-    assert site.senders() == ["iot_sensor_bot"] and not [w for w in site.warnings if "reply bot" in w]
+    assert site.senders() == ["iot_sensor_bot"] and not [e for e in site.errors + site.warnings if "reply bot" in e]
 
 
 def test_a_new_value_that_is_unusable_logs_once_again(site, monkeypatch):
@@ -335,7 +337,7 @@ def test_a_new_value_that_is_unusable_logs_once_again(site, monkeypatch):
     site.setting = "gone_bot_two"
     _run(site, monkeypatch, "@ai hi", {})
     _run(site, monkeypatch, "@ai hi", {})
-    assert len([w for w in site.warnings if "reply bot" in w]) == 2
+    assert len([e for e in site.errors if "reply bot" in e]) == 2
 
 
 # ------------------------------------------------------------ other handles ----
@@ -412,4 +414,55 @@ def test_resolver_is_the_one_place_that_reads_the_setting():
 
     src = inspect.getsource(agent)
     assert src.count("ai_reply_bot_setting(") == 1
-    assert src.count("ai_reply_bot() if ") == 2  # addressed_bot_name and the hook, for the ai handle only
+    assert src.count("ai_reply_bot() if label == \"ai\"") == 1  # addressed_bot_name, for the ai handle only
+    assert src.count("ai_bot = ai_reply_bot()") == 1  # the hook, after the Enabled gate
+
+
+# ------------------------------------------------------------ fix round ----
+
+def test_the_agent_switched_off_reads_no_setting_and_logs_nothing(site, monkeypatch):
+    """S1: the resolver runs after the Enabled gate."""
+    from raven_ai_agent.api import ai_settings
+
+    site.setting = "gone_bot_one"  # would log if read
+    _hook(site, monkeypatch, "@ai what is preventive maintenance")
+    site.sent.clear()
+    site.reads.clear()
+    monkeypatch.setattr(ai_settings, "is_enabled", lambda *a, **k: False)
+    from raven_ai_agent.api import agent
+
+    monkeypatch.setattr(agent, "_AI_REPLY_BOT_SKIPPED", set())
+    site.errors.clear()
+    doc = MagicMock()
+    doc.is_bot_message = 0
+    doc.text = "<p>@ai hello</p>"
+    doc.name, doc.channel_id, doc.owner = "MSG-531", "CH-530", AUTHOR
+    agent.handle_raven_message_internal(doc, "after_insert")
+    assert ("Singles", "AI Agent Settings", "ai_reply_bot") not in site.reads
+    assert site.errors == [] and site.sent == []
+
+
+@pytest.mark.parametrize("setting", [None, CHOSEN])
+def test_the_pre_processor_nothing_done_reply_comes_from_the_ai_reply_bot(site, monkeypatch, setting):
+    """S2 (the reader's T11): "@ai confirm" takes a pre:coa plan whose skill is not called."""
+    from raven_ai_agent.api import chat_guard
+
+    site.setting = setting
+
+    def take(user, channel, route, keep_other=False):
+        return {"canonical": "validate coa COA-26-0001", "bot": None} if route == "pre:coa" else None
+
+    monkeypatch.setattr(chat_guard, "take", take)
+    _hook(site, monkeypatch, "@ai confirm")
+    assert [(b, kw["text"]) for b, kw in site.sent] == [(setting or "iot_sensor_bot", chat_guard.NOTHING_DONE)]
+
+
+def test_the_unusable_line_is_logged_at_error_level_on_the_app_logger(site, monkeypatch):
+    """D1: Frappe's app loggers write ERROR and above outside the dev server; the line goes out with .error."""
+    site.setting = "gone_bot_one"
+    from raven_ai_agent.api import agent
+
+    assert agent.ai_reply_bot() is None
+    assert site.errors == ["[AI Agent] AI Agent Settings' reply bot gone_bot_one is missing or its Raven User is "
+                           "disabled: the ai handle answers as before"]
+    assert site.warnings == []
