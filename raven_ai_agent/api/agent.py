@@ -419,13 +419,22 @@ def _ai_query(plain_text: str) -> str:
 
 
 def _typed_query(plain_text: str) -> str:
-    """TASKS-527 5b: the text as the author typed it (case kept) with every
-    agent handle's mention removed, stripped, as ``_ai_query`` does for @ai.
-    For the Branch 0 audit on handles whose own query is lowercased."""
-    text = plain_text or ""
-    for pattern in _MENTION_RE.values():
-        text = re.sub(pattern.pattern + r"[ \t]*", "", text, flags=re.IGNORECASE)
-    return text.strip()
+    """TASKS-527 5b/6: the Branch 0 audit's text as the author typed it (case
+    kept, rule 6): the agent-handle mentions at the START of the message
+    removed, nothing else. A mention inside or after the name stays part of
+    it (so the name is not exact). Used by the @ai route and the other-handle
+    route alike, so both read the same name from the same text."""
+    text = (plain_text or "").strip()
+    while True:
+        m = _LEADING_MENTION.match(text)
+        if not m:
+            return text.strip()
+        text = text[m.end():]
+
+
+_LEADING_MENTION = re.compile(
+    r"\s*(?:" + "|".join(p.pattern for p in _MENTION_RE.values()) + r")[ \t]*", re.IGNORECASE
+)
 
 
 # "@ai payment" (the @ai mention, then the word payment), wherever it stands.
@@ -805,9 +814,9 @@ def handle_raven_message_internal(doc=None, method=None):
         if _mentions(plain_text, "ai"):
             from raven_ai_agent.api.handlers import branch0_audit
 
-            if branch0_audit.target(_ai_query(plain_text)) is not None:
+            if branch0_audit.target(_typed_query(plain_text)) is not None:
                 with chat_guard.chat_scope(doc.owner, doc.channel_id, typed_route(plain_text), message=doc.name):
-                    _text = branch0_audit.safe_answer(_ai_query(plain_text))
+                    _text = branch0_audit.safe_answer(_typed_query(plain_text))
                 # the answer is plain text; its markdown form is made at the post
                 _post_pre_reply(doc.channel_id, _text, reply_bot, audit_plain=True)
                 return
