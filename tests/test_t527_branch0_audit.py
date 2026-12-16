@@ -1263,8 +1263,9 @@ def _w7_plan(w, hold=1, row_src="Mix Proceso - AMB", wo_src="Mix Materia Prima -
 def test_w7_hold_target_not_the_consumers_source_names_both_warehouses(w):
     _w7_plan(w)
     out = _audit(f"auditar rama 0 {PLAN}")
-    assert _lines(out, "W7") == [_md_line(f"- W7 {WO_MX}: su producto {MX} lo consume {WO_PT}: el destino {HOLD} es "
-                                          f"un almacén en retención y no es el origen Mix Proceso - AMB de {WO_PT}")]
+    assert _lines(out, "W7") == ["- W7 MFG-WO-2026-00102: su producto MX-ALOE-POLVO-200X lo consume MFG-WO-2026-00101: "
+                                 "el destino Mix Retencion Calidad - AMB es un almacén en retención y no es el origen "
+                                 "Mix Proceso - AMB de MFG-WO-2026-00101"]
     assert _lines(out, "W7")[0] in _group(out, "I (")
     assert ("Warehouse", "read", AUTHOR) in w.meta_calls
 
@@ -1317,9 +1318,6 @@ def test_w7_has_no_warehouse_names_in_the_code_and_w5_stays_unbuilt():
     assert "W7 no construido" not in src and "W5 no construido" in branch0_audit.__doc__
     assert not re.search(r"Terminado|Retenci|Hold - |FG Hold", src)
 
-
-def _md_line(text):
-    return re.sub(r"([_*`])", r"\\\1", text)
 
 
 # ------------------------------------- fix round 2, C: site defects ----
@@ -1682,3 +1680,84 @@ def test_r4_exists_is_asked_only_after_a_refused_read(w):
     assert so_exists == [("exists", "Sales Order", gone)]  # never for the readable SO1
     i = log.index(("exists", "Sales Order", gone))
     assert ("read", "Sales Order", gone) in log[:i]
+
+
+# ------------------------------------- fix round 5 (rd4) ----
+
+def test_r5_the_unknown_name_sentence_is_plain_text(w):
+    name = "SAL-ORD-2026-00999-[x](http://e.invalid) Cliente_Raro ~~SA~~"
+    out = _audit(f"auditar rama 0 {name}")
+    assert out == (f"No encuentro un pedido de venta ni un plan de producción llamado «{name}» que puedas leer. / "
+                   f"I find no Sales Order or Production Plan named «{name}» that you may read.")
+
+
+def test_r5_the_count_line_is_its_own_paragraph_after_the_last_list_item(w):
+    from raven_ai_agent.api.handlers import branch0_audit
+
+    _submitted_plan(w)
+    form = branch0_audit.for_raven(_audit(f"auditar rama 0 {PLAN}"))
+    lines = form.split("\n")
+    i = next(k for k, ln in enumerate(lines) if ln.endswith("revisiones correctas"))
+    assert lines[i - 1] == "" and lines[i - 2].startswith("- ")
+    html = markdown2.markdown(form, extras=MD_EXTRAS)
+    assert re.search(r"</ul>\s*<p>\d+ revisiones correctas</p>", html)
+
+
+def _fallback_world(w, monkeypatch):
+    """No Raven Bot: _post_pre_reply inserts a Raven Message itself."""
+    from raven_ai_agent.api import agent as agent_mod
+
+    chat = V1Chat(w, monkeypatch, v2=True)
+    monkeypatch.setattr(agent_mod, "_answering_bot", lambda *a, **k: None)
+    monkeypatch.setattr(agent_mod, "publish_message_created_event", lambda *a, **k: None, raising=False)
+    inserted = []
+    real_get_doc = w.frappe.get_doc.side_effect
+
+    def get_doc(*args, **kw):
+        if args and isinstance(args[0], dict) and args[0].get("doctype") == "Raven Message":
+            inserted.append(dict(args[0]))
+            return MagicMock()
+        return real_get_doc(*args, **kw)
+    monkeypatch.setattr(w.frappe, "get_doc", MagicMock(side_effect=get_doc))
+    monkeypatch.setattr(w.frappe, "utils", SimpleNamespace(md_to_html=lambda t: markdown2.markdown(t, extras=MD_EXTRAS)),
+                        raising=False)
+    return chat, inserted
+
+
+def test_r5_hook_fallback_without_a_bot_stores_the_rendered_list_not_the_escapes(w, monkeypatch):
+    _odd_world(w)
+    chat, inserted = _fallback_world(w, monkeypatch)
+    chat.say(f"@ai auditar rama 0 {PLAN}")
+    assert len(inserted) == 1
+    text = inserted[0]["text"]
+    assert text.startswith(f"<p>Rama 0 del plan {PLAN}:") and "<ul>" in text and "<li>" in text
+    assert "\\" not in text and "<a " not in text and "<em>" not in text and "[x](http://e.invalid)" in text
+
+
+def test_r5_hook_bot_branch_posts_the_markdown_form(w, monkeypatch):
+    _odd_world(w)
+    chat = V1Chat(w, monkeypatch, v2=True)
+    posted = chat.say(f"@ai auditar rama 0 {PLAN}")
+    assert r"\[x\]\(http://e.invalid\)" in posted and posted.split("\n")[1] == ""
+
+
+def test_r5_other_pre_replies_keep_the_shared_behaviour(w, monkeypatch):
+    from raven_ai_agent.api import agent as agent_mod
+
+    _chat, inserted = _fallback_world(w, monkeypatch)
+    agent_mod._post_pre_reply("CH-1", "texto_simple [x](y)", None)
+    assert inserted[-1]["text"] == "texto_simple [x](y)"
+
+
+@pytest.mark.parametrize("handle", ["@sales_order_bot", "@manufacturing"])
+def test_r5_a_bot_handle_answers_the_audit_in_the_hook_in_markdown_form(w, monkeypatch, handle):
+    _odd_world(w)
+    calls = _no_provider(monkeypatch)
+    from raven_ai_agent.skills import router as skill_router
+
+    monkeypatch.setattr(skill_router.SkillRouter, "route", MagicMock(side_effect=AssertionError("SkillRouter")),
+                        raising=False)
+    chat = V1Chat(w, monkeypatch, v2=False)
+    posted = chat.say(f"{handle} auditar rama 0 {PLAN}")
+    assert posted.startswith(f"Rama 0 del plan {PLAN}:") and posted.split("\n")[1] == ""
+    assert r"\[x\]\(http://e.invalid\)" in posted and calls == []
