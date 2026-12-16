@@ -156,6 +156,9 @@ class AuditWorld(World):
     def _get_all(self, doctype, filters=None, fields=None, order_by=None, pluck=None, **kw):
         self.get_all_calls.append((doctype, copy.deepcopy(filters)))
         rows = [r for r in self.tables.get(doctype, []) if _match(r, filters)]
+        if order_by:  # "<field> asc|desc", as the database would
+            field, _sp, way = order_by.partition(" ")
+            rows = sorted(rows, key=lambda r: str(r.get(field) or ""), reverse=way.strip().lower() == "desc")
         if pluck:
             return [r.get(pluck) for r in rows]
         return [SimpleNamespace(**{f: r.get(f) for f in (fields or ["name"])}) for r in rows]
@@ -215,7 +218,8 @@ def w(monkeypatch):
                "Item Group", "Batch AMB"):
         world.allow(dt, "read")
     world.user_roles.update({
-        PLANNER: ["Planeacion", "Manufacturing User"][:1],
+        # ERPNext 16.17: Production Plan's only DocPerm is Manufacturing User, so a planner holds it
+        PLANNER: ["Planeacion", "Manufacturing User"],
         PRODUCER: ["Manufacturing User"],
         QUALITY: ["Quality Manager"],
         SELLER: ["Sales User"],
@@ -786,3 +790,327 @@ def test_an_unexpected_error_answers_one_fixed_sentence(w, monkeypatch):
     monkeypatch.setattr(branch0_audit, "answer", MagicMock(side_effect=RuntimeError("secret detail")))
     out = branch0_audit.safe_answer(f"auditar rama 0 {PLAN}")
     assert out == branch0_audit.FAILED and "secret" not in out and w.writes == []
+
+
+# ======================================================= fix round 1 ====
+# B3: every gate of the states, one failing fixture each, and the clean path
+# to R0.9. S1: W9 type by type. S2: the V1 API route. S3: a failing line for
+# each check. S4: no count of documents the author may not read.
+
+def _clean_plan(w):
+    """A submitted plan with every check OK up to R0.9 (the reader's E8)."""
+    _order(w, SO1)
+    _plan(w, docstatus=1)
+    _comments(w)
+    _wo(w, WO_PT, PT, "BOM-PT-ALOE-200X-001", 200, f"{PLAN}-po-1", sub=False)
+    _wo(w, WO_MX, MX, "BOM-MX-ALOE-001", 200, f"{PLAN}-sub-1")
+    _wo(w, WO_GEL, GEL, "BOM-GEL-ALOE-001", 200, f"{PLAN}-sub-2", plant="3 (Juice)", src="Juice Materia Prima - AMB",
+        wip=None, fg="Juice Terminado - AMB", skip=1)
+    w.put("Material Request", MR, docstatus=1, material_request_type="Purchase",
+          children=(("items", "Material Request Item"),),
+          items=[{"item_code": RM, "qty": 40, "stock_qty": 40, "production_plan": PLAN}])
+
+
+def _wo_set(w, name, **fields):
+    w.docs[("Work Order", name)].update(fields)
+
+
+def _sub(w, i):
+    return w.docs[("Production Plan", PLAN)]["sub_assembly_items"][i]
+
+
+def test_gate_clean_plan_reaches_r09_and_the_manual_handover(w):
+    _clean_plan(w)
+    out = _audit(f"auditar rama 0 {PLAN}")
+    assert _state(out) == ("R0.9", "entregar a Producción (R0.10, manual)", "Planeación")
+    assert _ids(out) == set()
+
+
+def _stops(w, state, cid):
+    out = _audit(f"auditar rama 0 {PLAN}")
+    got_state, step, _role = _state(out)
+    assert got_state == state, out
+    assert f"({cid})" in step, out
+    return out
+
+
+def test_gate_assembly_row(w):
+    _order(w, SO1)
+    _plan(w)
+    w.docs[("Production Plan", PLAN)]["po_items"] = []
+    out = _stops(w, "R0.1", "R0.3")
+    assert "artículo terminado" in _state(out)[1]
+
+
+def test_gate_p2_bom_not_default_active_submitted(w):
+    _order(w, SO1)
+    _plan(w)
+    w.docs[("BOM", "BOM-PT-ALOE-200X-001")]["docstatus"] = 0
+    out = _stops(w, "R0.1", "P2")
+    assert "BOM-PT-ALOE-200X-001 no está validada" in _lines(out, "P2")[0]
+
+
+def test_gate_sub_assembly_rows_when_the_chain_needs_them(w):
+    _order(w, SO1)
+    _plan(w)
+    _comments(w)
+    w.docs[("Production Plan", PLAN)]["sub_assembly_items"] = []
+    _stops(w, "R0.3", "R0.4")
+
+
+def test_gate_p5_qty_to_order_not_required(w):
+    _order(w, SO1)
+    _plan(w)
+    _comments(w)
+    _sub(w, 0).qty = 150
+    out = _stops(w, "R0.3", "P5")
+    assert "a ordenar 150, requerido 200" in _lines(out, "P5")[0]
+
+
+def test_gate_material_rows(w):
+    _order(w, SO1)
+    _plan(w)
+    _comments(w)
+    w.docs[("Production Plan", PLAN)]["mr_items"] = []
+    _stops(w, "R0.4", "R0.5")
+
+
+def test_gate_w9_no_material_request(w):
+    _clean_plan(w)
+    w.tables["Material Request Item"] = []
+    out = _stops(w, "R0.6", "W9")
+    assert "no hay solicitud de material validada" in _lines(out, "W9")[0]
+
+
+def test_gate_w9_draft_material_request(w):
+    _clean_plan(w)
+    w.docs[("Material Request", MR)]["docstatus"] = 0
+    out = _stops(w, "R0.6", "W9")
+    assert f"({MR} en borrador)" in _lines(out, "W9")[0]
+
+
+def test_gate_w2_finished_item_qty(w):
+    _clean_plan(w)
+    _wo_set(w, WO_PT, qty=150)
+    out = _stops(w, "R0.7", "W2")
+    assert _lines(out, "W2") == [f"- W2 {WO_PT}: cantidad 150, el plan pide 200"]
+
+
+def test_gate_w3_bom_of_its_row(w):
+    _clean_plan(w)
+    _wo_set(w, WO_MX, bom_no="BOM-MX-ALOE-002")
+    out = _stops(w, "R0.7", "W3")
+    assert _lines(out, "W3") == [f"- W3 {WO_MX}: BOM BOM-MX-ALOE-002, el renglón dice BOM-MX-ALOE-001"]
+
+
+def test_gate_w6_multi_level_bom(w):
+    _clean_plan(w)
+    _wo_set(w, WO_MX, use_multi_level_bom=1)
+    out = _stops(w, "R0.7", "W6")
+    assert "Use Multi-Level BOM encendido" in _lines(out, "W6")[0]
+
+
+def test_gate_w10_not_scheduled(w):
+    _clean_plan(w)
+    _wo_set(w, WO_PT, workflow_state="Draft")
+    out = _stops(w, "R0.8", "W10")
+    assert _lines(out, "W10") == [f"- W10 {WO_PT}: estado Draft, no Scheduled"]
+
+
+# ---------------------------------------------- S3: failing lines ----
+
+def test_line_o1_cancelled_order(w):
+    _order(w, SO1, docstatus=2)
+    out = _audit(f"auditar rama 0 {SO1}")
+    assert _lines(out, "O1") == [f"- O1 {SO1}: pedido cancelado"] and _state(out)[0] == "R0.0"
+
+
+def test_line_o5_pack_plan_kilos(w):
+    _order(w, SO1)
+    w.docs[("Sales Order", SO1)]["custom_pack_plan"][0].group_net_kg = 150
+    out = _audit(f"auditar rama 0 {SO1}")
+    assert _lines(out, "O5") == [f"- O5 {SO1}: renglón 1 pide 200 kg, el plan de empaque suma 150 kg"]
+
+
+def test_line_p6_missing_chain_row(w):
+    _order(w, SO1)
+    _plan(w)
+    p = w.docs[("Production Plan", PLAN)]
+    p["sub_assembly_items"] = p["sub_assembly_items"][:1]
+    out = _audit(f"auditar rama 0 {PLAN}")
+    assert _lines(out, "P6") == [f"- P6 {PLAN}: cadena incompleta, sin renglón: {GEL}"]
+
+
+def test_line_p7_same_item_on_two_sub_rows(w):
+    _order(w, SO1)
+    _plan(w)
+    p = w.docs[("Production Plan", PLAN)]
+    p["sub_assembly_items"].append(SimpleNamespace(**dict(vars(_sub(w, 0)), name="dup", idx=3)))
+    out = _audit(f"auditar rama 0 {PLAN}")
+    assert _lines(out, "P7") == [f"- P7 {PLAN}: {MX} en 2 renglones de sub-ensamble: con «Consolidate Sub Assembly "
+                                 f"Items» 1 orden(es), sin ella 2"]
+
+
+def test_line_w4_grade_s_when_the_item_has_no_plant_code(w):
+    _clean_plan(w)
+    _wo_set(w, WO_GEL, production_plant_amb=None)
+    w.docs[("Item", GEL)]["custom_plant_code1"] = None
+    out = _audit(f"auditar rama 0 {PLAN}")
+    s_block = out.split("S (")[1]
+    assert f"- W4 {WO_GEL}: Production Plant AMB vacía" in s_block and "D (" not in out.split("S (")[0]
+
+
+def test_line_w8_missing_plan_defaults_comment(w):
+    _clean_plan(w)
+    w.tables["Comment"] = [c for c in w.tables["Comment"] if c.get("reference_name") != WO_MX]
+    out = _audit(f"auditar rama 0 {PLAN}")
+    assert _lines(out, "W8") == [f"- W8 {WO_MX}: falta el comentario Info de los valores por defecto del plan"]
+
+
+def test_line_c1_only_comment_type_comment_counts(w):
+    _order(w, SO1)
+    _plan(w)
+    for user in (PRODUCER, QUALITY):
+        w.row("Comment", reference_doctype="Production Plan", reference_name=PLAN, comment_type="Info",
+              owner=user, content="cambio")
+    out = _audit(f"auditar rama 0 {PLAN}")
+    assert "de Producción y Calidad" in _lines(out, "C1")[0]
+
+
+def test_line_c1_one_of_two_is_not_enough(w):
+    _order(w, SO1)
+    _plan(w)
+    w.row("Comment", reference_doctype="Production Plan", reference_name=PLAN, comment_type="Comment",
+          owner=PRODUCER, content="ok")
+    out = _audit(f"auditar rama 0 {PLAN}")
+    assert _lines(out, "C1") == [f"- C1 {PLAN}: falta la confirmación escrita (comentario en el plan) de Calidad"]
+
+
+def test_c1_current_behaviour_the_planners_own_comment_counts_as_production(w):
+    """Shows C1 as built (B2 waits for Hugh's ruling): the planner holds
+    Manufacturing User (ERPNext's only Production Plan DocPerm), so the
+    planner's own comment counts as the Production confirmation."""
+    _order(w, SO1)
+    _plan(w)
+    for user in (PLANNER, QUALITY):
+        w.row("Comment", reference_doctype="Production Plan", reference_name=PLAN, comment_type="Comment",
+              owner=user, content="ok")
+    assert "C1" not in _ids(_audit(f"auditar rama 0 {PLAN}"))
+
+
+def test_line_w6_hand_change_names_the_newest_version(w):
+    _clean_plan(w)
+    _wo_set(w, WO_MX, fg_warehouse="Producto Terminado - AMB")
+    w.row("Version", ref_doctype="Work Order", docname=WO_MX, owner=SELLER, creation="2026-12-14 09:00:00",
+          data=json.dumps({"changed": [["fg_warehouse", "a", "b"]]}))
+    w.row("Version", ref_doctype="Work Order", docname=WO_MX, owner=PLANNER, creation="2026-12-15 10:31:07",
+          data=json.dumps({"changed": [["fg_warehouse", "b", "Producto Terminado - AMB"]]}))
+    out = _audit(f"auditar rama 0 {PLAN}")
+    assert "cambio a mano: fg_warehouse, 2026-12-15 10:31, Planeación" in _lines(out, "W6")[0]
+
+
+# ------------------------------------------------ S1: W9 type by type ----
+
+def test_w9_compares_each_material_request_type_with_its_own_plan_rows(w):
+    _clean_plan(w)
+    w.docs[("Production Plan", PLAN)]["mr_items"].append(
+        SimpleNamespace(item_code=GEL, quantity=10, material_request_type="Manufacture"))
+    w.put("Material Request", "MAT-MR-2026-00045", docstatus=1, material_request_type="Manufacture",
+          children=(("items", "Material Request Item"),),
+          items=[{"item_code": GEL, "qty": 10, "stock_qty": 10, "production_plan": PLAN}])
+    out = _audit(f"auditar rama 0 {PLAN}")
+    assert "W9" not in _ids(out) and _state(out)[0] == "R0.9"
+
+
+def test_w9_a_manufacture_request_is_not_counted_against_purchase_rows(w):
+    _clean_plan(w)
+    w.put("Material Request", "MAT-MR-2026-00045", docstatus=1, material_request_type="Manufacture",
+          children=(("items", "Material Request Item"),),
+          items=[{"item_code": RM, "qty": 40, "stock_qty": 40, "production_plan": PLAN}])
+    out = _audit(f"auditar rama 0 {PLAN}")
+    assert _lines(out, "W9") == [f"- W9 {PLAN}: {RM} (Manufacture): plan 0, solicitud 40"]
+
+
+# ------------------------------------- rights survivors (N04 N22 N31) ----
+
+def test_rights_an_unreadable_plan_naming_the_order_is_left_out(w):
+    _order(w, SO1)
+    _plan(w)
+    _plan(w, name=PLAN_C)
+    w.rights.discard(("Production Plan", "read", PLAN_C))
+    out = _audit(f"auditar rama 0 {SO1}")
+    assert PLAN_C not in out and ("Production Plan", PLAN_C) not in w.loaded
+    assert out.startswith(f"Rama 0 del plan {PLAN}:")
+
+
+def test_rights_no_version_read_without_the_work_order_right(w):
+    from raven_ai_agent.api.handlers import branch0_audit
+
+    _clean_plan(w)
+    w.rights.discard(("Work Order", "read", WO_MX))
+    w.row("Version", ref_doctype="Work Order", docname=WO_MX, owner=PLANNER, creation="2026-12-15",
+          data=json.dumps({"changed": [["fg_warehouse", "a", "b"]]}))
+    with _cg().chat_scope(AUTHOR, "CH-1", "v1:ai"):
+        run = branch0_audit._Run(branch0_audit.Audit("Production Plan", PLAN), PLAN, {})
+        assert run._hand_changes(WO_MX, ["fg_warehouse"]) is None
+    assert not any(dt == "Version" for dt, _f in w.get_all_calls)
+
+
+def test_rights_rows_of_an_unreadable_request_are_not_counted_nor_numbered(w):
+    _clean_plan(w)
+    w.put("Material Request", "MAT-MR-2026-00046", docstatus=1, material_request_type="Purchase",
+          children=(("items", "Material Request Item"),),
+          items=[{"item_code": RM, "qty": 1, "stock_qty": 1, "production_plan": PLAN}])
+    w.rights.discard(("Material Request", "read", "MAT-MR-2026-00046"))
+    out = _audit(f"auditar rama 0 {PLAN}")
+    assert _lines(out, "W9") == [f"- W9 {PLAN}: solicitudes de material: no legible para ti / not readable by you"]
+    assert "MAT-MR-2026-00046" not in out
+
+
+# ------------------------------------------------ S4: no hidden counts ----
+
+def test_unreadable_work_orders_are_not_counted(w):
+    _clean_plan(w)
+    w.rights.discard(("Work Order", "read", WO_GEL))
+    out = _audit(f"auditar rama 0 {PLAN}")
+    assert _lines(out, "W1") == [f"- W1 {PLAN}: órdenes de trabajo: no legible para ti / not readable by you"]
+    assert WO_GEL not in out and not re.search(r"\d+ órdenes de trabajo", out)
+
+
+# ------------------------------------------------ S2: the V1 API route ----
+
+def test_v1_api_route_answers_before_the_help_words_and_the_provider(w, monkeypatch):
+    so = "SAL-ORD-2026-00014-Ayuda Humanitaria Inventada AC"
+    _order(w, so)
+    _plan(w, orders=(so,), sales_order=so)
+    calls = _no_provider(monkeypatch)
+    from raven_ai_agent.api import agent as agent_mod
+    from raven_ai_agent.api import agent_role, ai_settings
+
+    monkeypatch.setattr(agent_role, "require_agent_role", lambda: None)
+    monkeypatch.setattr(ai_settings, "api_switched_off", lambda: None)
+    out = agent_mod.process_message(f"auditar rama 0 {so}")
+    assert out["response"].startswith(f"Rama 0 del plan {PLAN}:") and calls == []
+    assert "CAPABILITIES" not in out["response"]
+
+
+def test_v1_process_query_answers_before_the_help_words(w, monkeypatch):
+    so = "SAL-ORD-2026-00014-Ayuda Humanitaria Inventada AC"
+    _order(w, so)
+    _plan(w, orders=(so,), sales_order=so)
+    from raven_ai_agent.api.agent import CAPABILITIES_LIST, RaymondLucyAgent
+
+    agent = SimpleNamespace(execute_workflow_command=MagicMock(side_effect=AssertionError("router")))
+    with _cg().chat_scope(AUTHOR, "api", "api"):
+        out = RaymondLucyAgent.process_query(agent, f"auditar rama 0 {so}")
+    assert out["response"].startswith(f"Rama 0 del plan {PLAN}:") and out["response"] != CAPABILITIES_LIST
+
+
+def test_w7_is_not_built_and_never_answered(w):
+    import inspect
+
+    from raven_ai_agent.api.handlers import branch0_audit
+
+    assert "W7 no construido" in branch0_audit.__doc__ and "W7 no construido" in inspect.getsource(branch0_audit)
+    _clean_plan(w)
+    assert "W7" not in _audit(f"auditar rama 0 {PLAN}")
