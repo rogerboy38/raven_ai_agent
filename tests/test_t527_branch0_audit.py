@@ -359,13 +359,9 @@ def _cg():
     return chat_guard
 
 
-def _plain(text):
-    """The answer with the markdown escapes undone (what the reader sees)."""
-    return re.sub(r"\\([\\_*`\[\]()#>+\-.])", r"\1", text).replace("&#126;", "~")
-
-
 def _audit(text):
-    return _plain(_audit_raw(text))
+    """The answer as built: plain text, no escapes (round 4)."""
+    return _audit_raw(text)
 
 
 def _audit_raw(text):
@@ -1378,7 +1374,9 @@ def test_markdown_safe_no_underscore_pairs_reach_the_text(w):
           data=json.dumps({"changed": [["fg_warehouse", "a", "Producto Terminado - AMB"],
                                        ["use_multi_level_bom", 0, 1]]}))
     _wo_set(w, WO_MX, use_multi_level_bom=1, skip_transfer=1)
-    out = _audit_raw(f"auditar rama 0 {PLAN}")
+    from raven_ai_agent.api.handlers import branch0_audit
+
+    out = branch0_audit.for_raven(_audit_raw(f"auditar rama 0 {PLAN}"))
     plain = out.replace("\\_", "")
     assert not re.search(r"_\S+?_", plain) and "_" not in plain
     for field in ("fg_warehouse", "wip_warehouse", "source_warehouse", "skip_transfer", "use_multi_level_bom"):
@@ -1515,7 +1513,9 @@ def test_r3_a_cancelled_own_order_stays_in_the_demand_and_gates(w):
     out = _audit(f"auditar rama 0 {PLAN}")
     assert _lines(out, "O1") == [f"- O1 {SO2}: pedido cancelado"]
     assert _lines(out, "O1")[0] in _group(out, "S (")
-    assert _state(out) == ("R0.0", f"Submit del pedido {SO2} (O1)", "Ventas")
+    # round 4: a cancelled order cannot be submitted
+    assert _state(out) == ("R0.0", f"enmendar el pedido {SO2} o quitarlo del plan (O1)", "Ventas")
+    assert "Submit" not in _state(out)[1]
 
 
 def test_r3_an_own_order_that_no_longer_exists_gates_and_is_not_unreadable(w):
@@ -1526,7 +1526,7 @@ def test_r3_an_own_order_that_no_longer_exists_gates_and_is_not_unreadable(w):
     assert _lines(out, "O1") == [f"- O1 {gone}: el plan nombra un pedido que no existe"]
     assert "no legible" not in out and "pedir la auditoría" not in out
     state, step, role = _state(out)
-    assert state == "R0.0" and "(O1)" in step and role == "Ventas"
+    assert (state, step, role) == ("R0.0", f"quitar del plan el pedido {gone}, que no existe (O1)", "Planeación")
 
 
 def test_r3_c1_reads_the_workflows_own_state_field(w):
@@ -1590,7 +1590,95 @@ def test_r3_markdown_a_link_shaped_name_cannot_render_as_a_link(w):
     so = "SAL-ORD-2026-00015-[x](http://e.invalid) # Cliente > Ficticio ~~SA~~"
     _order(w, so, docstatus=0)
     _plan(w, orders=(so,), sales_order=so)
-    raw = _audit_raw(f"auditar rama 0 {so}")
+    from raven_ai_agent.api.handlers import branch0_audit
+
+    raw = branch0_audit.for_raven(_audit_raw(f"auditar rama 0 {so}"))
     assert raw.count(r"\[x\]\(http://e.invalid\)") >= 2  # the first line and the O1 line
     assert "[x](" not in raw and "](http" not in raw and "~~" not in raw
     assert r"\[x\]\(http://e.invalid\)" in raw and r"\#" in raw and r"\>" in raw
+
+
+# ------------------------------------- fix round 4: plain text, Raven form ----
+import markdown2  # noqa: E402  (Frappe's md_to_html is markdown2 with these extras, frappe/utils/data.py:2434)
+
+MD_EXTRAS = {"fenced-code-blocks": None, "tables": None, "header-ids": None, "toc": None, "highlightjs-lang": None,
+             "html-classes": {"table": "table table-bordered", "img": "screenshot"}}
+ODD_SO = "SAL-ORD-2026-00016-[x](http://e.invalid) # Cliente_Raro > SA ~~b~~ *c*"
+HEADINGS = ("D (defecto de la app):", "P (falta de proceso):", "S (descuido de una persona):", "I (información):",
+            "No legible para ti / not readable by you:")
+
+
+def _odd_world(w):
+    _submitted_plan(w)
+    _order(w, ODD_SO, docstatus=0)
+    w.docs[("Production Plan", PLAN)]["sales_orders"].append(SimpleNamespace(sales_order=ODD_SO))
+    w.rights.discard(("Item", "read", GEL))
+
+
+def test_r4_the_answer_is_plain_text_every_finding_line_starts_with_a_dash(w):
+    _odd_world(w)
+    raw = _audit_raw(f"auditar rama 0 {PLAN}")
+    assert "\\" not in raw and "&#126;" not in raw and ODD_SO in raw
+    body = raw.splitlines()[1:]
+    assert all(ln.startswith("- ") or ln in HEADINGS or re.match(r"^(\d+ revisiones correctas|\(lista cortada)", ln)
+               for ln in body), body
+    assert {ln for ln in body if ln.endswith(":") and not ln.startswith("- ")} <= set(HEADINGS)
+
+
+def test_r4_api_routes_return_plain_text(w, monkeypatch):
+    _odd_world(w)
+    from raven_ai_agent.api import agent as agent_mod
+    from raven_ai_agent.api import agent_role, ai_settings
+    from raven_ai_agent.api.agent import RaymondLucyAgent
+    from raven_ai_agent.api.command_router import CommandRouterMixin
+
+    _no_provider(monkeypatch)
+    monkeypatch.setattr(agent_role, "require_agent_role", lambda: None)
+    monkeypatch.setattr(ai_settings, "api_switched_off", lambda: None)
+    texts = [agent_mod.process_message(f"auditar rama 0 {PLAN}")["response"]]
+    agent = SimpleNamespace(execute_workflow_command=MagicMock(side_effect=AssertionError("router")))
+    with _cg().chat_scope(AUTHOR, "api", "api"):
+        texts.append(RaymondLucyAgent.process_query(agent, f"auditar rama 0 {PLAN}")["response"])
+        router = SimpleNamespace(user=AUTHOR)
+        res = CommandRouterMixin.execute_workflow_command(router, f"auditar rama 0 {PLAN}")
+        texts.append(res["message"])
+    for t in texts:
+        assert t.startswith(f"Rama 0 del plan {PLAN}:") and "\\" not in t and "&#126;" not in t and ODD_SO in t
+
+
+def test_r4_the_raven_post_is_escaped_and_renders_as_a_list(w, monkeypatch):
+    _odd_world(w)
+    chat = V1Chat(w, monkeypatch, v2=True)
+    posted = chat.say(f"@ai auditar rama 0 {PLAN}")  # the raw string handed to bot.send_message
+    lines = posted.split("\n")
+    assert lines[0].startswith(f"Rama 0 del plan {PLAN}:") and lines[1] == ""
+    assert r"\[x\]\(http://e.invalid\) \# Cliente\_Raro \> SA &#126;&#126;b&#126;&#126; \*c\*" in posted
+    findings = [ln for ln in lines if ln.startswith("-") or ln.startswith("\\-")]
+    assert findings and all(ln.startswith("- ") for ln in findings)
+    for head in HEADINGS:
+        if head in lines:
+            i = lines.index(head)
+            assert lines[i - 1] == "" and lines[i + 1] == ""
+    html = markdown2.markdown(posted, extras=MD_EXTRAS)
+    assert html.count("<li>") == len(findings) and "<ul>" in html
+    assert "<a " not in html and "<em>" not in html and "<del>" not in html and "<strong>" not in html
+    assert "<h1" not in html and "<blockquote>" not in html
+    assert "\\" not in re.sub(r"<[^>]+>", "", html)
+    assert "[x](http://e.invalid)" in html and "Cliente_Raro" in html
+
+
+def test_r4_exists_is_asked_only_after_a_refused_read(w):
+    gone = "SAL-ORD-2026-00099-Cliente Ficticio SA de CV"
+    _order(w, SO1, qty=200)
+    _plan(w, orders=(SO1, gone), qty=200, wf="Confirmed")
+    log = []
+    real_exists = w.db.exists.side_effect
+    real_perm = w.frappe.has_permission.side_effect
+    w.db.exists.side_effect = lambda dt, name=None, *a, **k: (log.append(("exists", dt, name)), real_exists(dt, name, *a, **k))[1]
+    w.frappe.has_permission.side_effect = lambda doctype=None, ptype="read", doc=None, user=None, **k: (
+        log.append(("read", doctype, getattr(doc, "name", doc))), real_perm(doctype, ptype, doc, user, **k))[1]
+    _audit(f"auditar rama 0 {PLAN}")
+    so_exists = [e for e in log if e[0] == "exists" and e[1] == "Sales Order" and e[2] in (SO1, gone)]
+    assert so_exists == [("exists", "Sales Order", gone)]  # never for the readable SO1
+    i = log.index(("exists", "Sales Order", gone))
+    assert ("read", "Sales Order", gone) in log[:i]
