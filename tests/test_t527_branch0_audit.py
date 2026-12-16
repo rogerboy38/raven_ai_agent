@@ -357,7 +357,7 @@ def _ids(text):
 
 
 def _state(text):
-    return re.match(r"Rama 0 del (?:plan|pedido) .+?: estado (R0\.\d+) de R0\.10\. Siguiente paso: (.+?), de (\S+)\.(?: Sin comprobar \(no legible para ti\): [\w, ]+\.)?$",
+    return re.match(r"Rama 0 del (?:plan|pedido) .+?: estado (R0\.\d+) de R0\.10\. Siguiente paso: (.+?), de (\S+)\.$",
                     text.splitlines()[0]).groups()
 
 
@@ -1315,7 +1315,10 @@ def test_rule3_planner_without_sales_order_read(w):
     out = _audit(f"auditar rama 0 {PLAN}")
     first = out.splitlines()[0]
     assert "Submit del pedido" not in first and f"pedido {PLAN}" not in out
-    assert first.endswith("Sin comprobar (no legible para ti): O1, P1.")
+    # round 2b: an unreadable gate is a gap, the state stops at O1's level
+    assert _state(out) == ("R0.0", "O1 no legible para ti: pedir la auditoría a quien pueda leer Sales Order",
+                           "Ventas")
+    assert "Sin comprobar" not in out
     blind = _group(out, "No legible para ti")
     for cid in ("O1", "O2", "O3", "O4", "O5", "O6", "P1"):
         assert f"- {cid} {PLAN}: pedidos de venta: no legible para ti / not readable by you" in blind
@@ -1453,3 +1456,23 @@ def test_o7_with_no_plan_the_typed_order_is_the_demand(w):
     assert _lines(out, "O7") == [f"- O7 {SO_DRAFT}: mismo cliente, artículo y fecha de entrega que {SO1}, y no "
                                  f"está en la auditoría (estado Draft)"]
     assert _state(out)[0] == "R0.1"
+
+
+def test_round2b_an_unreadable_w6_settings_single_stops_at_r07(w):
+    _clean_plan(w)
+    w.doctype_rights.discard((SETTINGS, "read"))
+    w.rights.discard((SETTINGS, "read", SETTINGS))
+    out = _audit(f"auditar rama 0 {PLAN}")
+    assert _state(out) == ("R0.7", "W6 no legible para ti: pedir la auditoría a quien pueda leer "
+                                   "AMB Plan Work Order Defaults", "Sistemas")
+    assert _lines(out, "W6") and all(ln in _group(out, "No legible para ti") for ln in _lines(out, "W6"))
+    assert "Sin comprobar" not in out
+
+
+def test_round2b_an_unreadable_non_gate_only_sits_in_its_group(w):
+    _w7_plan(w, hold=1)
+    _wo_set(w, WO_MX, fg_warehouse="Mix Terminado - AMB")
+    w.level_roles[("Warehouse", 1)] = {"Quality Manager"}
+    w.put("Warehouse", "Mix Terminado - AMB", custom_qc_hold=1)
+    out = _audit(f"auditar rama 0 {PLAN}")
+    assert _lines(out, "W7") and _state(out)[0] == "R0.9"
