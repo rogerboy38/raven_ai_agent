@@ -468,14 +468,20 @@ def test_two_orders_consolidated_into_one_row(w):
     assert SO1 in _lines(out, "O3")[0] and SO2 in _lines(out, "O3")[0]
 
 
-def test_a_plan_that_misses_an_order_of_the_demand(w):
+def test_the_demand_is_the_plans_own_orders_a_stray_is_an_o7_warning(w):
+    """Hugh's ruling "the demand": P1 and the gates use the plan's own orders;
+    another order with the same customer, item and delivery date is O7 (I)."""
     _order(w, SO1, qty=200)
     _order(w, SO2, qty=150)
+    w.docs[("Sales Order", SO2)]["status"] = "To Deliver and Bill"
     _plan(w, orders=(SO1,), qty=200)
-    out = _audit(f"auditar rama 0 {SO1}")
-    assert {"P1", "O6", "O3"} <= _ids(out)
-    assert _state(out)[0] == "R0.1" and "(P1)" in _state(out)[1]
-    assert any(SO2 in ln for ln in _lines(out, "O6"))
+    for asked in (SO1, PLAN):
+        out = _audit(f"auditar rama 0 {asked}")
+        assert "P1" not in _ids(out) and "O6" not in _ids(out)
+        assert _state(out)[0] == "R0.5" and "(C1)" in _state(out)[1]
+        assert _lines(out, "O7") == [f"- O7 {SO2}: mismo cliente, artículo y fecha de entrega que {SO1}, y no está "
+                                     f"en el plan (estado To Deliver and Bill)"]
+        assert _lines(out, "O7")[0] in _group(out, "I (")
 
 
 def test_plan_settings_and_template_lines(w):
@@ -1403,3 +1409,47 @@ def test_c1_version_fallback_reads_only_the_state_field(w):
           data=json.dumps({"changed": [["workflow_state", "Awaiting Quality", "Confirmed"]]}))
     out = _audit(f"auditar rama 0 {PLAN}")
     assert _lines(out, "C1") == [f"- C1 {PLAN}: confirmado en el flujo: Calidad por Calidad"]
+
+
+# ------------------------------------- the demand ruling: O7 (I) ----
+
+def _stray_world(w, docstatus=0):
+    _order(w, SO1, qty=200)
+    _order(w, SO_DRAFT, docstatus=docstatus, qty=80)
+    _plan(w, orders=(SO1,), qty=200)
+
+
+def test_o7_a_stray_draft_leaves_state_and_p1_untouched(w):
+    _plan(w, orders=(SO1,), qty=200)
+    _order(w, SO1, qty=200)
+    before = _audit(f"auditar rama 0 {PLAN}")
+    _order(w, SO_DRAFT, docstatus=0, qty=80)
+    out = _audit(f"auditar rama 0 {PLAN}")
+    assert _lines(out, "O7") == [f"- O7 {SO_DRAFT}: mismo cliente, artículo y fecha de entrega que {SO1}, y no "
+                                 f"está en el plan (estado Draft)"]
+    assert out.splitlines()[0] == before.splitlines()[0]
+    assert _lines(out, "P1") == _lines(before, "P1") == [] and "O1" not in _ids(out)
+
+
+def test_o7_a_cancelled_order_does_not_appear(w):
+    _stray_world(w, docstatus=2)
+    out = _audit(f"auditar rama 0 {PLAN}")
+    assert "O7" not in _ids(out) and SO_DRAFT not in out
+
+
+def test_o7_an_unreadable_order_is_neither_named_nor_counted(w):
+    _stray_world(w)
+    w.rights.discard(("Sales Order", "read", SO_DRAFT))
+    out = _audit(f"auditar rama 0 {PLAN}")
+    assert "O7" not in _ids(out) and SO_DRAFT not in out and "no legible" not in out
+
+
+def test_o7_with_no_plan_the_typed_order_is_the_demand(w):
+    _stray_world(w)
+    w.tables["Production Plan Sales Order"] = []
+    w.tables["Production Plan Item"] = []
+    out = _audit(f"auditar rama 0 {SO1}")
+    assert out.startswith(f"Rama 0 del pedido {SO1}:")
+    assert _lines(out, "O7") == [f"- O7 {SO_DRAFT}: mismo cliente, artículo y fecha de entrega que {SO1}, y no "
+                                 f"está en la auditoría (estado Draft)"]
+    assert _state(out)[0] == "R0.1"
