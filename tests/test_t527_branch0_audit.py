@@ -308,7 +308,7 @@ def _order(w, name, docstatus=1, qty=200, po_no="OC-CLIENTE-7781", pack=True, ow
 
 def _plan(w, name=PLAN, docstatus=0, orders=(SO1,), qty=200, sales_order=SO1, combine=False, wf="Draft"):
     w.put("Production Plan", name, children=PLAN_CHILDREN, docstatus=docstatus, for_warehouse="Mix Terminado - AMB",
-          workflow_state=wf, modified="2026-12-15 08:00:00",  # written after the workflow existed (TASKS-528)
+          workflow_state=wf, creation="2026-12-10 08:00:00", modified="2026-12-15 08:00:00",  # after the workflow
           combine_items=1 if combine else 0, ignore_existing_ordered_qty=0, skip_available_sub_assembly_item=0,
           consider_minimum_order_qty=0, include_safety_stock=0, reserve_stock=0, owner=PLANNER,
           sales_orders=[{"sales_order": so, "customer": CUSTOMER, "grand_total": 98765.43} for so in orders],

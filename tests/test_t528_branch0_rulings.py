@@ -66,16 +66,34 @@ PRE_NOTE = f"- C1 {PLAN}: sin confirmación registrada (plan enviado antes del f
 def test_c1_a_plan_submitted_before_the_workflow_passes_with_a_note(w, state):
     _order(w, SO1)
     _plan(w, docstatus=1, wf=state)
-    w.docs[("Production Plan", PLAN)]["modified"] = "2026-11-20 10:00:00"  # before Workflow.creation
+    w.docs[("Production Plan", PLAN)].update(creation="2026-11-20 10:00:00", modified="2026-11-20 10:00:00")
     out = _audit(f"auditar rama 0 {PLAN}")
     assert _lines(out, "C1") == [PRE_NOTE]
     assert _lines(out, "C1")[0] in _group(out, "I (") and _state(out)[0] == "R0.6"
 
 
-def test_c1_modified_equal_to_the_workflow_creation_is_before_it(w):
+def test_c1_an_old_plan_modified_after_the_workflow_is_still_pre_workflow(w):
+    """Round 2b: ERPNext's set_status (Work Orders, Material Request, close, reopen) moves modified past the
+    workflow's creation; the plan's creation decides."""
+    _order(w, SO1)
+    _plan(w, docstatus=1, wf="Submitted")
+    w.docs[("Production Plan", PLAN)].update(creation="2026-11-20 10:00:00", modified="2026-12-15 08:00:00")
+    out = _audit(f"auditar rama 0 {PLAN}")
+    assert _lines(out, "C1") == [PRE_NOTE] and _state(out)[0] == "R0.6"
+
+
+def test_c1_a_plan_created_after_the_workflow_submitted_without_records_is_p(w):
+    _order(w, SO1)
+    _plan(w, docstatus=1, wf="Submitted")
+    w.docs[("Production Plan", PLAN)].update(creation="2026-12-10 08:00:00", modified="2026-11-20 10:00:00")
+    out = _audit(f"auditar rama 0 {PLAN}")
+    assert _lines(out, "C1") == [UNRECORDED] and _state(out)[0] == "R0.5"
+
+
+def test_c1_creation_equal_to_the_workflow_creation_is_before_it(w):
     _order(w, SO1)
     _plan(w, docstatus=1, wf="")
-    w.docs[("Production Plan", PLAN)]["modified"] = "2026-12-01 08:00:00"
+    w.docs[("Production Plan", PLAN)]["creation"] = "2026-12-01 08:00:00"
     assert _lines(_audit(f"auditar rama 0 {PLAN}"), "C1") == [PRE_NOTE]
 
 
@@ -90,10 +108,10 @@ def test_c1_done_after_the_workflow_existed_without_a_record_is_p(w, state, docs
     assert "sin confirmación registrada" not in out
 
 
-def test_c1_a_plan_with_no_modified_is_not_taken_as_pre_workflow(w):
+def test_c1_a_plan_with_no_creation_is_not_taken_as_pre_workflow(w):
     _order(w, SO1)
     _plan(w, docstatus=1, wf="Submitted")
-    w.docs[("Production Plan", PLAN)]["modified"] = None
+    w.docs[("Production Plan", PLAN)]["creation"] = None
     assert _lines(_audit(f"auditar rama 0 {PLAN}"), "C1") == [UNRECORDED]
 
 
@@ -101,7 +119,7 @@ def test_c1_a_cancelled_plan_with_an_empty_state_is_not_confirmed(w):
     """The reader's M03."""
     _order(w, SO1)
     _plan(w, docstatus=2, wf="")
-    w.docs[("Production Plan", PLAN)]["modified"] = "2026-11-20 10:00:00"
+    w.docs[("Production Plan", PLAN)]["creation"] = "2026-11-20 10:00:00"
     out = _audit(f"auditar rama 0 {PLAN}")
     assert _lines(out, "C1") == [f"- C1 {PLAN}: el plan no está confirmado (estado -)"]
     assert _state(out)[0] == "R0.5"

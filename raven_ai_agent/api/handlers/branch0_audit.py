@@ -867,7 +867,7 @@ class _Run:
                 self.good("C1")
                 self.info("C1", pn, "confirmado en el flujo: " + "; ".join(confirmed))
             elif state == "Submitted" and self._before_workflow(plan, wf):
-                # TASKS-528 ruling: submitted before the workflow existed: passes, with this note
+                # TASKS-528 ruling: a plan from before the workflow: passes, with this note
                 self.good("C1")
                 self.info("C1", pn, "sin confirmación registrada (plan enviado antes del flujo de confirmación)")
             else:
@@ -894,11 +894,14 @@ class _Run:
 
     @staticmethod
     def _before_workflow(plan, wf):
-        """The plan was last written (its submit included) before the
-        Workflow record was created: ``plan.modified <= Workflow.creation``
-        (installing the workflow and mapping states never touches modified)."""
-        made, written = str(wf.get("creation") or ""), str(plan.get("modified") or "")
-        return bool(made and written and written <= made)
+        """The plan was created before (or with) the Workflow record:
+        ``plan.creation <= Workflow.creation``. Not ``modified``: ERPNext's
+        Production Plan.set_status writes status with update_modified on
+        (Work Orders, Material Requests, close, reopen, produced qty), so an
+        old plan's modified moves past the workflow; a plan created after it
+        reaches Submitted only through it (or with it switched off)."""
+        made, born = str(wf.get("creation") or ""), str(plan.get("creation") or "")
+        return bool(made and born and born <= made)
 
     def _confirmations(self, pn, field="workflow_state"):
         """{awaiting state: (role label, time or "")} for each confirmation of
