@@ -1212,8 +1212,9 @@ def test_c1_confirmers_from_completed_workflow_actions_as_role_labels(w):
     assert _lines(out, "C1") == [f"- C1 {PLAN}: confirmado en el flujo: Producción por Producción; "
                                  f"Calidad por Calidad"]
     assert PRODUCER not in out and QUALITY not in out
-    assert not any(dt in ("Version", "Comment") and (f or {}).get("ref_doctype", (f or {}).get(
-        "reference_doctype")) == "Production Plan" for dt, f in w.get_all_calls)
+    # the Comment fallback is not read (Versions are read by C2, TASKS-528)
+    assert not any(dt == "Comment" and (f or {}).get("reference_doctype") == "Production Plan"
+                   for dt, f in w.get_all_calls)
 
 
 def test_c1_confirmers_fall_back_to_versions_of_the_state_field(w):
