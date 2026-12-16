@@ -235,6 +235,12 @@ class RaymondLucyAgent(
 
         query_lower = query.lower()
 
+        # TASKS-527: the read-only Branch 0 audit, before the help words and the model
+        from raven_ai_agent.api.handlers import branch0_audit
+        if branch0_audit.target(query) is not None:
+            return {"success": True, "response": branch0_audit.safe_answer(query), "autonomy_level": 1,
+                    "context_used": {"workflow": True}}
+
         # Handle help/capabilities command
         if any(h in query_lower for h in ["help", "capabilities", "what can you do", "que puedes hacer", "ayuda"]):
             return {
@@ -662,6 +668,12 @@ def process_message(message: str, conversation_history: str = None) -> Dict:
     if off is not None:
         return off
     user = frappe.session.user
+    # TASKS-527: the read-only Branch 0 audit, before the agent (and its provider) is built
+    from raven_ai_agent.api.handlers import branch0_audit
+    if branch0_audit.target(message) is not None:
+        with chat_guard.chat_scope(user, "api", "api"):
+            chat_guard.drop(user, "api")  # as chat_guard.entry does for any other message
+            return {"success": True, "response": branch0_audit.safe_answer(message)}
     try:
         agent = RaymondLucyAgent(user)
     except ai_settings.AISettingsUnavailable as exc:  # TASKS-472 E.4
