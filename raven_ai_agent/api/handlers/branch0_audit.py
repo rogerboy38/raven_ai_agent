@@ -316,24 +316,25 @@ class Audit:
 
     # -- run --
     def run(self):
+        # the demand is the plan's OWN orders (Hugh's ruling "the demand"); a
+        # typed Sales Order finds the plan(s) naming it, then their own orders
         if self.doctype == "Production Plan":
             plans = [self.name]
-            orders = self._plan_orders(self.doc("Production Plan", self.name))
         else:
-            orders = [self.name]
             plans = self._plans_naming([self.name])
-        demand = self._demand(orders)
         if not plans:
-            return self._block(None, demand)
+            return self._block(None, [self.name])
         shown = plans[:MAX_PLANS]
-        blocks = [self._block(p, demand) for p in shown]
+        blocks = [self._block(p, self._plan_orders(self.doc("Production Plan", p))) for p in shown]
         if len(plans) > len(shown):
             blocks.append(f"(otros {len(plans) - len(shown)} planes no auditados en este mensaje; "
                           f"audítalos por su nombre)")
         return "\n\n".join(blocks)
 
-    def _block(self, plan_name, demand):
+    def _block(self, plan_name, orders):
+        demand = self._demand(orders)
         r = _Run(self, plan_name, demand)
+        r.strays = self._strays(demand)
         r.check_all()
         return r.render()
 
@@ -368,9 +369,8 @@ class Audit:
         return [p for _c, p in sorted(out, reverse=True)]
 
     def _demand(self, orders):
-        """The orders of the demand: ``orders`` plus every readable, not
-        cancelled order of the same customer, finished item and delivery
-        date. {name: Sales Order document}."""
+        """The orders of the demand: the plan's own ``orders`` the author may
+        read. {name: Sales Order document}."""
         docs = {}
         self.blind_orders = []  # named orders the author may not read (no name shown, no count)
         for so in orders:
@@ -379,11 +379,20 @@ class Audit:
                 self.blind_orders.append(so)
             elif d.get("docstatus") != 2 or so == self.name:
                 docs[so] = d
-        keys = set()
+        return docs
+
+    def _strays(self, docs):
+        """O7, the wide look (grade I): every other readable, not cancelled
+        Sales Order with the same customer, item and delivery date as one of
+        the demand's orders and not in it. [(name, own order, document)];
+        unreadable ones are neither named nor counted."""
+        keys = {}
         for so, d in docs.items():
             for it in _rows(d, "items"):
-                keys.add((d.get("customer"), _g(it, "item_code"), str(_g(it, "delivery_date") or d.get("delivery_date") or "")))
+                key = (d.get("customer"), _g(it, "item_code"), str(_g(it, "delivery_date") or d.get("delivery_date") or ""))
+                keys.setdefault(key, so)
         items = sorted({k[1] for k in keys if k[1]})
+        out = {}
         if items:
             for row in _all("Sales Order Item", filters={"item_code": ["in", items], "docstatus": ["!=", 2],
                                                            "parenttype": "Sales Order"},
@@ -394,11 +403,12 @@ class Audit:
                 if not self.may("Sales Order", parent):
                     continue
                 customer = _value("Sales Order", parent, ["customer"]).get("customer")
-                if (customer, _g(row, "item_code"), str(_g(row, "delivery_date") or "")) in keys:
+                own = keys.get((customer, _g(row, "item_code"), str(_g(row, "delivery_date") or "")))
+                if own and parent not in out:
                     d = self.doc("Sales Order", parent)
-                    if d is not None:
-                        docs[parent] = d
-        return docs
+                    if d is not None and d.get("docstatus") != 2:
+                        out[parent] = (own, d)
+        return [(so, own, d) for so, (own, d) in sorted(out.items())]
 
 
 class _Run:
@@ -420,6 +430,7 @@ class _Run:
         self.settings_why = ""
         self.blind = set()  # gates passed only because they could not be read
         self.c1_step = None  # (step, role) when C1 stops the state
+        self.strays = []  # O7: [(order, own order, document)]
 
     # -- recording --
     def bad(self, cid, grade, doc, text, first=False):
@@ -452,6 +463,7 @@ class _Run:
     # -- all checks --
     def check_all(self):
         self.check_orders()
+        self.check_strays()
         if self.plan is not None:
             self.check_plan()
             self.check_confirmations()
@@ -536,6 +548,16 @@ class _Run:
             self.bad("O5", "S", so, "; ".join(wrong))
         else:
             self.good("O5")
+
+    def check_strays(self):
+        """O7 (grade I, a warning): never a gate, never fails P1."""
+        if not self.strays:
+            self.good("O7")
+        where = "el plan" if self.plan_name else "la auditoría"
+        for so, own, d in self.strays:
+            state = "Draft" if d.get("docstatus") == 0 else (d.get("status") or "Submitted")
+            self.bad("O7", "I", so, f"mismo cliente, artículo y fecha de entrega que {own}, y no está en {where} "
+                                    f"(estado {state})")
 
     def _named_by_plans(self):
         """The orders of the demand that a readable, not cancelled plan names."""
