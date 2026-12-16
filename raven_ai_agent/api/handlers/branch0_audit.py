@@ -406,6 +406,32 @@ def _value(doctype, name, fields):
     return {f: getattr(out, f, None) for f in fields}
 
 
+def _step_roles(workflow):
+    """{awaiting state: [allowed role, ...]} for each forward step, from the
+    workflow's own Workflow Transition rows, read straight on the table as
+    C1 reads the Workflow (no framework cache). {} when none can be read."""
+    if not workflow:
+        return {}
+    out = {}
+    for (frm, to), confirmed in WF_FORWARD.items():
+        rows = _all("Workflow Transition",
+                    filters={"parent": workflow, "parenttype": "Workflow", "state": frm, "next_state": to},
+                    fields=["allowed", "idx"], order_by="idx asc")
+        roles = [r for r in (_g(row, "allowed") for row in rows) if isinstance(r, str) and r]
+        if roles:
+            out[confirmed] = roles
+    return out
+
+
+def _step_label(user, allowed):
+    """The label of the step's allowed role the user holds; else role_label."""
+    held = _roles(user)
+    for role in allowed or ():
+        if role in held and _label_of_role(role):
+            return _label_of_role(role)
+    return role_label(user)
+
+
 class _Unread:
     """A gate that could not be read: false (a gap), with the check id."""
 
@@ -880,7 +906,7 @@ class _Run:
             return
         field = wf.get("workflow_state_field") or "workflow_state"
         state = plan.get(field) or ""
-        took = self._confirmations(pn, field)
+        took = self._confirmations(pn, field, workflow)
         self._c2(pn, took, field)
         if not state and plan.get("docstatus") == 1:
             state = "Submitted"  # no state stored on a submitted plan
@@ -926,7 +952,7 @@ class _Run:
         made, born = str(wf.get("creation") or ""), str(plan.get("creation") or "")
         return bool(made and born and born <= made)
 
-    def _confirmations(self, pn, field="workflow_state"):
+    def _confirmations(self, pn, field="workflow_state", workflow=None):
         """{awaiting state: (role label, time or "")} for each confirmation of
         the CURRENT round, read with the read right on the plan (what its
         form shows its reader). Only forward transitions count: Production
@@ -946,7 +972,11 @@ class _Run:
         then the warehouse field amb_production_confirmed_by (the current
         round's Production confirmer; emptied on send-back) when no record
         names one. Completed Workflow Action rows are NOT used: a send-back
-        completes them too, and a second round creates none."""
+        completes them too, and a second round creates none.
+        The label is the role the user took THAT step in (TASKS-532): the
+        allowed role of the workflow's own transition for the step, when the
+        user holds it; else (not held, or no transition read) the user's
+        first-match role label."""
         moves = []  # (time, from or None, to, owner)
         for v in _all("Version", filters={"ref_doctype": "Production Plan", "docname": pn},
                       fields=["data", "owner", "creation"], order_by="creation asc"):
@@ -962,13 +992,15 @@ class _Run:
                     moves.append((str(_g(c, "creation") or ""), moves[-1][2] if moves else None, to, _g(c, "owner")))
         moves.sort(key=lambda m: m[0])
         start = max((i for i, m in enumerate(moves) if m[2] in ("Draft", "Awaiting Production")), default=-1)
+        allowed = _step_roles(workflow)
         took = {}
         for when, old, new, owner in moves[start + 1:]:
             for (frm, to), confirmed in WF_FORWARD.items():
                 if new == to and (old is None or old == frm):
-                    took[confirmed] = (role_label(owner), when)  # the newest of the round wins
+                    took[confirmed] = (_step_label(owner, allowed.get(confirmed)), when)  # newest of the round wins
         if "Awaiting Production" not in took and self.plan is not None and self.plan.get(CONFIRMER_FIELD):
-            took["Awaiting Production"] = (role_label(self.plan.get(CONFIRMER_FIELD)), "")
+            took["Awaiting Production"] = (_step_label(self.plan.get(CONFIRMER_FIELD),
+                                                       allowed.get("Awaiting Production")), "")
         # a confirmation is current only while the plan's state still carries it: any reset that left no record
         # (the warehouse enable's SQL reset to Draft) leaves the plan in Draft or Awaiting Production
         plan = self.plan if self.plan is not None else {}
