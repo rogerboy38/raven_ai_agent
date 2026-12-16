@@ -327,10 +327,13 @@ def _comments(w, plan=PLAN):
     """The plan confirmed in its workflow (C1, Hugh's ruling: the workflow state),
     with the two forward transitions recorded (TASKS-528: Version rows of the state field)."""
     w.docs[("Production Plan", plan)]["workflow_state"] = "Confirmed"
-    for owner, when, old, new in ((PRODUCER, "2026-12-14 09:00:00", "Awaiting Production", "Awaiting Quality"),
-                                  (QUALITY, "2026-12-14 10:00:00", "Awaiting Quality", "Confirmed")):
+    # the shapes of Frappe's save_version per apply_workflow step (rnd ba2ad5f, TASKS-528)
+    for owner, when, changed in (
+            (PRODUCER, "2026-12-14 09:00:00", [["workflow_state", "Awaiting Production", "Awaiting Quality"],
+                                               ["amb_production_confirmed_by", "", PRODUCER]]),
+            (QUALITY, "2026-12-14 10:00:00", [["workflow_state", "Awaiting Quality", "Confirmed"]])):
         w.row("Version", ref_doctype="Production Plan", docname=plan, owner=owner, creation=when,
-              data=json.dumps({"changed": [["workflow_state", old, new]]}))
+              data=json.dumps({"changed": changed}))
 
 
 def _wo(w, name, item, bom, qty, row, plant="1 (Mix)", src="Mix Materia Prima - AMB",

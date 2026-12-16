@@ -22,17 +22,28 @@ NOT_FOUND = "No encuentro un pedido de venta ni un plan de producción llamado"
 
 
 def _move(w, when, owner, old, new, field="workflow_state"):
-    """A Version row of the state field (Frappe writes one per transition when Track Changes is on)."""
-    _version(w, when, owner, changed=[[field, old, new]])
+    """The ONE Version row Frappe's save_version writes per apply_workflow step (Track Changes on), in the shapes
+    measured on rnd ba2ad5f: Confirm Production also sets amb_production_confirmed_by ""->user, Send Back empties
+    it (user->""), Submit also changes docstatus 0->1. An empty Link is "" (cstr)."""
+    changed = [[field, old, new]]
+    if field == "workflow_state" and (old, new) == ("Awaiting Production", "Awaiting Quality"):
+        changed.append(["amb_production_confirmed_by", "", owner])
+    elif field == "workflow_state" and new == "Draft" and old in ("Awaiting Quality", "Confirmed"):
+        changed.append(["amb_production_confirmed_by", PRODUCER, ""])
+    elif field == "workflow_state" and new == "Submitted":
+        changed.append(["docstatus", 0, 1])
+    _version(w, when, owner, changed=changed)
 
 
 def _confirmed(w, state="Confirmed", docstatus=0):
-    """Round 1: both forward transitions recorded as Version rows of the state field."""
+    """Round 1: Request, Confirm Production, Confirm Quality (and Submit when the plan is Submitted)."""
     _order(w, SO1)
     _plan(w, docstatus=docstatus, wf=state)
     _move(w, "2026-12-15 08:50:00", PLANNER, "Draft", "Awaiting Production")
     _move(w, "2026-12-15 09:00:00", PRODUCER, "Awaiting Production", "Awaiting Quality")
     _move(w, "2026-12-15 10:00:00", QUALITY, "Awaiting Quality", "Confirmed")
+    if state == "Submitted":
+        _move(w, "2026-12-15 10:10:00", PLANNER, "Confirmed", "Submitted")
 
 
 def _version(w, when, owner, **data):
@@ -122,6 +133,16 @@ def test_c1_a_send_back_from_quality_names_no_confirmer(w):
     assert "Calidad por" not in out
 
 
+def test_c1_a_move_out_of_awaiting_quality_not_into_confirmed_is_no_confirmation(w):
+    """The new value is checked too: Awaiting Quality -> Awaiting Production (a state edited outside the
+    workflow's own send-back, which goes to Draft) confirms nothing."""
+    _order(w, SO1)
+    _plan(w, docstatus=1, wf="Submitted")
+    _version(w, "2026-12-15 09:00:00", QUALITY, changed=[["workflow_state", "Awaiting Quality", "Awaiting Production"]])
+    out = _audit(f"auditar rama 0 {PLAN}")
+    assert _lines(out, "C1") == [UNRECORDED] and "Calidad por" not in out
+
+
 def test_c1_only_the_current_round_counts(w):
     """The reader's M14: round 1 confirmed both, Quality sent back, round 2 has Production only."""
     _confirmed(w, "Awaiting Quality")
@@ -151,6 +172,7 @@ def test_c1_workflow_comments_in_english_or_spanish(w, names):
     _comment(w, "2026-12-15 08:50:00", PLANNER, names[0])
     _comment(w, "2026-12-15 09:00:00", PRODUCER, names[1])
     _comment(w, "2026-12-15 10:00:00", QUALITY, names[2])
+    _comment(w, "2026-12-15 10:10:00", PLANNER, "Submitted")  # Draft and Submitted stay English
     assert _lines(_audit(f"auditar rama 0 {PLAN}"), "C1") == [CONFIRMED_BOTH]
 
 
@@ -167,7 +189,7 @@ def test_c1_comments_after_a_send_back_start_a_new_round(w):
 
 def test_c1_comments_are_not_read_when_versions_record_the_state(w):
     _confirmed(w)
-    _comment(w, "2026-12-15 10:30:00", PLANNER, "Confirmed")
+    _comment(w, "2026-12-15 10:30:00", PLANNER, "Draft")  # read, it would start a new round
     assert _lines(_audit(f"auditar rama 0 {PLAN}"), "C1") == [CONFIRMED_BOTH]
 
 
@@ -183,6 +205,30 @@ def test_c1_the_warehouse_confirmer_field_names_production(w):
     assert _lines(out, "C1") == [CONFIRMED_BOTH]
     assert PRODUCER not in out
     assert "C2" not in _ids(out)
+
+
+def test_c1_the_measured_version_shapes_submit_included_say_no_c2(w):
+    """The whole real sequence (Request, Confirm Production with the confirmer field, Confirm Quality, Submit with
+    docstatus): both confirmers named, and the confirmer field and docstatus entries are no C2 change."""
+    _confirmed(w, "Submitted", docstatus=1)
+    w.docs[("Production Plan", PLAN)]["amb_production_confirmed_by"] = PRODUCER
+    out = _audit(f"auditar rama 0 {PLAN}")
+    assert _lines(out, "C1") == [CONFIRMED_BOTH]
+    assert "C2" not in _ids(out) and PRODUCER not in out
+
+
+def test_c1_an_empty_confirmer_field_is_empty(w):
+    """After a send-back the Link is "" (cstr): it names no one."""
+    _order(w, SO1)
+    _plan(w, wf="Awaiting Quality")
+    w.docs[("Production Plan", PLAN)]["amb_production_confirmed_by"] = ""
+    _move(w, "2026-12-15 09:00:00", PRODUCER, "Awaiting Production", "Awaiting Quality")
+    _move(w, "2026-12-15 09:30:00", QUALITY, "Awaiting Quality", "Draft")
+    _move(w, "2026-12-15 09:40:00", PLANNER, "Draft", "Awaiting Production")
+    w.docs[("Production Plan", PLAN)]["workflow_state"] = "Awaiting Production"
+    out = _audit(f"auditar rama 0 {PLAN}")
+    assert _lines(out, "C1") == [f"- C1 {PLAN}: falta la confirmación de Producción"]
+    assert "Producción por" not in out
 
 
 def test_c1_completed_workflow_actions_name_no_one(w):
