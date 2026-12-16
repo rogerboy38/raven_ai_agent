@@ -62,6 +62,9 @@ def _match(row, filters):
             elif op == "!=":
                 if value == arg:
                     return False
+            elif op == "like":  # supported so that a loose lookup is caught by its assertion, not by the fake
+                if not re.fullmatch(re.escape(arg).replace("%", ".*"), str(value or ""), re.I):
+                    return False
             elif op == "is":
                 if (arg == "set") != bool(value):
                     return False
@@ -116,6 +119,12 @@ class AuditWorld(World):
         self.db.commit = MagicMock(side_effect=lambda *a, **k: self.writes.append(("commit", None, None, k)))
         m.setattr(frappe, "get_doc", MagicMock(side_effect=self._get_doc2), raising=False)
 
+    def _has_permission(self, doctype=None, ptype="read", doc=None, user=None, **kw):
+        """MariaDB loads a document whatever the case of the typed name."""
+        if isinstance(doc, str):
+            doc = self._exists_ci(doctype, doc) or doc
+        return super()._has_permission(doctype, ptype, doc, user, **kw)
+
     def _exists_ci(self, doctype, name=None, *a, **k):
         """MariaDB compares names without case: the stored name comes back."""
         if isinstance(name, str):
@@ -130,6 +139,7 @@ class AuditWorld(World):
             return AuditDoc(self, d.pop("doctype"), None, **d)
         doctype, name = args[0], args[1] if len(args) > 1 else None
         self.loaded.append((doctype, name))
+        name = self._exists_ci(doctype, name) or name  # MariaDB: any case
         if (doctype, name) not in self.existing:
             raise self.frappe.DoesNotExistError(f"{doctype} {name} not found")
         return AuditDoc(self, doctype, name, **copy.deepcopy(self.docs.get((doctype, name), {})))
@@ -617,6 +627,18 @@ def test_rule3_an_unreadable_order_is_left_out_without_its_name(w):
     _plan(w, orders=(SO1,), qty=200)
     out = _audit(f"auditar rama 0 {PLAN}")
     assert SO2 not in out and ("Sales Order", SO2) not in w.loaded
+    assert not [c for c in w.db.get_value.call_args_list if c.args[:2] == ("Sales Order", SO2)]
+
+
+def test_rule3_a_refused_item_read_answers_not_readable_and_reads_no_item(w):
+    _order(w, SO1)
+    _plan(w)
+    w.doctype_rights.discard(("Item", "read"))
+    out = _audit(f"auditar rama 0 {PLAN}")
+    for cid in ("O2", "P2", "P6"):
+        assert any("no legible para ti / not readable by you" in ln for ln in _lines(out, cid)), cid
+    assert not [c for c in w.db.get_value.call_args_list if c.args[:1] == ("Item",)]
+    assert "C1" in _ids(out)  # the other checks still answer
 
 
 def test_rule3_an_unreadable_plan_or_order_name_answers_like_a_missing_one(w):
