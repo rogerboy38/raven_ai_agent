@@ -29,8 +29,9 @@ documents the author may not read: such a DocType answers "no legible para
 ti" with no number.
 
 A check whose read is refused is not judged: its line goes to the group
-"No legible para ti / not readable by you" (never under a grade), and it does
-not stop the state: the first line names the gates it could not check.
+"No legible para ti / not readable by you" (never under a grade). An
+unreadable GATE is a gap: the state stops before it and the next step says it
+could not be checked by this asker and which DocType reader to ask.
 
 C1 (Hugh's ruling, fix round 2) reads the Production Plan's workflow state
 (Draft, Awaiting Production, Awaiting Quality, Confirmed, Submitted,
@@ -93,6 +94,10 @@ WF_AWAITING = {"Awaiting Production": "Producción", "Awaiting Quality": "Calida
 WF_INTO = {"Awaiting Quality": "Awaiting Production", "Confirmed": "Awaiting Quality"}
 NO_WORKFLOW = ("no verificable: este sitio no tiene el flujo de confirmación / "
                "not checkable: this site has no confirmation workflow")
+# an unreadable gate: the DocType named in its next step, and the role label
+# that reads it when one fits (otherwise the gate's own role)
+UNREAD_DOCTYPE = {"pedidos de venta": "Sales Order", "la tabla AMB Plan Work Order Defaults": SETTINGS}
+UNREAD_ROLE = {"Sales Order": "Ventas", SETTINGS: "Sistemas"}
 HOLD_FIELD = "custom_qc_hold"  # Warehouse "QC Hold Warehouse" (rnd fixture), permission level 1
 HOLD_PERMLEVEL = 1
 
@@ -284,6 +289,16 @@ def _value(doctype, name, fields):
     return {f: getattr(out, f, None) for f in fields}
 
 
+class _Unread:
+    """A gate that could not be read: false (a gap), with the check id."""
+
+    def __init__(self, cid):
+        self.cid = cid
+
+    def __bool__(self):
+        return False
+
+
 class Finding:
     __slots__ = ("cid", "grade", "doc", "text", "first")
 
@@ -428,7 +443,7 @@ class _Run:
         self.sub_expected = None  # P6: the items the chain should have rows for (None: not known)
         self.settings_rows = None  # W6/W8: rows of the settings table; None when not readable
         self.settings_why = ""
-        self.blind = set()  # gates passed only because they could not be read
+        self.unread_dt = {}  # check -> the DocType its refused read was on
         self.c1_step = None  # (step, role) when C1 stops the state
         self.strays = []  # O7: [(order, own order, document)]
 
@@ -443,8 +458,10 @@ class _Run:
 
     def unreadable(self, cid, grade, doc, what=""):
         """A check whose read is refused: not judged, filed under the
-        unreadable group (``grade`` is kept for the record only)."""
+        unreadable group (``grade`` is kept for the record only). A gate
+        that could not be read is a gap: it stops the state."""
         self.findings.append(Finding(cid, "U", doc, f"{what}: {NOT_READABLE}" if what else NOT_READABLE))
+        self.unread_dt.setdefault(cid, UNREAD_DOCTYPE.get(what, what) or "")
         if self.state.get(cid) is not False:
             self.state[cid] = "U"
 
@@ -453,12 +470,14 @@ class _Run:
         self.findings.append(Finding(cid, "I", doc, text))
 
     def passed(self, *cids):
-        """True when every check passed or could not be read (not judged);
-        the unread ones are named in the first line."""
-        ok = all(self.state.get(c) in (True, "U") for c in cids)
-        if ok:
-            self.blind.update(c for c in cids if self.state.get(c) == "U")
-        return ok
+        """True when every check passed; an ``_Unread`` (false) when none
+        failed but one could not be read; else False."""
+        if any(self.state.get(c) is not True and self.state.get(c) != "U" for c in cids):
+            return False
+        for c in cids:
+            if self.state.get(c) == "U":
+                return _Unread(c)
+        return True
 
     # -- all checks --
     def check_all(self):
@@ -469,7 +488,7 @@ class _Run:
             self.check_confirmations()
             self.check_orders_made()
         elif self.plan_name:
-            self.unreadable("P1", "S", self.plan_name)
+            self.unreadable("P1", "S", self.plan_name, "Production Plan")
         self.check_around()
 
     # ------------------------------------------------------------ orders ----
@@ -497,7 +516,7 @@ class _Run:
             for it in _rows(d, "items"):
                 code = _g(it, "item_code")
                 if not item_ok:
-                    self.unreadable("O2", "S", so)
+                    self.unreadable("O2", "S", so, "Item")
                     break
                 v = _value("Item", code, ["variant_of", "has_variants"])
                 if v.get("has_variants"):
@@ -607,12 +626,12 @@ class _Run:
         for row in po:
             code, bom = _g(row, "item_code"), _g(row, "bom_no")
             if not (bom_ok and item_ok):
-                self.unreadable("P2", "S", pn)
+                self.unreadable("P2", "S", pn, "BOM")
                 break
             default = _value("Item", code, ["default_bom"]).get("default_bom")
             b = _value("BOM", bom, ["is_active", "is_default", "docstatus"]) if bom and a.may("BOM", bom) else None
             if b is None and bom:
-                self.unreadable("P2", "S", bom)
+                self.unreadable("P2", "S", bom, "BOM")
                 continue
             why = []
             if not bom:
@@ -1182,6 +1201,10 @@ class _Run:
         ]
         reached = "R0.0"
         for i, (state, ok, step, role) in enumerate(steps):
+            if isinstance(ok, _Unread):
+                dt = self.unread_dt.get(ok.cid) or "los datos de esta revisión"
+                return (reached, f"{ok.cid} no legible para ti: pedir la auditoría a quien pueda leer {dt}",
+                        UNREAD_ROLE.get(dt, role))
             if not ok:
                 return reached, step, role
             # a state is reached when the last of its gates has passed
@@ -1199,12 +1222,7 @@ class _Run:
     def render(self):
         reached, step, role = self._stop()
         subject = f"del plan {self.plan_name}" if self.plan_name else f"del pedido {self.a.name}"
-        blind = ""
-        if self.blind:
-            order = [c for c in ("O1", "P1", "P2", "P5", "C1", "W1", "W9", "W2", "W3", "W4", "W6", "W10")
-                     if c in self.blind]
-            blind = f" Sin comprobar (no legible para ti): {', '.join(order)}."
-        lines = [_md(f"Rama 0 {subject}: estado {reached} de R0.10. Siguiente paso: {step}, de {role}.{blind}")]
+        lines = [_md(f"Rama 0 {subject}: estado {reached} de R0.10. Siguiente paso: {step}, de {role}.")]
         shown = 0
         left = 0
         for grade, label in GRADES + (("U", None),):
