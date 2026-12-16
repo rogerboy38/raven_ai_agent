@@ -1777,3 +1777,56 @@ def test_r5b_a_lowercasing_handle_audits_the_name_as_typed(w, monkeypatch, handl
     low = chat.say(f"{handle} auditar rama 0 {so.lower()}")
     assert low.startswith("No encuentro un pedido de venta ni un plan de producción llamado")
     assert so.lower() in low and PLAN not in low
+
+
+# ------------------------------------- fix round 6 (rd5) ----
+NOT_FOUND = "No encuentro un pedido de venta ni un plan de producción llamado"
+
+
+@pytest.mark.parametrize("handle", ["@ai", "@sales_order_bot", "@executive"])
+@pytest.mark.parametrize("shape", ["inside", "trailing"])
+def test_r6_a_mention_in_or_after_the_name_stays_part_of_it_on_every_route(w, monkeypatch, handle, shape):
+    _order(w, SO1)
+    _plan(w)
+    _no_provider(monkeypatch)
+    chat = V1Chat(w, monkeypatch, v2=False)
+    name = SO1.replace("Cliente ", "Cliente @iot ") if shape == "inside" else f"{SO1} @iot"
+    posted = chat.say(f"{handle} auditar rama 0 {name}")
+    assert posted.startswith(NOT_FOUND) and f"«{name}»" in posted and PLAN not in posted
+    # the same text with no stray mention finds it, on the same route
+    assert chat.say(f"{handle} auditar rama 0 {SO1}").startswith(f"Rama 0 del plan {PLAN}:")
+
+
+def test_r6_both_routes_read_the_same_name_from_the_same_text():
+    from raven_ai_agent.api.agent import _typed_query
+
+    for tail in ("SO-1 Cliente SA", "SO-1 Cliente @iot SA", "SO-1 Cliente SA @iot", "X@iot"):
+        a = _typed_query(f"@ai auditar rama 0 {tail}")
+        b = _typed_query(f"@sales_order_bot auditar rama 0 {tail}")
+        c = _typed_query(f"@executive @iot auditar rama 0 {tail}")
+        assert a == b == c == f"auditar rama 0 {tail}"
+
+
+def test_r6_other_handle_route_asks_every_right_for_the_message_owner(w, monkeypatch):
+    _clean_plan(w)
+    _no_provider(monkeypatch)
+    chat = V1Chat(w, monkeypatch, v2=False)
+    monkeypatch.setattr(w.frappe.session, "user", "Administrator", raising=False)  # e.g. an API insert
+    w.checks.clear()
+    posted = chat.say(f"@sales_order_bot auditar rama 0 {PLAN}")
+    assert posted.startswith(f"Rama 0 del plan {PLAN}:")
+    assert w.checks and {c[3] for c in w.checks} == {AUTHOR}
+
+
+@pytest.mark.parametrize("handle,bot", [("@sales_order_bot", "sales_order_bot"), ("@executive", "executive")])
+def test_r6_the_reply_is_posted_by_the_addressed_bot(w, monkeypatch, handle, bot):
+    from raven_ai_agent.api import agent as agent_mod
+
+    _clean_plan(w)
+    _no_provider(monkeypatch)
+    chat = V1Chat(w, monkeypatch, v2=False)
+    asked = []
+    real = agent_mod._answering_bot
+    monkeypatch.setattr(agent_mod, "_answering_bot", lambda name=None, *a, **k: (asked.append(name), real(name))[1])
+    assert chat.say(f"{handle} auditar rama 0 {PLAN}").startswith(f"Rama 0 del plan {PLAN}:")
+    assert asked == [bot]
