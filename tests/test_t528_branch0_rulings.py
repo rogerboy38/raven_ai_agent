@@ -249,6 +249,33 @@ def test_c1_awaiting_quality_keeps_production_drops_quality(w):
                                  f"de la confirmación de Producción (2026-12-15 09:00)"]
 
 
+def test_c1_c2_the_round_still_matters_when_the_state_carries_a_confirmation(w):
+    """The state check does not replace the round: after a reset with no record and a new request, the plan sits
+    in Awaiting Quality but this round's Production confirmation left a comment in a language the audit does not
+    read. Round 1's confirmer must not stand in for it (C1 names no one, C2 has no baseline)."""
+    _order(w, SO1)
+    _plan(w, wf="Awaiting Quality")
+    _comment(w, "2026-12-15 08:50:00", PLANNER, "Awaiting Production")
+    _comment(w, "2026-12-15 09:00:00", PRODUCER, "Awaiting Quality")  # round 1
+    # the warehouse enable's SQL reset: no record; then the new request
+    _comment(w, "2026-12-16 08:00:00", PLANNER, "Awaiting Production")
+    _comment(w, "2026-12-16 08:10:00", PRODUCER, "En attente de Qualité")  # not a name the audit reads
+    _version(w, "2026-12-16 08:30:00", PLANNER, changed=[["reserve_stock", 0, 1]])
+    out = _audit(f"auditar rama 0 {PLAN}")
+    assert _lines(out, "C1") == [f"- C1 {PLAN}: falta la confirmación de Calidad"]
+    assert "C2" not in _ids(out) and "después de la confirmación" not in out
+
+
+def test_c2_a_quality_confirmation_the_state_no_longer_carries_is_no_baseline(w):
+    """The plan sits in Awaiting Quality (reset with no record): a Quality confirmation on record is not current."""
+    _order(w, SO1)
+    _plan(w, wf="Awaiting Quality")
+    _move(w, "2026-12-15 10:00:00", QUALITY, "Awaiting Quality", "Confirmed")
+    _version(w, "2026-12-15 10:30:00", PLANNER, changed=[["reserve_stock", 0, 1]])
+    out = _audit(f"auditar rama 0 {PLAN}")
+    assert "C2" not in _ids(out) and "Calidad por" not in out
+
+
 def test_c1_spanish_comment_names_are_read_as_transitions(w):
     """A07 (the reader's Y2): the Spanish next-state names, and "Draft" untranslated, are transitions: a send-back
     in comments starts a new round, and the round's Spanish confirmations name their roles."""
