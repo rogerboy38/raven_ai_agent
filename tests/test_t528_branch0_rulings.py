@@ -175,6 +175,48 @@ def test_c1_only_the_current_round_counts(w):
                                  f"de la confirmación de Producción (2026-12-15 11:20)"]
 
 
+def test_c1_a_reset_by_sql_leaves_no_record_the_new_request_starts_the_round(w):
+    """Round 2c, the reader's Y1: round 1 confirmed; the warehouse enable resets the plan to Draft by SQL (no
+    Version, no Comment); a new request (Draft -> Awaiting Production); the Planner edits."""
+    _confirmed(w, "Awaiting Production")
+    _move(w, "2026-12-16 08:00:00", PLANNER, "Draft", "Awaiting Production")
+    _version(w, "2026-12-16 08:30:00", PLANNER, changed=[["reserve_stock", 0, 1]])
+    out = _audit(f"auditar rama 0 {PLAN}")
+    assert "C2" not in _ids(out) and "después de la confirmación" not in out
+    assert _lines(out, "C1") == [f"- C1 {PLAN}: falta la confirmación de Producción"]
+
+
+def test_c1_a_reset_by_sql_on_the_comment_path_too(w):
+    _order(w, SO1)
+    _plan(w, wf="Awaiting Production")
+    _comment(w, "2026-12-15 08:50:00", PLANNER, "En espera de Producción")
+    _comment(w, "2026-12-15 09:00:00", PRODUCER, "En espera de Calidad")
+    _comment(w, "2026-12-15 10:00:00", QUALITY, "Confirmado")
+    _comment(w, "2026-12-16 08:00:00", PLANNER, "Awaiting Production")  # after the SQL reset: no Draft comment
+    out = _audit(f"auditar rama 0 {PLAN}")
+    assert _lines(out, "C1") == [f"- C1 {PLAN}: falta la confirmación de Producción"]
+    assert "por Producción" not in out and "C2" not in _ids(out)
+
+
+def test_c1_spanish_comment_names_are_read_as_transitions(w):
+    """A07 (the reader's Y2): the Spanish next-state names, and "Draft" untranslated, are transitions: a send-back
+    in comments starts a new round, and the round's Spanish confirmations name their roles."""
+    _order(w, SO1)
+    _plan(w, docstatus=1, wf="Submitted")
+    _comment(w, "2026-12-15 08:00:00", PLANNER, "En espera de Producción")
+    _comment(w, "2026-12-15 08:10:00", PRODUCER, "En espera de Calidad")
+    _comment(w, "2026-12-15 08:20:00", QUALITY, "Draft")  # send-back: round 1 dropped
+    _comment(w, "2026-12-15 08:50:00", PLANNER, "En espera de Producción")
+    _comment(w, "2026-12-15 09:00:00", PRODUCER, "En espera de Calidad")
+    _comment(w, "2026-12-15 10:00:00", QUALITY, "Confirmado")
+    _comment(w, "2026-12-15 10:10:00", PLANNER, "Submitted")
+    w.track_changes["Production Plan"] = 0
+    out = _audit(f"auditar rama 0 {PLAN}")
+    assert _lines(out, "C1") == [CONFIRMED_BOTH]
+    assert _lines(out, "C2") == [f"- C2 {PLAN}: no verificable: el plan de producción no guarda historial de cambios "
+                                 f"/ not checkable: the production plan keeps no change history"]
+
+
 def test_c1_the_newest_forward_transition_of_the_round_names_the_role(w):
     _confirmed(w)
     _move(w, "2026-12-15 10:30:00", PLANNER, "Awaiting Quality", "Confirmed")  # a later one in the same round

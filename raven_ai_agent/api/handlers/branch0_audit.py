@@ -908,8 +908,12 @@ class _Run:
         the CURRENT round, read with the read right on the plan (what its
         form shows its reader). Only forward transitions count: Production
         = Awaiting Production -> Awaiting Quality, Quality = Awaiting Quality
-        -> Confirmed; the round starts after the last move into Draft (a
-        send-back). Sources, in order:
+        -> Confirmed; the round starts at the last move into Draft (a
+        send-back) or out of it into Awaiting Production (a request: the
+        warehouse app's enable resets waiting plans to Draft by SQL, which
+        leaves no record, so only the new request marks the round). The
+        workflow has no other way into Awaiting Production, so for comments
+        (which name only the next state) any move into it counts. Sources, in order:
         1. Version rows of the state field (old and new value both checked);
         2. else the "Workflow" Comments apply_workflow writes (content = the
            next state, translated in the actor's language);
@@ -931,7 +935,7 @@ class _Run:
                 if to:  # a comment names only the next state: the previous comment's is its "from"
                     moves.append((str(_g(c, "creation") or ""), moves[-1][2] if moves else None, to, _g(c, "owner")))
         moves.sort(key=lambda m: m[0])
-        start = max((i for i, m in enumerate(moves) if m[2] == "Draft"), default=-1)
+        start = max((i for i, m in enumerate(moves) if m[2] in ("Draft", "Awaiting Production")), default=-1)
         took = {}
         for when, old, new, owner in moves[start + 1:]:
             for (frm, to), confirmed in WF_FORWARD.items():
