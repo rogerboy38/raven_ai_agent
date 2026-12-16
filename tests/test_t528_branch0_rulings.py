@@ -2,7 +2,9 @@
 
 C1 pre-workflow note, O2 templates only, O5 empty packing plan = I, W4 only when
 both plant fields are empty, no autonomy prefix on any route, C2 (rows or switches
-changed after a confirmation). DB-free, on the TASKS-527 fakes."""
+changed after a confirmation). Round 2: W4 by the minter's digit, C2 without
+history, the current round's forward transitions, SF1-SF3, W6 in Spanish.
+DB-free, on the TASKS-527 fakes."""
 
 import json
 from types import SimpleNamespace
@@ -19,17 +21,32 @@ from test_t527_branch0_audit import (  # noqa: F401  (w is the fixture)
 NOT_FOUND = "No encuentro un pedido de venta ni un plan de producción llamado"
 
 
+def _move(w, when, owner, old, new, field="workflow_state"):
+    """A Version row of the state field (Frappe writes one per transition when Track Changes is on)."""
+    _version(w, when, owner, changed=[[field, old, new]])
+
+
 def _confirmed(w, state="Confirmed", docstatus=0):
+    """Round 1: both forward transitions recorded as Version rows of the state field."""
     _order(w, SO1)
     _plan(w, docstatus=docstatus, wf=state)
-    for st, user, role, when in (("Awaiting Production", PRODUCER, "Manufacturing User", "2026-12-15 09:00:00"),
-                                 ("Awaiting Quality", QUALITY, "Quality Manager", "2026-12-15 10:00:00")):
-        w.row("Workflow Action", reference_doctype="Production Plan", reference_name=PLAN, status="Completed",
-              workflow_state=st, completed_by=user, completed_by_role=role, modified=when)
+    _move(w, "2026-12-15 08:50:00", PLANNER, "Draft", "Awaiting Production")
+    _move(w, "2026-12-15 09:00:00", PRODUCER, "Awaiting Production", "Awaiting Quality")
+    _move(w, "2026-12-15 10:00:00", QUALITY, "Awaiting Quality", "Confirmed")
 
 
 def _version(w, when, owner, **data):
     w.row("Version", ref_doctype="Production Plan", docname=PLAN, owner=owner, creation=when, data=json.dumps(data))
+
+
+def _comment(w, when, owner, content):
+    w.row("Comment", reference_doctype="Production Plan", reference_name=PLAN, comment_type="Workflow",
+          owner=owner, content=content, creation=when)
+
+
+CONFIRMED_BOTH = f"- C1 {PLAN}: confirmado en el flujo: Producción por Producción; Calidad por Calidad"
+UNRECORDED = f"- C1 {PLAN}: confirmación sin registro en el flujo"
+PRE_NOTE = f"- C1 {PLAN}: sin confirmación registrada (plan enviado antes del flujo de confirmación)"
 
 
 # ------------------------------------------------------------ C1 ----
@@ -38,22 +55,143 @@ def _version(w, when, owner, **data):
 def test_c1_a_plan_submitted_before_the_workflow_passes_with_a_note(w, state):
     _order(w, SO1)
     _plan(w, docstatus=1, wf=state)
+    w.docs[("Production Plan", PLAN)]["modified"] = "2026-11-20 10:00:00"  # before Workflow.creation
     out = _audit(f"auditar rama 0 {PLAN}")
-    assert _lines(out, "C1") == [f"- C1 {PLAN}: sin confirmación registrada (plan enviado antes del flujo de "
-                                 f"confirmación)"]
+    assert _lines(out, "C1") == [PRE_NOTE]
     assert _lines(out, "C1")[0] in _group(out, "I (") and _state(out)[0] == "R0.6"
+
+
+def test_c1_modified_equal_to_the_workflow_creation_is_before_it(w):
+    _order(w, SO1)
+    _plan(w, docstatus=1, wf="")
+    w.docs[("Production Plan", PLAN)]["modified"] = "2026-12-01 08:00:00"
+    assert _lines(_audit(f"auditar rama 0 {PLAN}"), "C1") == [PRE_NOTE]
+
+
+@pytest.mark.parametrize("state,docstatus", [("Submitted", 1), ("", 1), ("Confirmed", 0), ("Confirmed", 1)])
+def test_c1_done_after_the_workflow_existed_without_a_record_is_p(w, state, docstatus):
+    """SF1: written after Workflow.creation and no forward-transition record."""
+    _order(w, SO1)
+    _plan(w, docstatus=docstatus, wf=state)
+    out = _audit(f"auditar rama 0 {PLAN}")
+    assert _lines(out, "C1") == [UNRECORDED]
+    assert _lines(out, "C1")[0] in _group(out, "P (") and _state(out)[0] == "R0.5"
+    assert "sin confirmación registrada" not in out
+
+
+def test_c1_a_plan_with_no_modified_is_not_taken_as_pre_workflow(w):
+    _order(w, SO1)
+    _plan(w, docstatus=1, wf="Submitted")
+    w.docs[("Production Plan", PLAN)]["modified"] = None
+    assert _lines(_audit(f"auditar rama 0 {PLAN}"), "C1") == [UNRECORDED]
+
+
+def test_c1_a_cancelled_plan_with_an_empty_state_is_not_confirmed(w):
+    """The reader's M03."""
+    _order(w, SO1)
+    _plan(w, docstatus=2, wf="")
+    w.docs[("Production Plan", PLAN)]["modified"] = "2026-11-20 10:00:00"
+    out = _audit(f"auditar rama 0 {PLAN}")
+    assert _lines(out, "C1") == [f"- C1 {PLAN}: el plan no está confirmado (estado -)"]
+    assert _state(out)[0] == "R0.5"
 
 
 def test_c1_a_submitted_plan_with_records_names_them_not_the_note(w):
     _confirmed(w, "Submitted", docstatus=1)
     out = _audit(f"auditar rama 0 {PLAN}")
-    assert _lines(out, "C1") == [f"- C1 {PLAN}: confirmado en el flujo: Producción por Producción; Calidad por Calidad"]
+    assert _lines(out, "C1") == [CONFIRMED_BOTH]
+    assert _state(out)[0] == "R0.6"
 
 
-def test_c1_confirmed_without_records_has_no_note(w):
+def test_c1_versions_check_the_old_and_the_new_value(w):
     _order(w, SO1)
     _plan(w, wf="Confirmed")
-    assert "C1" not in _ids(_audit(f"auditar rama 0 {PLAN}"))
+    _move(w, "2026-12-15 09:00:00", PRODUCER, "Draft", "Awaiting Quality")  # not from Awaiting Production
+    _move(w, "2026-12-15 10:00:00", QUALITY, "Awaiting Quality", "Confirmed")
+    assert _lines(_audit(f"auditar rama 0 {PLAN}"), "C1") == [f"- C1 {PLAN}: confirmado en el flujo: Calidad por "
+                                                              f"Calidad"]
+
+
+def test_c1_a_send_back_from_quality_names_no_confirmer(w):
+    """The reader's E2: Awaiting Quality -> Draft is not a confirmation."""
+    _order(w, SO1)
+    _plan(w, docstatus=1, wf="Submitted")
+    _move(w, "2026-12-15 09:00:00", QUALITY, "Awaiting Quality", "Draft")
+    out = _audit(f"auditar rama 0 {PLAN}")
+    assert _lines(out, "C1") == [UNRECORDED]
+    assert "Calidad por" not in out
+
+
+def test_c1_only_the_current_round_counts(w):
+    """The reader's M14: round 1 confirmed both, Quality sent back, round 2 has Production only."""
+    _confirmed(w, "Awaiting Quality")
+    _move(w, "2026-12-15 11:00:00", QUALITY, "Confirmed", "Draft")
+    _move(w, "2026-12-15 11:10:00", PLANNER, "Draft", "Awaiting Production")
+    _move(w, "2026-12-15 11:20:00", QUALITY, "Awaiting Production", "Awaiting Quality")
+    _version(w, "2026-12-15 11:15:00", PLANNER, changed=[["reserve_stock", 0, 1]])  # before round 2's confirmation
+    _version(w, "2026-12-15 11:30:00", PLANNER, changed=[["for_warehouse", "a", "b"]])
+    out = _audit(f"auditar rama 0 {PLAN}")
+    assert _lines(out, "C1") == [f"- C1 {PLAN}: falta la confirmación de Calidad"]
+    assert _lines(out, "C2") == [f"- C2 {PLAN}: For Warehouse cambiado el 2026-12-15 11:30 por Planeación, después "
+                                 f"de la confirmación de Producción (2026-12-15 11:20)"]
+
+
+def test_c1_the_newest_forward_transition_of_the_round_names_the_role(w):
+    _confirmed(w)
+    _move(w, "2026-12-15 10:30:00", PLANNER, "Awaiting Quality", "Confirmed")  # a later one in the same round
+    assert _lines(_audit(f"auditar rama 0 {PLAN}"), "C1") == [
+        f"- C1 {PLAN}: confirmado en el flujo: Producción por Producción; Calidad por Planeación"]
+
+
+@pytest.mark.parametrize("names", [("Awaiting Production", "Awaiting Quality", "Confirmed"),
+                                   ("En espera de Producción", "En espera de Calidad", "Confirmado")])
+def test_c1_workflow_comments_in_english_or_spanish(w, names):
+    _order(w, SO1)
+    _plan(w, docstatus=1, wf="Submitted")
+    _comment(w, "2026-12-15 08:50:00", PLANNER, names[0])
+    _comment(w, "2026-12-15 09:00:00", PRODUCER, names[1])
+    _comment(w, "2026-12-15 10:00:00", QUALITY, names[2])
+    assert _lines(_audit(f"auditar rama 0 {PLAN}"), "C1") == [CONFIRMED_BOTH]
+
+
+def test_c1_comments_after_a_send_back_start_a_new_round(w):
+    _order(w, SO1)
+    _plan(w, wf="Awaiting Quality")
+    _comment(w, "2026-12-15 09:00:00", PRODUCER, "En espera de Calidad")
+    _comment(w, "2026-12-15 09:10:00", QUALITY, "Draft")
+    _comment(w, "2026-12-15 09:20:00", PLANNER, "Awaiting Production")
+    out = _audit(f"auditar rama 0 {PLAN}")
+    assert _lines(out, "C1") == [f"- C1 {PLAN}: falta la confirmación de Calidad"]
+    assert "C2" not in _ids(out)  # no confirmation in the current round: nothing to compare against
+
+
+def test_c1_comments_are_not_read_when_versions_record_the_state(w):
+    _confirmed(w)
+    _comment(w, "2026-12-15 10:30:00", PLANNER, "Confirmed")
+    assert _lines(_audit(f"auditar rama 0 {PLAN}"), "C1") == [CONFIRMED_BOTH]
+
+
+def test_c1_the_warehouse_confirmer_field_names_production(w):
+    _order(w, SO1)
+    _plan(w, wf="Awaiting Quality")
+    w.docs[("Production Plan", PLAN)]["amb_production_confirmed_by"] = PRODUCER
+    out = _audit(f"auditar rama 0 {PLAN}")
+    assert _lines(out, "C1") == [f"- C1 {PLAN}: falta la confirmación de Calidad"]
+    w.docs[("Production Plan", PLAN)]["workflow_state"] = "Confirmed"
+    _move(w, "2026-12-15 10:00:00", QUALITY, "Awaiting Quality", "Confirmed")
+    out = _audit(f"auditar rama 0 {PLAN}")
+    assert _lines(out, "C1") == [CONFIRMED_BOTH]
+    assert PRODUCER not in out
+    assert "C2" not in _ids(out)
+
+
+def test_c1_completed_workflow_actions_name_no_one(w):
+    _order(w, SO1)
+    _plan(w, docstatus=1, wf="Submitted")
+    w.row("Workflow Action", reference_doctype="Production Plan", reference_name=PLAN, status="Completed",
+          workflow_state="Awaiting Production", completed_by=PRODUCER, completed_by_role="Manufacturing User",
+          modified="2026-12-15 09:00:00")
+    assert _lines(_audit(f"auditar rama 0 {PLAN}"), "C1") == [UNRECORDED]
 
 
 # ------------------------------------------------------------ O2 / O5 ----
@@ -91,22 +229,38 @@ def test_o5_a_kilo_mismatch_stays_s(w):
 
 # ------------------------------------------------------------ W4 ----
 
-def test_w4_with_the_orders_own_plant_code_is_an_information_line(w):
+@pytest.mark.parametrize("own,digit", [("3", "3"), ("3 (Juice)", "3"), ("12", "12")])
+def test_w4_the_orders_plant_code_with_a_digit_is_an_information_line(w, own, digit):
     _submitted_plan(w)
-    _wo_set(w, WO_GEL, custom_plant_code="3")
+    _wo_set(w, WO_GEL, custom_plant_code=own)
     out = _audit(f"auditar rama 0 {PLAN}")
-    assert _lines(out, "W4") == [f"- W4 {WO_GEL}: Production Plant AMB vacía: el número de lote usará el Plant Code "
-                                 f"de la orden (custom_plant_code): 3"]
+    assert _lines(out, "W4") == [f"- W4 {WO_GEL}: Production Plant AMB vacía: el número de lote tomará el dígito "
+                                 f"{digit} del Plant Code de la orden (custom_plant_code)"]
     assert _lines(out, "W4")[0] in _group(out, "I (")
     assert "(W4)" not in _state(out)[1]
 
 
-def test_w4_both_empty_is_still_the_defect(w):
+@pytest.mark.parametrize("own", ["Dry", "Mix", "Juice", "  ", "", None, " 3"])
+def test_w4_a_word_or_blank_plant_code_is_still_the_defect(w, own):
+    """Hugh's ruling: the minter takes only leading digits (else "1", Mix's); " 3" has none either."""
     _submitted_plan(w)
-    _wo_set(w, WO_GEL, custom_plant_code="")
+    _wo_set(w, WO_GEL, custom_plant_code=own)
     out = _audit(f"auditar rama 0 {PLAN}")
     assert _lines(out, "W4") == [f"- W4 {WO_GEL}: Production Plant AMB vacía: su número de lote tomaría el dígito de Mix"]
     assert _lines(out, "W4")[0] in _group(out, "D (") and "(W4)" in _state(out)[1]
+
+
+def test_w4_mirrors_the_lot_minter():
+    """The agent's digit equals the minter's rule (batch_amb set_batch_naming: leading digits, else "1") for every
+    value the minter would not turn into Mix's "1"."""
+    import re
+
+    from raven_ai_agent.api.handlers.branch0_audit import _mint_digit
+
+    for value in ("3", "3 (Juice)", "12", "Dry", "Mix", "  ", "", " 3", "1", "0"):
+        m = re.match(r"\d+", str(value))
+        minted = m.group() if m else "1"
+        assert _mint_digit(value) == (minted if m else None), value
 
 
 # ------------------------------------------------------------ no autonomy prefix ----
@@ -174,7 +328,8 @@ def test_c2_rows_changed_after_a_confirmation_labels_time_role_no_values(w):
 
 
 @pytest.mark.parametrize("table,label", [("po_items", "Assembly Items"), ("sub_assembly_items", "Sub Assembly Items"),
-                                         ("mr_items", "Raw Materials")])
+                                         ("mr_items", "Raw Materials"), ("sales_orders", "Sales Orders"),
+                                         ("material_requests", "Material Requests")])
 def test_c2_each_table(w, table, label):
     _confirmed(w)
     _version(w, "2026-12-15 12:00:00", PRODUCER, removed=[[table, {"idx": 1}]])
@@ -186,13 +341,84 @@ def test_c2_each_table(w, table, label):
 def test_c2_after_only_the_production_confirmation(w):
     _order(w, SO1)
     _plan(w, wf="Awaiting Quality")
-    w.row("Workflow Action", reference_doctype="Production Plan", reference_name=PLAN, status="Completed",
-          workflow_state="Awaiting Production", completed_by=PRODUCER, completed_by_role="Manufacturing User",
-          modified="2026-12-15 09:00:00")
+    _move(w, "2026-12-15 09:00:00", PRODUCER, "Awaiting Production", "Awaiting Quality")
     _version(w, "2026-12-15 09:30:00", PLANNER, changed=[["for_warehouse", "a", "b"]])
     assert _lines(_audit(f"auditar rama 0 {PLAN}"), "C2") == [
         f"- C2 {PLAN}: For Warehouse cambiado el 2026-12-15 09:30 por Planeación, después de la confirmación de "
         f"Producción (2026-12-15 09:00)"]
+
+
+@pytest.mark.parametrize("field,label", [("include_non_stock_items", "Include Non Stock Items"),
+                                         ("include_subcontracted_items", "Include Subcontracted Items"),
+                                         ("combine_items", "Consolidate Sales Order Items"),
+                                         ("combine_sub_items", "Consolidate Sub Assembly Items"),
+                                         ("sub_assembly_warehouse", "Sub Assembly Warehouse")])
+def test_c2_watches_the_other_switches(w, field, label):
+    """SF2."""
+    _confirmed(w)
+    _version(w, "2026-12-15 12:00:00", PLANNER, changed=[[field, 0, 1]])
+    assert _lines(_audit(f"auditar rama 0 {PLAN}"), "C2") == [
+        f"- C2 {PLAN}: {label} cambiado el 2026-12-15 12:00 por Planeación, después de la confirmación de "
+        f"Producción (2026-12-15 09:00)"]
+
+
+def test_c2_a_change_at_exactly_the_confirmation_time_does_not_count(w):
+    """The reader's M10: a change with the confirmation's own time was saved with it (the same save), so only a
+    later one counts."""
+    _confirmed(w)
+    _version(w, "2026-12-15 09:00:00", PLANNER, changed=[["reserve_stock", 0, 1]])
+    assert "C2" not in _ids(_audit(f"auditar rama 0 {PLAN}"))
+    _version(w, "2026-12-15 09:00:01", PLANNER, changed=[["reserve_stock", 1, 0]])
+    assert _lines(_audit(f"auditar rama 0 {PLAN}"), "C2")
+
+
+def test_c2_a_confirmation_with_no_time_is_no_baseline(w):
+    """The reader's M16: a confirmation with no time names its role (C1) but is not compared against (C2)."""
+    _order(w, SO1)
+    _plan(w, wf="Confirmed")
+    _move(w, None, PRODUCER, "Awaiting Production", "Awaiting Quality")
+    _move(w, None, QUALITY, "Awaiting Quality", "Confirmed")
+    _version(w, "2026-12-15 12:00:00", PLANNER, changed=[["reserve_stock", 0, 1]])
+    out = _audit(f"auditar rama 0 {PLAN}")
+    assert _lines(out, "C1") == [CONFIRMED_BOTH]
+    assert "C2" not in _ids(out)
+
+
+def test_c2_a_send_back_then_an_edit_is_not_after_a_confirmation(w):
+    """The reader's E1: Production sends back, the Planner edits and asks again."""
+    _order(w, SO1)
+    _plan(w, wf="Awaiting Production")
+    w.row("Workflow Action", reference_doctype="Production Plan", reference_name=PLAN, status="Completed",
+          workflow_state="Awaiting Production", completed_by=PRODUCER, completed_by_role="Manufacturing User",
+          modified="2026-12-15 09:00:00")
+    _move(w, "2026-12-15 09:00:00", PRODUCER, "Awaiting Production", "Draft")
+    _version(w, "2026-12-15 09:30:00", PLANNER, changed=[["reserve_stock", 1, 0]])
+    _move(w, "2026-12-15 09:40:00", PLANNER, "Draft", "Awaiting Production")
+    out = _audit(f"auditar rama 0 {PLAN}")
+    assert "después de la confirmación" not in out and "C2" not in _ids(out)
+    assert _lines(out, "C1") == [f"- C1 {PLAN}: falta la confirmación de Producción"]
+
+
+def test_c2_without_track_changes_is_not_checkable(w):
+    """B2: Production Plan keeps no Versions: C2 says so, once a confirmation exists."""
+    w.track_changes["Production Plan"] = 0
+    _order(w, SO1)
+    _plan(w, wf="Confirmed")
+    _comment(w, "2026-12-15 09:00:00", PRODUCER, "En espera de Calidad")
+    _comment(w, "2026-12-15 10:00:00", QUALITY, "Confirmado")
+    out = _audit(f"auditar rama 0 {PLAN}")
+    assert _lines(out, "C2") == [f"- C2 {PLAN}: no verificable: el plan de producción no guarda historial de cambios "
+                                 f"/ not checkable: the production plan keeps no change history"]
+    assert _lines(out, "C2")[0] in _group(out, "P (") and _state(out)[0] == "R0.6"
+
+
+def test_c2_without_track_changes_and_no_confirmation_or_workflow_is_silent(w):
+    w.track_changes["Production Plan"] = 0
+    _order(w, SO1)
+    _plan(w, wf="Awaiting Production")
+    assert "C2" not in _ids(_audit(f"auditar rama 0 {PLAN}"))
+    w.tables["Workflow"] = []
+    assert "C2" not in _ids(_audit(f"auditar rama 0 {PLAN}"))
 
 
 def test_c2_other_fields_and_the_state_change_say_nothing(w):
@@ -209,3 +435,38 @@ def test_c2_without_a_confirmation_or_a_workflow_says_nothing(w):
     assert "C2" not in _ids(_audit(f"auditar rama 0 {PLAN}"))
     w.tables["Workflow"] = []
     assert "C2" not in _ids(_audit(f"auditar rama 0 {PLAN}"))
+
+
+# ------------------------------------------------------------ W6 reason in Spanish ----
+
+def _no_row_matcher(monkeypatch, with_lang, calls):
+    from t501_fakes import fake_module
+
+    if with_lang:
+        def match_row(rows, plant_code, item_code, item_group, lang=None):
+            calls.append(lang)
+            return None, ("ninguna fila es de la planta Mix" if lang == "es" else "no row of it is for plant Mix")
+    else:
+        def match_row(rows, plant_code, item_code, item_group):  # a warehouse head before TASKS-528
+            calls.append("old")
+            return None, "no row of it is for plant Mix"
+    fake_module(monkeypatch, "rnd_warehouse_management.rnd_warehouse_management.plan_defaults", match_row=match_row)
+
+
+def test_w6_asks_the_matcher_for_its_reason_in_spanish(w, monkeypatch):
+    calls = []
+    _no_row_matcher(monkeypatch, True, calls)
+    _submitted_plan(w)
+    out = _audit(f"auditar rama 0 {PLAN}")
+    assert calls and set(calls) == {"es"}
+    assert _lines(out, "W6") and all(ln.endswith("ninguna fila es de la planta Mix") for ln in _lines(out, "W6"))
+
+
+def test_w6_an_older_matcher_without_lang_gives_its_own_reason(w, monkeypatch):
+    calls = []
+    _no_row_matcher(monkeypatch, False, calls)
+    _submitted_plan(w)
+    out = _audit(f"auditar rama 0 {PLAN}")
+    assert calls and set(calls) == {"old"}
+    assert _lines(out, "W6") and all(ln.endswith("no row of it is for plant Mix") for ln in _lines(out, "W6"))
+    assert "no se pudo elegir" not in out

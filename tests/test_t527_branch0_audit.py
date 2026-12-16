@@ -126,6 +126,7 @@ class AuditWorld(World):
                                                "Quality Manager", "Stock User"}}
         self.meta_calls = []
         self.missing_fields = set()  # (doctype, fieldname) not installed on the site
+        self.track_changes = {"Production Plan": 1}  # the warehouse app's enable turns it on (TASKS-528)
         m.setattr(frappe, "get_meta", MagicMock(side_effect=self._get_meta), raising=False)
 
     def _get_meta(self, doctype, *a, **k):
@@ -134,7 +135,8 @@ class AuditWorld(World):
             roles = set(self.user_roles.get(user or AUTHOR, []))
             return [lv for (dt, lv), rs in sorted(self.level_roles.items()) if dt == doctype and roles & rs]
         return SimpleNamespace(get_permlevel_access=access,
-                               has_field=lambda f: (doctype, f) not in self.missing_fields)
+                               has_field=lambda f: (doctype, f) not in self.missing_fields,
+                               track_changes=self.track_changes.get(doctype, 0))
 
     def _has_permission(self, doctype=None, ptype="read", doc=None, user=None, **kw):
         """MariaDB loads a document whatever the case of the typed name."""
@@ -258,7 +260,7 @@ def w(monkeypatch):
     fake_module(monkeypatch, "rnd_warehouse_management.rnd_warehouse_management.plan_defaults", match_row=matcher)
     # C1: the active workflow on Production Plan, a row of the Workflow table
     world.tables["Workflow"] = [{"name": WORKFLOW, "document_type": "Production Plan", "is_active": 1,
-                                 "workflow_state_field": "workflow_state"}]
+                                 "workflow_state_field": "workflow_state", "creation": "2026-12-01 08:00:00"}]
 
     def get_workflow_name(doctype):  # Frappe's own lookup writes a framework cache key: it must not be used
         world.writes.append(("cache.hset", "workflow", doctype, {}))
@@ -306,7 +308,7 @@ def _order(w, name, docstatus=1, qty=200, po_no="OC-CLIENTE-7781", pack=True, ow
 
 def _plan(w, name=PLAN, docstatus=0, orders=(SO1,), qty=200, sales_order=SO1, combine=False, wf="Draft"):
     w.put("Production Plan", name, children=PLAN_CHILDREN, docstatus=docstatus, for_warehouse="Mix Terminado - AMB",
-          workflow_state=wf,
+          workflow_state=wf, modified="2026-12-15 08:00:00",  # written after the workflow existed (TASKS-528)
           combine_items=1 if combine else 0, ignore_existing_ordered_qty=0, skip_available_sub_assembly_item=0,
           consider_minimum_order_qty=0, include_safety_stock=0, reserve_stock=0, owner=PLANNER,
           sales_orders=[{"sales_order": so, "customer": CUSTOMER, "grand_total": 98765.43} for so in orders],
@@ -322,8 +324,13 @@ def _plan(w, name=PLAN, docstatus=0, orders=(SO1,), qty=200, sales_order=SO1, co
 
 
 def _comments(w, plan=PLAN):
-    """The plan confirmed in its workflow (C1, Hugh's ruling: the workflow state)."""
+    """The plan confirmed in its workflow (C1, Hugh's ruling: the workflow state),
+    with the two forward transitions recorded (TASKS-528: Version rows of the state field)."""
     w.docs[("Production Plan", plan)]["workflow_state"] = "Confirmed"
+    for owner, when, old, new in ((PRODUCER, "2026-12-14 09:00:00", "Awaiting Production", "Awaiting Quality"),
+                                  (QUALITY, "2026-12-14 10:00:00", "Awaiting Quality", "Confirmed")):
+        w.row("Version", ref_doctype="Production Plan", docname=plan, owner=owner, creation=when,
+              data=json.dumps({"changed": [["workflow_state", old, new]]}))
 
 
 def _wo(w, name, item, bom, qty, row, plant="1 (Mix)", src="Mix Materia Prima - AMB",
@@ -372,7 +379,9 @@ def _audit_raw(text):
 
 
 def _ids(text):
-    return {m.group(1) for m in re.finditer(r"^- (\w+) ", text, re.M)}
+    """The check ids of the finding lines; the C1 note naming the confirmers
+    (TASKS-528: every confirmed plan has one) is read with _lines, not here."""
+    return {m.group(1) for m in re.finditer(r"^- (\w+) (?!\S+: confirmado en el flujo: )", text, re.M)}
 
 
 def _state(text):
@@ -1163,6 +1172,8 @@ def test_c1_awaiting_names_the_missing_confirmation_exactly(w, wf, who):
 @pytest.mark.parametrize("wf,docstatus", [("Confirmed", 0), ("Submitted", 1)])
 def test_c1_confirmed_or_submitted_passes(w, wf, docstatus):
     _wf_plan(w, wf, docstatus=docstatus)
+    _comments(w)  # TASKS-528: with its forward transitions recorded
+    w.docs[("Production Plan", PLAN)]["workflow_state"] = wf
     out = _audit(f"auditar rama 0 {PLAN}")
     assert not [ln for ln in _lines(out, "C1") if ln not in _group(out, "I (")]
     assert _state(out)[0] == "R0.6"
@@ -1200,21 +1211,16 @@ def test_c1_a_user_with_both_roles_makes_no_difference(w):
                    for dt, f in w.get_all_calls)
 
 
-def test_c1_confirmers_from_completed_workflow_actions_as_role_labels(w):
-    _wf_plan(w, "Confirmed")
-    for state, user, role in (("Awaiting Production", PRODUCER, "Manufacturing User"),
-                              ("Awaiting Quality", QUALITY, "Quality Manager")):
-        w.row("Workflow Action", reference_doctype="Production Plan", reference_name=PLAN, status="Completed",
-              workflow_state=state, completed_by=user, completed_by_role=role, modified="2026-12-15 09:00:00")
-    w.row("Workflow Action", reference_doctype="Production Plan", reference_name=PLAN, status="Open",
-          workflow_state="Awaiting Quality", completed_by=None, completed_by_role=None, modified="2026-12-15")
+def test_c1_completed_workflow_actions_are_not_read_tasks_528(w):
+    """TASKS-528 B3: a send-back completes Workflow Action rows too, so they
+    name no confirmer; Versions (or Workflow comments) do."""
+    _wf_plan(w, "Awaiting Quality")
+    w.row("Workflow Action", reference_doctype="Production Plan", reference_name=PLAN, status="Completed",
+          workflow_state="Awaiting Production", completed_by=PRODUCER, completed_by_role="Manufacturing User",
+          modified="2026-12-15 09:00:00")
     out = _audit(f"auditar rama 0 {PLAN}")
-    assert _lines(out, "C1") == [f"- C1 {PLAN}: confirmado en el flujo: Producción por Producción; "
-                                 f"Calidad por Calidad"]
-    assert PRODUCER not in out and QUALITY not in out
-    # the Comment fallback is not read (Versions are read by C2, TASKS-528)
-    assert not any(dt == "Comment" and (f or {}).get("reference_doctype") == "Production Plan"
-                   for dt, f in w.get_all_calls)
+    assert _lines(out, "C1") == [f"- C1 {PLAN}: falta la confirmación de Calidad"]
+    assert not any(dt == "Workflow Action" for dt, _f in w.get_all_calls)
 
 
 def test_c1_confirmers_fall_back_to_versions_of_the_state_field(w):
@@ -1420,14 +1426,6 @@ def test_a_plan_naming_no_order_never_names_the_plan_as_an_order(w):
     assert state == "R0.0" and "Submit del pedido" not in step and "(O1)" in step
 
 
-def test_c1_open_workflow_actions_name_no_one(w):
-    _wf_plan(w, "Confirmed")
-    w.row("Workflow Action", reference_doctype="Production Plan", reference_name=PLAN, status="Open",
-          workflow_state="Awaiting Quality", completed_by=None, completed_by_role=None, modified="2026-12-15 11:00:00")
-    out = _audit(f"auditar rama 0 {PLAN}")
-    assert "C1" not in _ids(out)
-
-
 def test_c1_version_fallback_reads_only_the_state_field(w):
     _wf_plan(w, "Confirmed")
     w.row("Version", ref_doctype="Production Plan", docname=PLAN, owner=SELLER, creation="2026-12-15 11:00:00",
@@ -1535,6 +1533,8 @@ def test_r3_c1_reads_the_workflows_own_state_field(w):
     out = _audit(f"auditar rama 0 {PLAN}")
     assert _lines(out, "C1") == [f"- C1 {PLAN}: falta la confirmación de Calidad"]
     w.docs[("Production Plan", PLAN)]["estado_confirmacion"] = "Confirmed"
+    w.row("Version", ref_doctype="Production Plan", docname=PLAN, owner=QUALITY, creation="2026-12-15 10:00:00",
+          data=json.dumps({"changed": [["estado_confirmacion", "Awaiting Quality", "Confirmed"]]}))
     assert _state(_audit(f"auditar rama 0 {PLAN}"))[0] == "R0.6"
 
 

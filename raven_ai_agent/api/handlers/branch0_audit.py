@@ -36,10 +36,11 @@ could not be checked by this asker and which DocType reader to ask.
 C1 (Hugh's ruling, fix round 2) reads the Production Plan's workflow state
 (Draft, Awaiting Production, Awaiting Quality, Confirmed, Submitted,
 Cancelled), in the field the Workflow names (workflow_state_field); the
-confirming roles come from the workflow's own records (completed Workflow
-Action rows, else Version rows of that field, else the "Workflow" Comments
-``frappe.model.workflow.apply_workflow`` adds). With no active workflow on Production Plan, C1 is "not
-checkable" and R0.6 is not reached.
+confirming roles come from the forward transitions of the current round
+(Version rows of that field, else the "Workflow" Comments
+``frappe.model.workflow.apply_workflow`` adds, then the warehouse field
+amb_production_confirmed_by). With no active workflow on Production Plan,
+C1 is "not checkable" and R0.6 is not reached.
 
 W7 (Hugh's ruling, grade I): a plan-made order whose product is a component of
 another order of the same plan, when its target warehouse carries the hold
@@ -86,8 +87,8 @@ MAX_PLANS = 3
 
 SETTINGS = "AMB Plan Work Order Defaults"
 ITEM_PLANT_FIELD = "custom_plant_code1"  # Item "Plant Code" (amb_w_tds fixture)
-WO_PLANT_FIELD = "production_plant_amb"
-WO_OWN_PLANT_FIELD = "custom_plant_code"  # Work Order "Plant Code" (spc and rnd fixtures)  # Work Order "Production Plant AMB" (a site custom field)
+WO_PLANT_FIELD = "production_plant_amb"  # Work Order "Production Plant AMB" (a site custom field)
+WO_OWN_PLANT_FIELD = "custom_plant_code"  # Work Order "Plant Code" (spc and rnd fixtures)
 ROW_FIELDS = ("plant_code", "production_plant", "item_group", "item_code", "source_warehouse",
               "wip_warehouse", "fg_warehouse", "skip_material_transfer")
 PLAN_DEFAULTS_PREFIX = "Work Order plant defaults ("
@@ -102,8 +103,6 @@ UNREADABLE_GROUP = "No legible para ti / not readable by you"
 # C1: the Production Plan workflow (built by the warehouse app, TASKS-528)
 WF_DONE = ("Confirmed", "Submitted")
 WF_AWAITING = {"Awaiting Production": "Producción", "Awaiting Quality": "Calidad"}
-# the Workflow Comment fallback: the state a confirmation leads into -> the awaiting state it confirmed
-WF_INTO = {"Awaiting Quality": "Awaiting Production", "Confirmed": "Awaiting Quality"}
 NO_WORKFLOW = ("no verificable: este sitio no tiene el flujo de confirmación / "
                "not checkable: this site has no confirmation workflow")
 # an unreadable gate: the DocType named in its next step, and the role label
@@ -159,8 +158,24 @@ P3_FIELDS = (
 
 # C2: the plan's tables and switches watched after a confirmation, by label
 # (ERPNext 16.17 production_plan.json; sub_assembly_items has no label there)
-C2_TABLES = {"po_items": "Assembly Items", "sub_assembly_items": "Sub Assembly Items", "mr_items": "Raw Materials"}
-C2_SWITCHES = dict(P3_FIELDS, for_warehouse="For Warehouse")
+C2_TABLES = {"po_items": "Assembly Items", "sub_assembly_items": "Sub Assembly Items", "mr_items": "Raw Materials",
+             "sales_orders": "Sales Orders", "material_requests": "Material Requests"}
+C2_SWITCHES = dict(P3_FIELDS, for_warehouse="For Warehouse", include_non_stock_items="Include Non Stock Items",
+                   include_subcontracted_items="Include Subcontracted Items",
+                   combine_items="Consolidate Sales Order Items", combine_sub_items="Consolidate Sub Assembly Items",
+                   sub_assembly_warehouse="Sub Assembly Warehouse")
+NO_HISTORY = ("no verificable: el plan de producción no guarda historial de cambios / "
+              "not checkable: the production plan keeps no change history")
+UNRECORDED = "confirmación sin registro en el flujo"
+# the next-state names apply_workflow writes in a "Workflow" Comment, in the actor's language
+# (English, and the Spanish shipped by the warehouse app / Frappe)
+WF_COMMENT_NAMES = {"Draft": "Draft", "Borrador": "Draft", "Awaiting Production": "Awaiting Production",
+                    "En espera de Producción": "Awaiting Production", "Awaiting Quality": "Awaiting Quality",
+                    "En espera de Calidad": "Awaiting Quality", "Confirmed": "Confirmed", "Confirmado": "Confirmed"}
+# the forward transitions that ARE confirmations: (from, to) -> the awaiting state confirmed
+WF_FORWARD = {("Awaiting Production", "Awaiting Quality"): "Awaiting Production",
+              ("Awaiting Quality", "Confirmed"): "Awaiting Quality"}
+CONFIRMER_FIELD = "amb_production_confirmed_by"  # warehouse app: the Production confirmer, emptied on send-back
 
 
 # ------------------------------------------------------------------ entry ----
@@ -277,6 +292,19 @@ def role_label(user):
         if roles & names:
             return label
     return OTHER_USER
+
+
+def _mint_digit(value):
+    """The plant digit the lot minter takes from a Work Order's own Plant Code
+    (amb_w_spc batch_amb: ``get_plant_code_for_batch`` returns the value when
+    it is set, then the mint keeps ``re.match(r"\\d+", str(value))``, else "1"),
+    or None when that rule would fall to Mix's "1" because the value has no
+    leading digits (a word such as "Dry", blank, spaces). Mirrored here, not
+    imported: the lot app is not a dependency."""
+    if not value:
+        return None
+    m = re.match(r"\d+", str(value))
+    return m.group() if m else None
 
 
 def _version_data(v):
@@ -820,7 +848,8 @@ class _Run:
         pn, plan = self.plan_name, self.plan
         # the lookup of frappe.model.workflow.get_workflow_name, made straight
         # on the table, so no framework cache key is written (rule 1)
-        wf = _value("Workflow", {"document_type": "Production Plan", "is_active": 1}, ["name", "workflow_state_field"])
+        wf = _value("Workflow", {"document_type": "Production Plan", "is_active": 1},
+                    ["name", "workflow_state_field", "creation"])
         workflow = wf.get("name")
         if not workflow:
             self.bad("C1", "P", pn, NO_WORKFLOW)
@@ -831,15 +860,20 @@ class _Run:
         took = self._confirmations(pn, field)
         self._c2(pn, took, field)
         if not state and plan.get("docstatus") == 1:
-            state = "Submitted"  # submitted before the workflow existed (no state stored)
+            state = "Submitted"  # no state stored on a submitted plan
         if state in WF_DONE:
-            self.good("C1")
             confirmed = [f"{WF_AWAITING[st]} por {took[st][0]}" for st in WF_AWAITING if st in took]
             if confirmed:
+                self.good("C1")
                 self.info("C1", pn, "confirmado en el flujo: " + "; ".join(confirmed))
-            elif state == "Submitted":
-                # TASKS-528 ruling: a plan submitted before the workflow existed passes, with this note
+            elif state == "Submitted" and self._before_workflow(plan, wf):
+                # TASKS-528 ruling: submitted before the workflow existed: passes, with this note
+                self.good("C1")
                 self.info("C1", pn, "sin confirmación registrada (plan enviado antes del flujo de confirmación)")
+            else:
+                self.bad("C1", "P", pn, UNRECORDED)
+                self.c1_step = ("revisar cómo llegó el plan a su estado sin confirmaciones en el flujo (C1)",
+                                "Planeación")
             return
         if state in WF_AWAITING:
             role = WF_AWAITING[state]
@@ -849,48 +883,59 @@ class _Run:
         self.bad("C1", "P", pn, f"el plan no está confirmado (estado {state or '-'})")
         self.c1_step = ("enviar el plan a confirmación de Producción y Calidad en su flujo (C1)", "Planeación")
 
+    @staticmethod
+    def _plan_keeps_history():
+        """Production Plan's meta has Track Changes on (Frappe writes Version
+        rows only then: document.py save_version)."""
+        try:
+            return bool(frappe.get_meta("Production Plan").track_changes)
+        except Exception:
+            return False
+
+    @staticmethod
+    def _before_workflow(plan, wf):
+        """The plan was last written (its submit included) before the
+        Workflow record was created: ``plan.modified <= Workflow.creation``
+        (installing the workflow and mapping states never touches modified)."""
+        made, written = str(wf.get("creation") or ""), str(plan.get("modified") or "")
+        return bool(made and written and written <= made)
+
     def _confirmations(self, pn, field="workflow_state"):
-        """{awaiting state: (role label, time)} for each confirmation taken
-        (the newest per state), read with the read right on the plan (what
-        its form shows its reader). Frappe 16.17's own records, in order:
-        1. Workflow Action rows (status Completed): ``workflow_state`` is the
-           state the action was taken from, ``completed_by_role`` the role it
-           was taken with, ``modified`` when (frappe/workflow/doctype/workflow_action);
-        2. else Version rows that changed the workflow state field (old value
-           = the awaiting state, owner -> role label, creation);
-        3. else the "Workflow" Comments apply_workflow writes (content = the
-           new state, translated)."""
-        took = {}
-        for r in _all("Workflow Action", filters={"reference_doctype": "Production Plan", "reference_name": pn,
-                                                  "status": "Completed",
-                                                  "workflow_state": ["in", list(WF_AWAITING)]},
-                      fields=["workflow_state", "completed_by", "completed_by_role", "modified"],
-                      order_by="modified desc"):
-            state = _g(r, "workflow_state")
-            if state not in took:
-                took[state] = (_label_of_role(_g(r, "completed_by_role")) or role_label(_g(r, "completed_by")),
-                               str(_g(r, "modified") or ""))
-        if not took:
-            for v in _all("Version", filters={"ref_doctype": "Production Plan", "docname": pn},
-                          fields=["data", "owner", "creation"], order_by="creation desc"):
-                for change in _version_data(v).get("changed") or []:
-                    if (isinstance(change, (list, tuple)) and len(change) > 1 and change[0] == field
-                            and change[1] in WF_AWAITING and change[1] not in took):
-                        took[change[1]] = (role_label(_g(v, "owner")), str(_g(v, "creation") or ""))
-        if not took:
-            names = {}
-            for into in WF_INTO:
-                names[into] = into
-                try:
-                    names[frappe._(into)] = into
-                except Exception:
-                    pass
+        """{awaiting state: (role label, time or "")} for each confirmation of
+        the CURRENT round, read with the read right on the plan (what its
+        form shows its reader). Only forward transitions count: Production
+        = Awaiting Production -> Awaiting Quality, Quality = Awaiting Quality
+        -> Confirmed; the round starts after the last move into Draft (a
+        send-back). Sources, in order:
+        1. Version rows of the state field (old and new value both checked);
+        2. else the "Workflow" Comments apply_workflow writes (content = the
+           next state, translated in the actor's language);
+        then the warehouse field amb_production_confirmed_by (the current
+        round's Production confirmer; emptied on send-back) when no record
+        names one. Completed Workflow Action rows are NOT used: a send-back
+        completes them too, and a second round creates none."""
+        moves = []  # (time, from or None, to, owner)
+        for v in _all("Version", filters={"ref_doctype": "Production Plan", "docname": pn},
+                      fields=["data", "owner", "creation"], order_by="creation asc"):
+            for change in _version_data(v).get("changed") or []:
+                if isinstance(change, (list, tuple)) and len(change) > 2 and change[0] == field:
+                    moves.append((str(_g(v, "creation") or ""), change[1], change[2], _g(v, "owner")))
+        if not moves:
             for c in _all("Comment", filters={"reference_doctype": "Production Plan", "reference_name": pn,
                                               "comment_type": "Workflow"},
-                          fields=["content", "owner", "creation"], order_by="creation desc"):
-                into = names.get(str(_g(c, "content") or "").strip())
-                if into and WF_INTO[into] not in took:
-                    took[WF_INTO[into]] = (role_label(_g(c, "owner")), str(_g(c, "creation") or ""))
+                          fields=["content", "owner", "creation"], order_by="creation asc"):
+                to = WF_COMMENT_NAMES.get(str(_g(c, "content") or "").strip())
+                if to:  # a comment names only the next state: the previous comment's is its "from"
+                    moves.append((str(_g(c, "creation") or ""), moves[-1][2] if moves else None, to, _g(c, "owner")))
+        moves.sort(key=lambda m: m[0])
+        start = max((i for i, m in enumerate(moves) if m[2] == "Draft"), default=-1)
+        took = {}
+        for when, old, new, owner in moves[start + 1:]:
+            for (frm, to), confirmed in WF_FORWARD.items():
+                if new == to and (old is None or old == frm):
+                    took[confirmed] = (role_label(owner), when)  # the newest of the round wins
+        if "Awaiting Production" not in took and self.plan is not None and self.plan.get(CONFIRMER_FIELD):
+            took["Awaiting Production"] = (role_label(self.plan.get(CONFIRMER_FIELD)), "")
         return took
 
     def _c2(self, pn, took, field):
@@ -901,8 +946,11 @@ class _Run:
         as C1 is: the labels changed, the time and the role label; never a
         row value. With no workflow, C2 is not reached (says nothing)."""
         times = sorted((t, st) for st, (_r, t) in took.items() if t)
-        if not times:
+        if not times:  # nothing to compare against (no confirmation, or one with no time)
             self.good("C2")
+            return
+        if not self._plan_keeps_history():
+            self.bad("C2", "P", pn, NO_HISTORY)
             return
         since, first = times[0]
         lines = []
@@ -1035,13 +1083,13 @@ class _Run:
             # W4 (TASKS-528 ruling): a problem only when the site-made plant field
             # AND the order's own Plant Code are both empty; the lot minter
             # (batch_amb.get_plant_code_for_batch) falls back to the latter
-            own = str(w.get(WO_OWN_PLANT_FIELD) or "").strip()
+            digit = _mint_digit(w.get(WO_OWN_PLANT_FIELD))
             if w.get(WO_PLANT_FIELD):
                 self.good("W4")
-            elif own:
+            elif digit:
                 self.good("W4")
-                self.info("W4", w.name, f"Production Plant AMB vacía: el número de lote usará el Plant Code de la "
-                                        f"orden ({WO_OWN_PLANT_FIELD}): {own}")
+                self.info("W4", w.name, f"Production Plant AMB vacía: el número de lote tomará el dígito {digit} del "
+                                        f"Plant Code de la orden ({WO_OWN_PLANT_FIELD})")
             elif iv is None:
                 self.unreadable("W4", "D", w.name, "Item")
             else:
@@ -1073,7 +1121,10 @@ class _Run:
             self.unreadable("W6", "D", w.name, "Item Group")
             return
         try:
-            row, why = matcher(self.settings_rows, code, w.get("production_item"), iv.get("item_group"))
+            try:  # the reason in Spanish, at its source (TASKS-528); an older warehouse head has no `lang`
+                row, why = matcher(self.settings_rows, code, w.get("production_item"), iv.get("item_group"), lang="es")
+            except TypeError:
+                row, why = matcher(self.settings_rows, code, w.get("production_item"), iv.get("item_group"))
         except Exception:
             row, why = None, "no se pudo elegir el renglón"
         if row is None:
