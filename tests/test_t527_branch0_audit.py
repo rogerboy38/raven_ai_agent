@@ -125,6 +125,7 @@ class AuditWorld(World):
                             ("Warehouse", 1): {"Planeacion", "Manufacturing User", "Manufacturing Manager",
                                                "Quality Manager", "Stock User"}}
         self.meta_calls = []
+        self.missing_fields = set()  # (doctype, fieldname) not installed on the site
         m.setattr(frappe, "get_meta", MagicMock(side_effect=self._get_meta), raising=False)
 
     def _get_meta(self, doctype, *a, **k):
@@ -132,7 +133,8 @@ class AuditWorld(World):
             self.meta_calls.append((doctype, ptype, user))
             roles = set(self.user_roles.get(user or AUTHOR, []))
             return [lv for (dt, lv), rs in sorted(self.level_roles.items()) if dt == doctype and roles & rs]
-        return SimpleNamespace(get_permlevel_access=access)
+        return SimpleNamespace(get_permlevel_access=access,
+                               has_field=lambda f: (doctype, f) not in self.missing_fields)
 
     def _has_permission(self, doctype=None, ptype="read", doc=None, user=None, **kw):
         """MariaDB loads a document whatever the case of the typed name."""
@@ -160,6 +162,14 @@ class AuditWorld(World):
         return AuditDoc(self, doctype, name, **copy.deepcopy(self.docs.get((doctype, name), {})))
 
     def _get_value(self, doctype, name=None, fieldname=None, *a, **k):
+        if isinstance(name, dict):  # filters: the first matching row of the table
+            rows = [r for r in self.tables.get(doctype, []) if _match(r, name)]
+            if not rows:
+                return None
+            if isinstance(fieldname, (list, tuple)):
+                d = {f: rows[0].get(f) for f in fieldname}
+                return d if k.get("as_dict") else tuple(d.values())
+            return rows[0].get(fieldname)
         if isinstance(name, str) and (doctype, name) in self.docs:
             fields = self.docs[(doctype, name)]
             if isinstance(fieldname, (list, tuple)):
@@ -246,11 +256,15 @@ def w(monkeypatch):
         return _plan_defaults_stub(rows, plant_code, item_code, item_group)
 
     fake_module(monkeypatch, "rnd_warehouse_management.rnd_warehouse_management.plan_defaults", match_row=matcher)
-    # C1: the active workflow on Production Plan, found as Frappe finds it
-    world.workflow = WORKFLOW
-    world.docs[("Workflow", WORKFLOW)] = {"workflow_state_field": "workflow_state", "document_type": "Production Plan"}
-    fake_module(monkeypatch, "frappe.model.workflow",
-                get_workflow_name=lambda doctype: world.workflow if doctype == "Production Plan" else None)
+    # C1: the active workflow on Production Plan, a row of the Workflow table
+    world.tables["Workflow"] = [{"name": WORKFLOW, "document_type": "Production Plan", "is_active": 1,
+                                 "workflow_state_field": "workflow_state"}]
+
+    def get_workflow_name(doctype):  # Frappe's own lookup writes a framework cache key: it must not be used
+        world.writes.append(("cache.hset", "workflow", doctype, {}))
+        world.cache.data[f"workflow::{doctype}"] = WORKFLOW
+        return WORKFLOW
+    fake_module(monkeypatch, "frappe.model.workflow", get_workflow_name=get_workflow_name)
     _masters(world)
     return world
 
@@ -345,7 +359,16 @@ def _cg():
     return chat_guard
 
 
+def _plain(text):
+    """The answer with the markdown escapes undone (what the reader sees)."""
+    return re.sub(r"\\([\\_*`\[\]()#>+\-.])", r"\1", text).replace("&#126;", "~")
+
+
 def _audit(text):
+    return _plain(_audit_raw(text))
+
+
+def _audit_raw(text):
     from raven_ai_agent.api.handlers import branch0_audit
 
     with _cg().chat_scope(AUTHOR, "CH-1", "v1:ai"):
@@ -1156,7 +1179,7 @@ def test_c1_cancelled_is_not_confirmed(w):
 
 
 def test_c1_no_workflow_is_not_checkable_and_r06_is_not_reached(w):
-    w.workflow = None
+    w.tables["Workflow"] = []
     _wf_plan(w, "Confirmed")  # a stale field value does not count without a workflow
     out = _audit(f"auditar rama 0 {PLAN}")
     assert _lines(out, "C1") == [f"- C1 {PLAN}: {NO_WF}"]
@@ -1355,7 +1378,7 @@ def test_markdown_safe_no_underscore_pairs_reach_the_text(w):
           data=json.dumps({"changed": [["fg_warehouse", "a", "Producto Terminado - AMB"],
                                        ["use_multi_level_bom", 0, 1]]}))
     _wo_set(w, WO_MX, use_multi_level_bom=1, skip_transfer=1)
-    out = _audit(f"auditar rama 0 {PLAN}")
+    out = _audit_raw(f"auditar rama 0 {PLAN}")
     plain = out.replace("\\_", "")
     assert not re.search(r"_\S+?_", plain) and "_" not in plain
     for field in ("fg_warehouse", "wip_warehouse", "source_warehouse", "skip_transfer", "use_multi_level_bom"):
@@ -1366,6 +1389,10 @@ def test_markdown_safe_a_name_with_underscores_is_escaped():
     from raven_ai_agent.api.handlers import branch0_audit
 
     assert branch0_audit._md("a_b_c *x* `y`") == r"a\_b\_c \*x\* \`y\`"
+    assert branch0_audit._md("[x](http://e.invalid) # ~~y~~ > q") == (
+        r"\[x\]\(http://e.invalid\) \# &#126;&#126;y&#126;&#126; \> q")
+    assert branch0_audit._md("- a") == r"\- a" and branch0_audit._md("+ a") == r"\+ a"
+    assert branch0_audit._md("12. a") == r"12\. a" and branch0_audit._md("a\\b") == "a\\\\b"
 
 
 def test_w9_site_shape_manufacture_and_purchase_requests_pass(w):
@@ -1476,3 +1503,94 @@ def test_round2b_an_unreadable_non_gate_only_sits_in_its_group(w):
     w.put("Warehouse", "Mix Terminado - AMB", custom_qc_hold=1)
     out = _audit(f"auditar rama 0 {PLAN}")
     assert _lines(out, "W7") and _state(out)[0] == "R0.9"
+
+
+# ------------------------------------- fix round 3 (second read rd2) ----
+
+def test_r3_a_cancelled_own_order_stays_in_the_demand_and_gates(w):
+    """The reader's X1: a Draft plan names SO1 (submitted) and SO2 (cancelled)."""
+    _order(w, SO1, qty=200)
+    _order(w, SO2, qty=150, docstatus=2)
+    _plan(w, orders=(SO1, SO2), qty=200, wf="Confirmed")
+    out = _audit(f"auditar rama 0 {PLAN}")
+    assert _lines(out, "O1") == [f"- O1 {SO2}: pedido cancelado"]
+    assert _lines(out, "O1")[0] in _group(out, "S (")
+    assert _state(out) == ("R0.0", f"Submit del pedido {SO2} (O1)", "Ventas")
+
+
+def test_r3_an_own_order_that_no_longer_exists_gates_and_is_not_unreadable(w):
+    gone = "SAL-ORD-2026-00099-Cliente Ficticio SA de CV"
+    _order(w, SO1, qty=200)
+    _plan(w, orders=(SO1, gone), qty=200, wf="Confirmed")
+    out = _audit(f"auditar rama 0 {PLAN}")
+    assert _lines(out, "O1") == [f"- O1 {gone}: el plan nombra un pedido que no existe"]
+    assert "no legible" not in out and "pedir la auditoría" not in out
+    state, step, role = _state(out)
+    assert state == "R0.0" and "(O1)" in step and role == "Ventas"
+
+
+def test_r3_c1_reads_the_workflows_own_state_field(w):
+    w.tables["Workflow"][0]["workflow_state_field"] = "estado_confirmacion"
+    _wf_plan(w, "Draft")
+    w.docs[("Production Plan", PLAN)]["estado_confirmacion"] = "Awaiting Quality"
+    out = _audit(f"auditar rama 0 {PLAN}")
+    assert _lines(out, "C1") == [f"- C1 {PLAN}: falta la confirmación de Calidad"]
+    w.docs[("Production Plan", PLAN)]["estado_confirmacion"] = "Confirmed"
+    assert _state(_audit(f"auditar rama 0 {PLAN}"))[0] == "R0.6"
+
+
+def test_r3_c1_workflow_lookup_writes_no_framework_cache(w):
+    _wf_plan(w, "Confirmed")
+    _audit(f"auditar rama 0 {PLAN}")
+    assert w.writes == [] and not any(k.startswith("workflow::") for k in w.cache.data)
+    assert [c for c in w.db.get_value.call_args_list if c.args[:2] == (
+        "Workflow", {"document_type": "Production Plan", "is_active": 1})]
+
+
+def test_r3_w6_without_the_item_group_right_is_not_readable(w):
+    _clean_plan(w)
+    w.doctype_rights.discard(("Item Group", "read"))
+    out = _audit(f"auditar rama 0 {PLAN}")
+    w6 = _lines(out, "W6")
+    assert w6 and all(ln.endswith("Item Group: no legible para ti / not readable by you") for ln in w6)
+    assert _state(out) == ("R0.7", "W6 no legible para ti: pedir la auditoría a quien pueda leer Item Group",
+                           "Planeación")
+
+
+def test_r3_w7_an_order_never_consumes_its_own_product(w):
+    _w7_plan(w)
+    _wo_set(w, WO_PT, required_items=[SimpleNamespace(item_code=RM, source_warehouse="Mix Materia Prima - AMB")])
+    _wo_set(w, WO_MX, required_items=[SimpleNamespace(item_code=MX, source_warehouse="Mix Proceso - AMB")])
+    assert "W7" not in _ids(_audit(f"auditar rama 0 {PLAN}"))
+
+
+def test_r3_w7_on_a_site_without_the_hold_flag_is_not_checkable(w):
+    _w7_plan(w)
+    w.missing_fields.add(("Warehouse", "custom_qc_hold"))
+    out = _audit(f"auditar rama 0 {PLAN}")
+    assert _lines(out, "W7") == [f"- W7 {PLAN}: no verificable: este sitio no tiene la marca de retención en Almacén / "
+                                 f"not checkable: this site has no hold flag on Warehouse"]
+    assert _lines(out, "W7")[0] in _group(out, "I (")
+    assert not [c for c in w.db.get_value.call_args_list if c.args[:1] == ("Warehouse",)]
+
+
+def test_r3_unreadable_p6_with_no_sub_rows_gives_the_unreadable_bom_step(w):
+    """The reader's X3."""
+    _order(w, SO1)
+    _plan(w, wf="Confirmed")
+    w.docs[("Production Plan", PLAN)]["sub_assembly_items"] = []
+    w.rights.discard(("BOM", "read", "BOM-MX-ALOE-001"))
+    out = _audit(f"auditar rama 0 {PLAN}")
+    state, step, role = _state(out)
+    assert state == "R0.3" and step == "P6 no legible para ti: pedir la auditoría a quien pueda leer BOM"
+    assert "explotar la cadena" not in step
+
+
+def test_r3_markdown_a_link_shaped_name_cannot_render_as_a_link(w):
+    so = "SAL-ORD-2026-00015-[x](http://e.invalid) # Cliente > Ficticio ~~SA~~"
+    _order(w, so, docstatus=0)
+    _plan(w, orders=(so,), sales_order=so)
+    raw = _audit_raw(f"auditar rama 0 {so}")
+    assert raw.count(r"\[x\]\(http://e.invalid\)") >= 2  # the first line and the O1 line
+    assert "[x](" not in raw and "](http" not in raw and "~~" not in raw
+    assert r"\[x\]\(http://e.invalid\)" in raw and r"\#" in raw and r"\>" in raw
