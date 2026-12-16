@@ -1200,7 +1200,7 @@ def handle_raven_message_internal(doc=None, method=None):
             with chat_guard.chat_scope(doc.owner, doc.channel_id, typed_route(plain_text), bot=bot_name,
                                        message=doc.name):
                 _text = branch0_audit.safe_answer(_typed)
-            _post_pre_reply(doc.channel_id, _text, ai_bot or bot_name, audit_plain=True)
+            _post_pre_reply(doc.channel_id, _text, bot_name, audit_plain=True)
             return
 
         user = doc.owner
