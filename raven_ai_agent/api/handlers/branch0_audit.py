@@ -24,7 +24,15 @@ no resolver, no LIKE, no prefix. An unknown and an unreadable name get the
 same bilingual sentence.
 
 Text: no amount of money (no total, rate, price, valuation), and no person:
-a user appears only as a role label derived from their roles.
+a user appears only as a role label derived from their roles. No count of
+documents the author may not read: such a DocType answers "no legible para
+ti" with no number.
+
+Not built (W5, W7 no construido): W5 "the plant fits the product" waits for
+the owner's ruling on how an item's form is read (TASKS-527 W5 report). W7
+(an order whose target is a finished-goods hold while its product feeds
+another order of the plan) waits for a ruling too: no stored field marks a
+warehouse as a finished-goods hold. Neither appears in the answer.
 """
 
 import json
@@ -54,6 +62,7 @@ PLAN_DEFAULTS_PREFIX = "Work Order plant defaults ("
 SCHEDULED = "Scheduled"
 LOT = "Batch AMB"
 
+# W5 and W7 no construido (see the module docstring): no check, no line.
 GRADES = (("D", "defecto de la app"), ("P", "hueco del procedimiento"),
           ("S", "descuido de una persona"), ("I", "información"))
 
@@ -658,12 +667,13 @@ class _Run:
         # W1
         if plan.get("docstatus") != 1:
             self.bad("W1", "S", pn, "el plan sigue en borrador, falta Submit")
+        elif self.wo_unreadable:
+            # no count of documents the author may not read (TASKS-527 S4)
+            self.bad("W1", "S", pn, f"órdenes de trabajo: {NOT_READABLE}")
         elif self.wo_count != expected:
             self.bad("W1", "S", pn, f"{self.wo_count} órdenes de trabajo para {expected} renglones del plan")
         else:
             self.good("W1")
-        if self.wo_unreadable:
-            self.bad("W3", "D", pn, f"{self.wo_unreadable} órdenes de trabajo {NOT_READABLE}")
         if self.work_orders:
             self._w2(po)
             self._w3(po, sub)
@@ -838,6 +848,10 @@ class _Run:
             self.bad("W8", "D", w.name, "falta el comentario Info de los valores por defecto del plan")
 
     def _w9(self):
+        """A submitted Material Request of the plan, its rows equal to the
+        plan's material rows, type by type: an MR row counts only against
+        the plan rows of its own Material Request type (Purchase, Manufacture,
+        Material Transfer, ...); a plan row with no type is Purchase."""
         a, plan, pn = self.a, self.plan, self.plan_name
         if plan.get("docstatus") != 1:
             return
@@ -846,35 +860,38 @@ class _Run:
             return
         want = {}
         for r in _rows(plan, "mr_items"):
-            if (_g(r, "material_request_type") or "Purchase") == "Purchase":
-                want[_g(r, "item_code")] = want.get(_g(r, "item_code"), 0.0) + _f(_g(r, "quantity"))
+            key = (_g(r, "material_request_type") or "Purchase", _g(r, "item_code"))
+            want[key] = want.get(key, 0.0) + _f(_g(r, "quantity"))
         rows = _all("Material Request Item", filters={"production_plan": pn},
                     fields=["parent", "item_code", "stock_qty", "qty"])
         parents = sorted({_g(r, "parent") for r in rows if _g(r, "parent")})
-        submitted, drafts, hidden = [], [], 0
+        submitted, drafts, hidden = {}, [], False
         for mr in parents:
             if not a.may("Material Request", mr):
-                hidden += 1
+                hidden = True  # left out, and never counted (TASKS-527 S4)
                 continue
             v = _value("Material Request", mr, ["docstatus", "material_request_type"])
             if v.get("docstatus") == 1:
-                submitted.append(mr)
+                submitted[mr] = v.get("material_request_type") or "Purchase"
             elif v.get("docstatus") == 0:
                 drafts.append(mr)
         got = {}
         for r in rows:
-            if _g(r, "parent") in submitted:
-                got[_g(r, "item_code")] = got.get(_g(r, "item_code"), 0.0) + _f(_g(r, "stock_qty") or _g(r, "qty"))
+            mr = _g(r, "parent")
+            if mr in submitted:
+                key = (submitted[mr], _g(r, "item_code"))
+                got[key] = got.get(key, 0.0) + _f(_g(r, "stock_qty") or _g(r, "qty"))
         why = []
         if hidden:
-            why.append(f"{hidden} solicitudes de material {NOT_READABLE}")
-        if not submitted:
+            why.append(f"solicitudes de material: {NOT_READABLE}")
+        if want and not submitted:
             why.append("no hay solicitud de material validada"
                        + (f" ({', '.join(drafts)} en borrador)" if drafts else ""))
         else:
-            for code in sorted(set(want) | set(got), key=str):
-                if abs(want.get(code, 0.0) - got.get(code, 0.0)) > 0.001:
-                    why.append(f"{code}: plan {_q(want.get(code, 0.0))}, solicitud {_q(got.get(code, 0.0))}")
+            for kind, code in sorted(set(want) | set(got), key=str):
+                plan_qty, mr_qty = want.get((kind, code), 0.0), got.get((kind, code), 0.0)
+                if abs(plan_qty - mr_qty) > 0.001:
+                    why.append(f"{code} ({kind}): plan {_q(plan_qty)}, solicitud {_q(mr_qty)}")
         if why:
             self.bad("W9", "S", pn, "; ".join(why))
         else:
