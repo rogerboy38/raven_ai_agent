@@ -418,6 +418,16 @@ def _ai_query(plain_text: str) -> str:
     return _AI_MENTION_STRIP.sub("", plain_text or "").strip()
 
 
+def _typed_query(plain_text: str) -> str:
+    """TASKS-527 5b: the text as the author typed it (case kept) with every
+    agent handle's mention removed, stripped, as ``_ai_query`` does for @ai.
+    For the Branch 0 audit on handles whose own query is lowercased."""
+    text = plain_text or ""
+    for pattern in _MENTION_RE.values():
+        text = re.sub(pattern.pattern + r"[ \t]*", "", text, flags=re.IGNORECASE)
+    return text.strip()
+
+
 # "@ai payment" (the @ai mention, then the word payment), wherever it stands.
 _AI_PAYMENT_STRIP = re.compile(
     _MENTION_RE["ai"].pattern + r"[ \t]+payment[ \t]*", re.IGNORECASE
@@ -1121,10 +1131,12 @@ def handle_raven_message_internal(doc=None, method=None):
         # in its markdown form by the bot that would have answered.
         from raven_ai_agent.api.handlers import branch0_audit
 
-        if branch0_audit.target(query) is not None:
+        # 5b: the name as typed (rule 6), not the handle's lowercased query
+        _typed = _typed_query(plain_text)
+        if branch0_audit.target(_typed) is not None:
             with chat_guard.chat_scope(doc.owner, doc.channel_id, typed_route(plain_text), bot=bot_name,
                                        message=doc.name):
-                _text = branch0_audit.safe_answer(query)
+                _text = branch0_audit.safe_answer(_typed)
             _post_pre_reply(doc.channel_id, _text, bot_name, audit_plain=True)
             return
 
