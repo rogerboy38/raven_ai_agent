@@ -1761,3 +1761,19 @@ def test_r5_a_bot_handle_answers_the_audit_in_the_hook_in_markdown_form(w, monke
     posted = chat.say(f"{handle} auditar rama 0 {PLAN}")
     assert posted.startswith(f"Rama 0 del plan {PLAN}:") and posted.split("\n")[1] == ""
     assert r"\[x\]\(http://e.invalid\)" in posted and calls == []
+
+
+# ------------------------------------- fix round 5b: the name as typed ----
+
+@pytest.mark.parametrize("handle", ["@executive", "@sales_order_follow_up", "@rnd_bot", "@iot"])
+def test_r5b_a_lowercasing_handle_audits_the_name_as_typed(w, monkeypatch, handle):
+    so = "SO-00126-Cliente Ficticio Mixto SA"
+    _order(w, so)
+    _plan(w, orders=(so,), sales_order=so)
+    calls = _no_provider(monkeypatch)
+    chat = V1Chat(w, monkeypatch, v2=False)
+    posted = chat.say(f"{handle} auditar rama 0 {so}")
+    assert posted.startswith(f"Rama 0 del plan {PLAN}:") and calls == []
+    low = chat.say(f"{handle} auditar rama 0 {so.lower()}")
+    assert low.startswith("No encuentro un pedido de venta ni un plan de producción llamado")
+    assert so.lower() in low and PLAN not in low
