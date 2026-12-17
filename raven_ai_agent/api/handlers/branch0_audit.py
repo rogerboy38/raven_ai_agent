@@ -1414,9 +1414,11 @@ class _Run:
                 # ruling 77 (TASKS-534): the plant record's own id, read under the asker's read right, with
                 # the minter's digit rule; the lot's own plant is not read (no lot exists at plan stage)
                 plant = a.doc(PLANT_DOCTYPE, w.get(WO_PLANT_FIELD))
-                # TASKS-537: existence is looked up only for an asker who may read the DocType; one who may not
-                # gets "no legible" before any lookup, so the answer never tells whether the record exists
-                missing = plant is None and a.may(PLANT_DOCTYPE) and not _exists(PLANT_DOCTYPE, w.get(WO_PLANT_FIELD))
+                # TASKS-537: "no existe" only for an asker who may read the DocType AND sees every one of its
+                # records (no User Permission, if_owner or query condition hides one); anyone else gets "no
+                # legible" before any existence lookup, so the answer never tells whether a record exists
+                missing = (plant is None and a.may(PLANT_DOCTYPE) and self._sees_every(PLANT_DOCTYPE)
+                           and not _exists(PLANT_DOCTYPE, w.get(WO_PLANT_FIELD)))
                 if plant is None and not missing:
                     self.unreadable("W4", "D", w.name, PLANT_DOCTYPE)
                 elif missing and iv is None:
@@ -1445,6 +1447,23 @@ class _Run:
             self._w6(w, iv, code, matcher)
             # W8
             self._w8(w)
+
+    def _sees_every(self, doctype):
+        """The asker's permission-aware list of ``doctype`` (frappe.get_list
+        as the asker: User Permissions, if_owner, permission query
+        conditions, shares) holds as many records as the table: then a name
+        that is not in the table is missing for them too. Once per run; any
+        failure counts as no (the answer stays "no legible")."""
+        seen = self.__dict__.setdefault("_sees", {})
+        if doctype not in seen:
+            try:
+                names = frappe.get_list(doctype, pluck="name", limit_page_length=0, user=chat_guard._user())
+                total = frappe.db.count(doctype)
+                seen[doctype] = (isinstance(names, list) and isinstance(total, int) and not isinstance(total, bool)
+                                 and len(set(names)) >= total)
+            except Exception:
+                seen[doctype] = False
+        return seen[doctype]
 
     def _w6(self, w, iv, code, matcher):
         if self.settings_rows is None:

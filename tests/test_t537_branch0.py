@@ -274,3 +274,96 @@ def test_p6_an_unreadable_phantom_bom_is_not_readable(w):
     _phantom_tree(w)
     w.rights.discard(("BOM", "read", "BP"))
     assert _p6(w) == [f"- P6 {PLAN}: BOM: {UNREAD}"]
+
+
+# ---- second read: an asker limited inside the DocType (User Permissions, if_owner) learns nothing either ----
+
+PLANT = "Production Plant AMB"
+
+
+def _limited(w, keep):
+    """The asker's permission-aware list of plants (frappe.get_list as the asker) shows only ``keep`` of the
+    table: what Frappe's User Permissions or an if_owner read do. Other DocTypes list as before."""
+    from t501_fakes import AUTHOR
+
+    whole = w._get_all
+    calls = []
+
+    def get_list(doctype, *a, **k):
+        if doctype == PLANT:
+            calls.append(k.get("user"))
+            return [r for r in whole(doctype, *a, **k) if keep(r)]
+        return whole(doctype, *a, **k)
+
+    w.frappe.get_list.side_effect = get_list
+    return calls, AUTHOR
+
+
+@pytest.mark.parametrize("plant", ["3 (Juice)", "9 (Inventada)"])
+def test_w4_an_asker_limited_by_user_permissions_learns_nothing_of_existence(w, plant):
+    _clean_plan(w)
+    calls, author = _limited(w, lambda name: name == "1 (Mix)")  # a User Permission on plant 1 (Mix)
+    w.rights.discard((PLANT, "read", "3 (Juice)"))
+    _wo_set(w, WO_GEL, production_plant_amb=plant)
+    w.db.exists.reset_mock()
+    out = _audit(f"auditar rama 0 {PLAN}")
+    assert _lines(out, "W4") == [f"- W4 {WO_GEL}: Production Plant AMB: {UNREAD}"]
+    assert calls == [author]  # listed as the asker, once
+    assert not [c for c in w.db.exists.call_args_list if c.args[:1] == (PLANT,)]
+
+
+@pytest.mark.parametrize("plant", ["3 (Juice)", "9 (Inventada)"])
+def test_w4_an_if_owner_asker_learns_nothing_of_existence(w, plant):
+    from t501_fakes import AUTHOR
+
+    _clean_plan(w)
+    for row in w.tables[PLANT]:
+        row["owner"] = AUTHOR if row["name"] == "1 (Mix)" else "otro.t537@example.invalid"
+    _limited(w, lambda name: any(r["name"] == name and r.get("owner") == AUTHOR for r in w.tables[PLANT]))
+    w.rights.discard((PLANT, "read", "3 (Juice)"))
+    _wo_set(w, WO_GEL, production_plant_amb=plant)
+    out = _audit(f"auditar rama 0 {PLAN}")
+    assert _lines(out, "W4") == [f"- W4 {WO_GEL}: Production Plant AMB: {UNREAD}"]
+
+
+def test_w4_a_full_reader_still_learns_a_record_does_not_exist(w):
+    _clean_plan(w)
+    calls, author = _limited(w, lambda name: True)
+    _wo_set(w, WO_GEL, production_plant_amb="9 (Inventada)")
+    assert _lines(_audit(f"auditar rama 0 {PLAN}"), "W4") == [
+        f"- W4 {WO_GEL}: Production Plant AMB 9 (Inventada): {NO_RECORD}"]
+    assert calls == [author]
+
+
+@pytest.mark.parametrize("fails", ["exists", "get_list", "count"])
+def test_w4_a_failing_lookup_is_not_readable_never_missing(w, fails):
+    """Second read A1: a lookup that fails counts as "the record may exist": "no legible", never "no existe"."""
+    _clean_plan(w)
+    _wo_set(w, WO_GEL, production_plant_amb="9 (Inventada)")
+    if fails == "exists":
+        real = w.db.exists.side_effect
+
+        def exists(dt, *a, **k):
+            if dt == PLANT:
+                raise RuntimeError("lookup failed")
+            return real(dt, *a, **k)
+        w.db.exists.side_effect = exists
+    elif fails == "get_list":
+        _limited(w, lambda name: (_ for _ in ()).throw(RuntimeError("list failed")))
+    else:
+        w.db.count.side_effect = RuntimeError("count failed")
+    out = _audit(f"auditar rama 0 {PLAN}")
+    assert f"- W4 {WO_GEL}: Production Plant AMB: {UNREAD}" in _lines(out, "W4")
+    assert NO_RECORD not in out
+
+
+def test_p6_a_phantom_is_walked_through_its_lines_bom_not_the_items_default(w):
+    """Second read A3: ERPNext walks the line's own bom_no (production_plan.py:1974-1985); here the phantom's
+    line names BP2 (which needs E) while the item's default BOM is BP (which needs only C)."""
+    _phantom_tree(w)
+    w.put("Item", "E", default_bom="BE", item_group="Gel")
+    w.put("BOM", "BE", item="E", is_active=1, docstatus=1, quantity=1, items=[])
+    w.put("BOM", "BP2", item="P", is_active=1, docstatus=1, quantity=1, items=[
+        SimpleNamespace(item_code="E", bom_no="BE", stock_qty=1, is_phantom_item=0)])
+    w.docs[("BOM", "BPT")]["items"][2].bom_no = "BP2"
+    assert _p6(w) == [f"- P6 {PLAN}: cadena incompleta, sin renglón: E"]
