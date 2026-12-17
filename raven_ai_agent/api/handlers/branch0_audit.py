@@ -58,6 +58,13 @@ prefix before the first line on any route; C2 (grade P, not a gate): the
 plan's rows or switches changed after a confirmation (labels, time, role; no
 row values).
 
+TASKS-534 (rulings 76, 77): C2 skips the Submit's own Version row; a C1
+confirmer whose role is not the step's is marked "(sin el rol del paso)";
+W4 with production_plant_amb set reads that plant record's own id (under
+the read right) and fails when it has no leading digits; P5 passes a
+consolidated sub-assembly row whose Qty to Order is the sum of its parents'
+needs.
+
 Not built (W5 no construido): W5 "the plant fits the product" waits for the
 owner's ruling on how an item's form is read (TASKS-527 W5 report). It does
 not appear in the answer.
@@ -88,6 +95,9 @@ MAX_PLANS = 3
 SETTINGS = "AMB Plan Work Order Defaults"
 ITEM_PLANT_FIELD = "custom_plant_code1"  # Item "Plant Code" (amb_w_tds fixture)
 WO_PLANT_FIELD = "production_plant_amb"  # Work Order "Production Plant AMB" (a site custom field)
+PLANT_DOCTYPE = "Production Plant AMB"  # the record production_plant_amb links to (amb_w_tds)
+PLANT_ID_FIELD = "production_plant_id"
+NO_PLANT_ID = "el registro de planta no tiene id de planta / the plant record has no plant id"
 WO_OWN_PLANT_FIELD = "custom_plant_code"  # Work Order "Plant Code" (spc and rnd fixtures)
 ROW_FIELDS = ("plant_code", "production_plant", "item_group", "item_code", "source_warehouse",
               "wip_warehouse", "fg_warehouse", "skip_material_transfer")
@@ -198,6 +208,7 @@ WF_FORWARD = {("Awaiting Production", "Awaiting Quality"): "Awaiting Production"
 # the states that still carry each confirmation (TASKS-528 round 2d)
 WF_CARRIES = {"Awaiting Production": ("Awaiting Quality", "Confirmed", "Submitted"),
               "Awaiting Quality": ("Confirmed", "Submitted")}
+NO_STEP_ROLE = "(sin el rol del paso)"  # ruling 76: the confirmer did not hold the step's role
 CONFIRMER_FIELD = "amb_production_confirmed_by"  # warehouse app: the Production confirmer, emptied on send-back
 
 
@@ -330,6 +341,17 @@ def _mint_digit(value):
     return m.group() if m else None
 
 
+def _plant_digit(plant_id):
+    """The digit the lot minter takes from a Production Plant AMB record
+    (batch_amb ``get_plant_code_for_batch``: ``str(plant.production_plant_id)``
+    only when the id is truthy, then the mint's ``re.match(r"\\d+", ...)``,
+    else "1"), or None when the id is empty or has no leading digits (ruling
+    77: a problem, never Mix's "1" by accident)."""
+    if not plant_id:
+        return None
+    return _mint_digit(str(plant_id))
+
+
 def _version_data(v):
     """A Version row's ``data`` as a dict ({} when it does not parse)."""
     try:
@@ -406,6 +428,23 @@ def _value(doctype, name, fields):
     return {f: getattr(out, f, None) for f in fields}
 
 
+def _is_submit(data, field):
+    """The Version row of a Submit: its change moves the state field to
+    Submitted, or docstatus 0 -> 1. C2 skips it (TASKS-534): Frappe writes it
+    after on_submit (document.py run_post_save_methods: on_submit, then
+    save_version), so it carries ERPNext's own on_submit writes
+    (add_reference_to_raw_materials sets mr_items.sub_assembly_item_reference,
+    a Raw Materials row_changed); the workflow's Submit (apply_workflow)
+    reloads the plan from the database first, so it carries no edit."""
+    for change in data.get("changed") or []:
+        if isinstance(change, (list, tuple)) and len(change) > 2:
+            if change[0] == field and change[2] == "Submitted":
+                return True
+            if change[0] == "docstatus" and str(change[1]) == "0" and str(change[2]) == "1":
+                return True
+    return False
+
+
 def _step_roles(workflow):
     """{awaiting state: [allowed role, ...]} for each forward step, from the
     workflow's own Workflow Transition rows, read straight on the table as
@@ -424,11 +463,15 @@ def _step_roles(workflow):
 
 
 def _step_label(user, allowed):
-    """The label of the step's allowed role the user holds; else role_label."""
+    """The label of the step's allowed role the user holds; else role_label,
+    marked NO_STEP_ROLE when the step's roles were read and the user holds
+    none of them (ruling 76: a record from before, or a direct write)."""
     held = _roles(user)
     for role in allowed or ():
         if role in held and _label_of_role(role):
             return _label_of_role(role)
+    if allowed and not held.intersection(allowed):
+        return f"{role_label(user)} {NO_STEP_ROLE}"
     return role_label(user)
 
 
@@ -808,6 +851,7 @@ class _Run:
         else:
             self.good("P4")
         # P5
+        needs = {}
         for row in sub:
             why = []
             if _g(row, "type_of_manufacturing") != "In House":
@@ -815,7 +859,14 @@ class _Run:
             if not _g(row, "bom_no"):
                 why.append("sin BOM")
             if abs(_f(_g(row, "qty")) - _f(_g(row, "required_qty"))) > 0.001:
-                why.append(f"a ordenar {_q(_g(row, 'qty'))}, requerido {_q(_g(row, 'required_qty'))}")
+                # TASKS-534: with Consolidate Sub Assembly Items ERPNext sums Qty to Order over every parent's
+                # need and keeps the first need as Required Qty: the row passes when it is that sum
+                need = self._consolidated_need(row, po, sub, needs) if plan.get("combine_sub_items") else False
+                if need is None and not why:
+                    self.unreadable("P5", "S", pn, "BOM")
+                    continue
+                if need is None or need is False or abs(_f(_g(row, "qty")) - need[0]) > 0.001 * max(need[1], 1):
+                    why.append(f"a ordenar {_q(_g(row, 'qty'))}, requerido {_q(_g(row, 'required_qty'))}")
             if why:
                 self.bad("P5", "S", pn, f"sub-ensamble {_g(row, 'production_item')} (renglón {_g(row, 'idx') or '?'}): "
                                         + "; ".join(why))
@@ -849,6 +900,36 @@ class _Run:
                 self.good("P9")
             else:
                 self.bad("P9", "I", pn, f"el renglón de ensamble {_g(row, 'item_code')} no tiene pedido de venta")
+
+    def _consolidated_need(self, row, po, sub, cache):
+        """(sum, occurrences) of every parent's need of ``row`` as ERPNext's
+        get_sub_assembly_items makes them before combine_subassembly_items
+        adds their Qty to Order: for each parent row of the plan (Assembly
+        Items: Planned Qty; Sub Assembly Items: Qty to Order) and each BOM
+        Item of the parent's BOM with this row's item and BOM (not phantom),
+        stock_qty / BOM quantity * the parent's quantity. The parents' BOMs
+        are read under the asker's read right; None when one is not."""
+        item, bom = _g(row, "production_item"), _g(row, "bom_no")
+        parents = [(_g(r, "bom_no"), _f(_g(r, "planned_qty"))) for r in po]
+        parents += [(_g(r, "bom_no"), _f(_g(r, "qty"))) for r in sub if r is not row]
+        total, n = 0.0, 0
+        for parent_bom, parent_qty in parents:
+            if not parent_bom:
+                continue
+            if parent_bom not in cache:
+                doc = self.a.doc("BOM", parent_bom) if self.a.may("BOM") else None
+                cache[parent_bom] = None if doc is None else (
+                    _f(_g(doc, "quantity")) or 1.0,
+                    [(_g(it, "item_code"), _g(it, "bom_no"), _f(_g(it, "stock_qty")), _g(it, "is_phantom_item"))
+                     for it in _rows(doc, "items")])
+            if cache[parent_bom] is None:
+                return None
+            quantity, items = cache[parent_bom]
+            for code, child_bom, stock_qty, phantom in items:
+                if code == item and child_bom == bom and not phantom:
+                    total += stock_qty / quantity * parent_qty
+                    n += 1
+        return total, n
 
     def _p6(self, po, sub):
         a, pn = self.a, self.plan_name
@@ -1030,6 +1111,8 @@ class _Run:
             if not when or when <= since:
                 continue
             data = _version_data(v)
+            if _is_submit(data, field):  # TASKS-534: the Submit's own writes (ERPNext on_submit), never an edit
+                continue
             labels = []
             for change in data.get("changed") or []:
                 if isinstance(change, (list, tuple)) and change and change[0] in switches and change[0] != field:
@@ -1155,7 +1238,18 @@ class _Run:
             # (batch_amb.get_plant_code_for_batch) falls back to the latter
             digit = _mint_digit(w.get(WO_OWN_PLANT_FIELD))
             if w.get(WO_PLANT_FIELD):
-                self.good("W4")
+                # ruling 77 (TASKS-534): the plant record's own id, read under the asker's read right, with
+                # the minter's digit rule; the lot's own plant is not read (no lot exists at plan stage)
+                plant = a.doc(PLANT_DOCTYPE, w.get(WO_PLANT_FIELD))
+                if plant is None:
+                    self.unreadable("W4", "D", w.name, PLANT_DOCTYPE)
+                elif _plant_digit(_g(plant, PLANT_ID_FIELD)):
+                    self.good("W4")
+                elif iv is None:
+                    self.unreadable("W4", "D", w.name, "Item")
+                else:
+                    self.bad("W4", "D" if code else "S", w.name,
+                             f"{PLANT_DOCTYPE} {w.get(WO_PLANT_FIELD)}: {NO_PLANT_ID}", first=True)
             elif digit:
                 self.good("W4")
                 self.info("W4", w.name, f"Production Plant AMB vacía: el número de lote tomará el dígito {digit} del "

@@ -20,6 +20,9 @@ STEPS = (
 
 
 def _transitions(w, steps=STEPS, parent=WORKFLOW):
+    """The workflow's transitions, and the two confirmers holding their step's role (tests override one)."""
+    w.user_roles[PRODUCER] = ["Manufacturing Manager"]
+    w.user_roles[QUALITY] = ["Quality Engineer"]
     w.tables["Workflow Transition"] = [
         {"parent": parent, "parenttype": "Workflow", "parentfield": "transitions", "idx": i,
          "state": s, "action": a, "next_state": n, "allowed": r}
@@ -78,7 +81,7 @@ def test_a_user_without_the_step_role_keeps_the_first_match_label(w):
     _confirmed(w)
     _transitions(w)
     w.user_roles[QUALITY] = ["Manufacturing User", "Quality Manager"]  # not the step's Quality Engineer
-    assert _c1(w) == [_both("Producción")]
+    assert _c1(w) == [_both("Producción (sin el rol del paso)")]  # TASKS-534 ruling 76: the line says so
 
 
 def test_no_transitions_read_keeps_the_first_match_label(w):
