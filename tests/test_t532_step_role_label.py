@@ -107,12 +107,13 @@ def test_a_step_role_with_no_label_keeps_the_first_match_label(w):
 
 
 def test_send_back_rows_do_not_name_the_step(w):
-    """Only the forward transition's role counts, not a Send Back from the same state."""
-    steps = tuple(t for t in STEPS if t[1] != "Confirm Quality")
+    """Only the forward transition's role counts, not a Send Back from the same state. TASKS-538: rewritten, the
+    flow now comes from the transitions, so removing Confirm Quality removes the Quality step itself; here the
+    Quality confirmer holds only a Send Back role of Awaiting Quality (Manufacturing Manager)."""
     _confirmed(w)
-    _transitions(w, steps)
-    w.user_roles[QUALITY] = ["Manufacturing User", "Quality Engineer"]
-    assert _c1(w) == [_both("Producción")]
+    _transitions(w)
+    w.user_roles[QUALITY] = ["Manufacturing Manager"]
+    assert _c1(w) == [_both("Producción (sin el rol del paso)")]
 
 
 # ------------------------------------------------------------ the read ----
@@ -124,8 +125,5 @@ def test_transitions_are_read_on_the_table_with_no_cache_write(w):
     assert _c1(w) == [CONFIRMED_BOTH]
     assert w.writes == [] and not any(k.startswith("workflow") for k in w.cache.data)
     reads = [f for dt, f in w.get_all_calls if dt == "Workflow Transition"]
-    assert reads == [
-        {"parent": WORKFLOW, "parenttype": "Workflow", "state": "Awaiting Production", "next_state": "Awaiting Quality"},
-        {"parent": WORKFLOW, "parenttype": "Workflow", "state": "Awaiting Quality", "next_state": "Confirmed"},
-    ]
+    assert reads == [{"parent": WORKFLOW, "parenttype": "Workflow"}]  # TASKS-538: the workflow's transitions, once
     assert PLANNER not in str(reads)

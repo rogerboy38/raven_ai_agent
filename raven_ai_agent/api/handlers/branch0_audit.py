@@ -36,7 +36,10 @@ could not be checked by this asker and which DocType reader to ask.
 C1 (Hugh's ruling, fix round 2) reads the Production Plan's workflow state
 (Draft, Awaiting Production, Awaiting Quality, Confirmed, Submitted,
 Cancelled), in the field the Workflow names (workflow_state_field); the
-confirming roles come from the forward transitions of the current round
+confirmation steps are the workflow's own forward transitions (TASKS-538,
+ruling 81: one step, Production's, on a site with the one-step workflow;
+two on a site that still has Quality's); the confirmers come from the
+forward moves of the current round
 (Version rows of that field, else the "Workflow" Comments
 ``frappe.model.workflow.apply_workflow`` adds, then the warehouse field
 amb_production_confirmed_by). With no active workflow on Production Plan,
@@ -516,21 +519,56 @@ def _is_submit(data, field):
     return False
 
 
-def _step_roles(workflow):
-    """{awaiting state: [allowed role, ...]} for each forward step, from the
-    workflow's own Workflow Transition rows, read straight on the table as
-    C1 reads the Workflow (no framework cache). {} when none can be read."""
-    if not workflow:
-        return {}
-    out = {}
-    for (frm, to), confirmed in WF_FORWARD.items():
-        rows = _all("Workflow Transition",
-                    filters={"parent": workflow, "parenttype": "Workflow", "state": frm, "next_state": to},
-                    fields=["allowed", "idx"], order_by="idx asc")
-        roles = [r for r in (_g(row, "allowed") for row in rows) if isinstance(r, str) and r]
-        if roles:
-            out[confirmed] = roles
-    return out
+class _Flow:
+    """TASKS-538 (ruling 81): the confirmation steps as the active workflow's
+    own Workflow Transition rows name them, read straight on the table as C1
+    reads the Workflow (no framework cache).
+    - ``forward``: {(from, to): the awaiting state confirmed}: a transition
+      out of an awaiting state (WF_AWAITING) to a state that is not Draft or
+      Cancelled. Two-step: Awaiting Production -> Awaiting Quality and
+      Awaiting Quality -> Confirmed; one-step: Awaiting Production ->
+      Confirmed. A move from a step into an awaiting state the workflow no
+      longer has (Awaiting Quality after ruling 81) still counts as that
+      step's confirmation: it was one when it was made.
+    - ``steps``: the awaiting states that have a forward transition, in
+      WF_AWAITING's order; the only confirmations C1 names.
+    - ``carries``: {step: the states that still carry its confirmation}.
+    - ``roles``: {step: [allowed role, ...]} in the rows' order.
+    With no transition read: today's two-step flow (WF_FORWARD, WF_CARRIES),
+    no roles."""
+
+    def __init__(self, workflow):
+        rows = _all("Workflow Transition", filters={"parent": workflow, "parenttype": "Workflow"},
+                    fields=["state", "next_state", "allowed", "idx"], order_by="idx asc") if workflow else []
+        forward, roles = {}, {}
+        for row in rows:
+            frm, to, role = _g(row, "state"), _g(row, "next_state"), _g(row, "allowed")
+            if frm in WF_AWAITING and to and to not in ("Draft", "Cancelled", frm):
+                forward[(frm, to)] = frm
+                if isinstance(role, str) and role and role not in roles.setdefault(frm, []):
+                    roles[frm].append(role)
+        if not forward:
+            self.forward, self.carries, self.roles = dict(WF_FORWARD), dict(WF_CARRIES), {}
+            self.steps = tuple(WF_AWAITING)
+            return
+        self.steps = tuple(st for st in WF_AWAITING if st in roles or st in forward.values())
+        for gone in (st for st in WF_AWAITING if st not in self.steps):
+            for step in self.steps:
+                forward.setdefault((step, gone), step)
+        self.forward, self.roles = forward, roles
+        self.carries = {step: tuple(sorted(self._after(step, set()))) for step in self.steps}
+
+    def _after(self, state, seen):
+        out = set()
+        for (frm, to), _st in self.forward.items():
+            if frm == state and to not in seen:
+                seen.add(to)
+                out.add(to)
+                if to in WF_AWAITING:
+                    out |= self._after(to, seen)
+        if "Confirmed" in out:
+            out.add("Submitted")
+        return out
 
 
 def _step_label(user, allowed):
@@ -1112,7 +1150,7 @@ class _Run:
         if not state and plan.get("docstatus") == 1:
             state = "Submitted"  # no state stored on a submitted plan
         if state in WF_DONE:
-            confirmed = [f"{WF_AWAITING[st]} por {took[st][0]}" for st in WF_AWAITING if st in took]
+            confirmed = [f"{WF_AWAITING[st]} por {took[st][0]}" for st in self.flow.steps if st in took]
             if confirmed:
                 self.good("C1")
                 self.info("C1", pn, "confirmado en el flujo: " + "; ".join(confirmed))
@@ -1125,13 +1163,20 @@ class _Run:
                 self.c1_step = ("revisar cómo llegó el plan a su estado sin confirmaciones en el flujo (C1)",
                                 "Planeación")
             return
+        if state in WF_AWAITING and state not in self.flow.steps:
+            # TASKS-538: a state the workflow no longer has (Awaiting Quality after ruling 81, before `enable` moved
+            # the plan): no step is missing, the plan must be moved by the warehouse app's enable
+            self.bad("C1", "P", pn, f"el plan está en un estado que su flujo ya no tiene (estado {state})")
+            self.c1_step = ("volver a activar el flujo de confirmación del plan (enable) (C1)", "Sistemas")
+            return
         if state in WF_AWAITING:
             role = WF_AWAITING[state]
             self.bad("C1", "P", pn, f"falta la confirmación de {role}")
             self.c1_step = (f"confirmar el plan en su flujo (C1, estado {state})", role)
             return
         self.bad("C1", "P", pn, f"el plan no está confirmado (estado {state or '-'})")
-        self.c1_step = ("enviar el plan a confirmación de Producción y Calidad en su flujo (C1)", "Planeación")
+        steps = " y ".join(WF_AWAITING[st] for st in self.flow.steps)
+        self.c1_step = (f"enviar el plan a confirmación de {steps} en su flujo (C1)", "Planeación")
 
     @staticmethod
     def _plan_keeps_history():
@@ -1193,10 +1238,11 @@ class _Run:
                     moves.append((str(_g(c, "creation") or ""), moves[-1][2] if moves else None, to, _g(c, "owner")))
         moves.sort(key=lambda m: m[0])
         start = max((i for i, m in enumerate(moves) if m[2] in ("Draft", "Awaiting Production")), default=-1)
-        allowed = _step_roles(workflow)
+        flow = self.flow = _Flow(workflow)
+        allowed = flow.roles
         took = {}
         for when, old, new, owner in moves[start + 1:]:
-            for (frm, to), confirmed in WF_FORWARD.items():
+            for (frm, to), confirmed in flow.forward.items():
                 if new == to and (old is None or old == frm):
                     took[confirmed] = (_step_label(owner, allowed.get(confirmed)), when)  # newest of the round wins
         if "Awaiting Production" not in took and self.plan is not None and self.plan.get(CONFIRMER_FIELD):
@@ -1206,7 +1252,7 @@ class _Run:
         # (the warehouse enable's SQL reset to Draft) leaves the plan in Draft or Awaiting Production
         plan = self.plan if self.plan is not None else {}
         now = plan.get(field) or ("Submitted" if plan.get("docstatus") == 1 else "")
-        return {st: v for st, v in took.items() if now in WF_CARRIES[st]}
+        return {st: v for st, v in took.items() if st in flow.carries and now in flow.carries[st]}
 
     def _c2(self, pn, took, field, workflow=None):
         """C2 (grade P, not a gate): the plan's rows (Assembly Items, Sub
