@@ -428,6 +428,19 @@ def _value(doctype, name, fields):
     return {f: getattr(out, f, None) for f in fields}
 
 
+def _half_unit():
+    """Half a unit of Production Plan Sub Assembly Item ``qty``'s precision
+    (ERPNext rounds each occurrence to it: production_plan.py:1924, :1964),
+    plus a little for float sums; precision 3 when it cannot be read."""
+    try:
+        p = frappe.get_precision("Production Plan Sub Assembly Item", "qty")
+    except Exception:
+        p = None
+    if isinstance(p, bool) or not isinstance(p, int) or not 0 <= p <= 9:
+        p = 3
+    return 0.5 * 10 ** -p + 1e-9
+
+
 def _is_submit(data, field):
     """The Version row of a Submit: its change moves the state field to
     Submitted, or docstatus 0 -> 1. C2 skips it (TASKS-534): Frappe writes it
@@ -865,7 +878,7 @@ class _Run:
                 if need is None and not why:
                     self.unreadable("P5", "S", pn, "BOM")
                     continue
-                if need is None or need is False or abs(_f(_g(row, "qty")) - need[0]) > 0.001 * max(need[1], 1):
+                if need is None or need is False or abs(_f(_g(row, "qty")) - need[0]) > _half_unit() * max(need[1], 1):
                     why.append(f"a ordenar {_q(_g(row, 'qty'))}, requerido {_q(_g(row, 'required_qty'))}")
             if why:
                 self.bad("P5", "S", pn, f"sub-ensamble {_g(row, 'production_item')} (renglón {_g(row, 'idx') or '?'}): "
@@ -902,34 +915,78 @@ class _Run:
                 self.bad("P9", "I", pn, f"el renglón de ensamble {_g(row, 'item_code')} no tiene pedido de venta")
 
     def _consolidated_need(self, row, po, sub, cache):
-        """(sum, occurrences) of every parent's need of ``row`` as ERPNext's
-        get_sub_assembly_items makes them before combine_subassembly_items
-        adds their Qty to Order: for each parent row of the plan (Assembly
-        Items: Planned Qty; Sub Assembly Items: Qty to Order) and each BOM
-        Item of the parent's BOM with this row's item and BOM (not phantom),
-        stock_qty / BOM quantity * the parent's quantity. The parents' BOMs
-        are read under the asker's read right; None when one is not."""
-        item, bom = _g(row, "production_item"), _g(row, "bom_no")
-        parents = [(_g(r, "bom_no"), _f(_g(r, "planned_qty"))) for r in po]
-        parents += [(_g(r, "bom_no"), _f(_g(r, "qty"))) for r in sub if r is not row]
-        total, n = 0.0, 0
-        for parent_bom, parent_qty in parents:
-            if not parent_bom:
-                continue
-            if parent_bom not in cache:
-                doc = self.a.doc("BOM", parent_bom) if self.a.may("BOM") else None
-                cache[parent_bom] = None if doc is None else (
-                    _f(_g(doc, "quantity")) or 1.0,
+        """(sum, occurrences) of the need of ``row``'s (item, BOM) over the
+        whole plan, as ERPNext 16.17.0 makes the occurrences that
+        combine_subassembly_items adds up (production_plan.py:1176
+        ``existing_row.qty += flt(row.qty)``); None when a BOM on the way
+        cannot be read under the asker's read right. The tree is walked once
+        per plan (``cache``) by ``_sub_assembly_needs``. ``sub`` is unused:
+        the need comes from the Assembly Items and the BOMs, top down."""
+        if "needs" not in cache:
+            cache["needs"] = self._sub_assembly_needs(po)
+        needs = cache["needs"]
+        if needs is None:
+            return None
+        return needs.get((_g(row, "production_item"), _g(row, "bom_no")), (0.0, 0))
+
+    def _sub_assembly_needs(self, po):
+        """{(item, BOM): (unrounded sum, occurrences)} mirroring ERPNext
+        16.17.0 production_plan.py:
+        - get_sub_assembly_items (method) :1051-1083: for each Assembly Items
+          row, its ``planned_qty`` (:1078, not pending_qty), skipping a BOM
+          with Track Semi Finished Goods (:1061-1068);
+        - get_sub_assembly_items (function) :1912-1990 over bom.py
+          get_children :1545-1583: per BOM Item line with a BOM (``bom_no
+          as value``, expandable :1580), need = stock_qty / the parent BOM's
+          quantity (:1579) * the parent's UNROUNDED need (:1928); a row is
+          made only when the line is not a phantom (:1947), and the walk goes
+          on into the line's own BOM either way (:1974-1985), with the
+          unrounded need. Each row's Qty to Order is the need rounded to the
+          field's precision (:1924, :1964, :1118).
+        BOMs (phantoms included) are read with the asker's read right."""
+        if not self.a.may("BOM"):
+            return None
+        boms = {}
+
+        def bom(name):
+            if name not in boms:
+                doc = self.a.doc("BOM", name)
+                boms[name] = None if doc is None else (
+                    doc, _f(_g(doc, "quantity")) or 1.0,
                     [(_g(it, "item_code"), _g(it, "bom_no"), _f(_g(it, "stock_qty")), _g(it, "is_phantom_item"))
                      for it in _rows(doc, "items")])
-            if cache[parent_bom] is None:
+            return boms[name]
+
+        needs = {}
+
+        def walk(name, to_produce, depth):
+            b = bom(name)
+            if b is None:
+                return False
+            _doc, quantity, lines = b
+            for code, child_bom, stock_qty, phantom in lines:
+                if not child_bom or depth > 20:  # not expandable (bom.py:1580); a cycle cannot validate in ERPNext
+                    continue
+                need = stock_qty / quantity * to_produce
+                if not phantom:
+                    total, n = needs.get((code, child_bom), (0.0, 0))
+                    needs[(code, child_bom)] = (total + need, n + 1)
+                if not walk(child_bom, need, depth + 1):
+                    return False
+            return True
+
+        for r in po:
+            top = _g(r, "bom_no")
+            if not top:
+                continue
+            b = bom(top)
+            if b is None:
                 return None
-            quantity, items = cache[parent_bom]
-            for code, child_bom, stock_qty, phantom in items:
-                if code == item and child_bom == bom and not phantom:
-                    total += stock_qty / quantity * parent_qty
-                    n += 1
-        return total, n
+            if _g(b[0], "track_semi_finished_goods"):
+                continue
+            if not walk(top, _f(_g(r, "planned_qty")), 0):
+                return None
+        return needs
 
     def _p6(self, po, sub):
         a, pn = self.a, self.plan_name

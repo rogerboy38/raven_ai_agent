@@ -309,6 +309,7 @@ def test_p5_a_phantom_parent_line_is_not_counted(w):
 
 def test_p5_another_bom_of_the_same_item_is_not_counted(w):
     _consolidated(w)
+    w.put("BOM", "BOM-GEL-ALOE-002", item=GEL, is_active=1, docstatus=1, quantity=1, items=[])
     w.docs[("BOM", "BOM-PT-ALOE-200X-001")]["items"][1].bom_no = "BOM-GEL-ALOE-002"
     assert _lines(_audit(f"auditar rama 0 {PLAN}"), "P5") == [
         f"- P5 {PLAN}: sub-ensamble {GEL} (renglón 2): a ordenar 250, requerido 200"]
@@ -327,3 +328,103 @@ def test_p5_an_unreadable_parent_bom_is_not_readable_for_you(w):
     out = _audit(f"auditar rama 0 {PLAN}")
     assert f"- P5 {PLAN}: BOM: {UNREAD}" in _lines(out, "P5")
     assert "a ordenar" not in "\n".join(_lines(out, "P5"))
+
+
+# ---- TASKS-534 fix (second read SF1): the need computed top down, as ERPNext's get_sub_assembly_items ----
+
+def _tree(w, boms, planned, subs, pending=None, combine=1):
+    """A plan of one Assembly Items row of PT (``planned``) on BOM "BPT" and the Sub Assembly rows ``subs``
+    [(item, bom, qty, required)], over ``boms`` {bom: (quantity, [(item, child bom, stock_qty, phantom)])}."""
+    _clean_plan(w)
+    for name, (quantity, lines) in boms.items():
+        w.put("BOM", name, item=name[1:], is_active=1, is_default=1, docstatus=1, quantity=quantity,
+              items=[SimpleNamespace(item_code=c, bom_no=b, stock_qty=q, is_phantom_item=ph) for c, b, q, ph in lines])
+    plan = w.docs[("Production Plan", PLAN)]
+    plan["combine_sub_items"] = combine
+    po = plan["po_items"][0]
+    po.bom_no, po.planned_qty = "BPT", planned
+    po.pending_qty = planned if pending is None else pending
+    plan["sub_assembly_items"] = [
+        SimpleNamespace(name=f"{PLAN}-sub-{i}", idx=i, production_item=c, bom_no=b, qty=q, required_qty=r,
+                        type_of_manufacturing="In House", fg_warehouse="Mix Terminado - AMB")
+        for i, (c, b, q, r) in enumerate(subs, 1)]
+
+
+def _p5(w):
+    return _lines(_audit(f"auditar rama 0 {PLAN}"), "P5")
+
+
+# PT -> A (2) -> B (3) -> C (4)... the second read's 3-level tree: C and B also under PT, C under A, B's BOM qty 2
+THREE = {"BPT": (1, [("A", "BA", 2, 0), ("C", "BC", 1, 0), ("B", "BB", 0.5, 0), ("RM", "", 1, 0)]),
+         "BA": (1, [("B", "BB", 3, 0), ("C", "BC", 5, 0)]),
+         "BB": (2, [("C", "BC", 8, 0)]),
+         "BC": (1, [("RM", "", 1, 0)])}
+
+
+def test_p5_the_three_level_tree_passes(w):
+    """ERPNext 16.17.0's real functions on this tree (second read, rd/exp/p5_erpnext.py) give A 14, B 45.5
+    (required 42), C 259 (required 168) for a plan of 7."""
+    _tree(w, THREE, 7, [("A", "BA", 14, 14), ("B", "BB", 45.5, 42), ("C", "BC", 259, 168)])
+    assert _p5(w) == []
+
+
+def test_p5_the_three_level_tree_with_a_wrong_row_fails(w):
+    _tree(w, THREE, 7, [("A", "BA", 14, 14), ("B", "BB", 45.5, 42), ("C", "BC", 258, 168)])
+    assert _p5(w) == [f"- P5 {PLAN}: sub-ensamble C (renglón 3): a ordenar 258, requerido 168"]
+
+
+PHANTOM = {"BPT": (1, [("P", "BP", 1, 1), ("C", "BC", 1, 0)]),
+           "BP": (1, [("C", "BC", 2, 0)]),
+           "BC": (1, [("RM", "", 1, 0)])}
+
+
+def test_p5_a_need_through_a_phantom_is_counted(w):
+    """(a) ERPNext makes no row for the phantom P but walks its BOM: C = 10 x 2 (through P) + 10 x 1 = 30."""
+    _tree(w, PHANTOM, 10, [("C", "BC", 30, 20)])
+    assert _p5(w) == []
+
+
+def test_p5_an_unreadable_phantom_bom_is_not_readable_for_you(w):
+    _tree(w, PHANTOM, 10, [("C", "BC", 30, 20)])
+    w.rights.discard(("BOM", "read", "BP"))
+    assert _p5(w) == [f"- P5 {PLAN}: BOM: {UNREAD}"]
+
+
+ROUNDING = {"BPT": (3, [("B", "BB", 1, 0), ("C", "BC", 1, 0)]),
+            "BB": (1, [("C", "BC", 1000, 0)]),
+            "BC": (1, [("RM", "", 1, 0)])}
+
+
+def test_p5_the_need_below_a_rounded_row_is_unrounded(w):
+    """(b) B = 7/3 = 2.333 (rounded); ERPNext walks on 2.33333..., so C = 2333.333 + 2.333 = 2335.666, not
+    2.333 x 1000 + 2.333 = 2335.333."""
+    _tree(w, ROUNDING, 7, [("B", "BB", 2.333, 2.333), ("C", "BC", 2335.666, 2333.333)])
+    assert _p5(w) == []
+
+
+def test_p5_the_tolerance_is_half_a_unit_per_occurrence(w):
+    _tree(w, ROUNDING, 7, [("B", "BB", 2.333, 2.333), ("C", "BC", 2335.668, 2333.333)])
+    assert _p5(w) == [f"- P5 {PLAN}: sub-ensamble C (renglón 2): a ordenar 2335.67, requerido 2333.33"]
+
+
+def test_p5_starts_from_planned_qty_not_pending_qty(w):
+    """ERPNext production_plan.py:1078 passes row.planned_qty."""
+    _tree(w, PHANTOM, 10, [("C", "BC", 30, 20)], pending=4)
+    assert _p5(w) == []
+
+
+def test_p5_a_track_semi_finished_goods_bom_makes_no_need(w):
+    """production_plan.py:1061: such an Assembly BOM makes no sub-assembly rows."""
+    _tree(w, PHANTOM, 10, [("C", "BC", 30, 20)])
+    w.docs[("BOM", "BPT")]["track_semi_finished_goods"] = 1
+    assert _p5(w) == [f"- P5 {PLAN}: sub-ensamble C (renglón 1): a ordenar 30, requerido 20"]
+
+
+def test_p5_skip_available_sub_assembly_items_still_fails_named_not_fixed(w):
+    """Pre-existing (second read P7): Consider Projected Qty lowers Qty to Order by the stock (and P3 flags the
+    switch); the sum does not read stock, so such a row fails. Named, not fixed."""
+    _tree(w, PHANTOM, 10, [("C", "BC", 25, 20)])
+    w.docs[("Production Plan", PLAN)]["skip_available_sub_assembly_item"] = 1
+    out = _audit(f"auditar rama 0 {PLAN}")
+    assert _lines(out, "P5") == [f"- P5 {PLAN}: sub-ensamble C (renglón 1): a ordenar 25, requerido 20"]
+    assert _lines(out, "P3")
