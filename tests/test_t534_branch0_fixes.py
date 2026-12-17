@@ -178,12 +178,14 @@ def test_w4_the_orders_own_plant_code_does_not_rescue_an_empty_plant_id(w):
         f"- W4 {WO_GEL}: Production Plant AMB 3 (Juice): {NO_PLANT_ID}"]
 
 
-@pytest.mark.parametrize("how", ["no right", "missing"])
+@pytest.mark.parametrize("how", ["no right", "no doctype right, missing"])
 def test_w4_an_unreadable_plant_record_is_not_readable_for_you(w, how):
+    """TASKS-537: a missing record is "no existe" only for an asker who may read the DocType (test_t537)."""
     _clean_plan(w)
     if how == "no right":
         w.rights.discard(("Production Plant AMB", "read", "3 (Juice)"))
     else:
+        w.doctype_rights.discard(("Production Plant AMB", "read"))
         _wo_set(w, WO_GEL, production_plant_amb="9 (Inventada)")
     out = _audit(f"auditar rama 0 {PLAN}")
     assert _lines(out, "W4") == [f"- W4 {WO_GEL}: Production Plant AMB: {UNREAD}"]

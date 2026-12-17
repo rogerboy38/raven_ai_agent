@@ -97,6 +97,7 @@ ITEM_PLANT_FIELD = "custom_plant_code1"  # Item "Plant Code" (amb_w_tds fixture)
 WO_PLANT_FIELD = "production_plant_amb"  # Work Order "Production Plant AMB" (a site custom field)
 PLANT_DOCTYPE = "Production Plant AMB"  # the record production_plant_amb links to (amb_w_tds)
 PLANT_ID_FIELD = "production_plant_id"
+NO_PLANT_RECORD = "el registro de planta no existe / the plant record does not exist"
 NO_PLANT_ID = "el registro de planta no tiene id de planta / the plant record has no plant id"
 WO_OWN_PLANT_FIELD = "custom_plant_code"  # Work Order "Plant Code" (spc and rnd fixtures)
 ROW_FIELDS = ("plant_code", "production_plant", "item_group", "item_code", "source_warehouse",
@@ -173,7 +174,8 @@ C2_TABLES = {"po_items": "Assembly Items", "sub_assembly_items": "Sub Assembly I
 C2_SWITCHES = dict(P3_FIELDS, for_warehouse="For Warehouse", include_non_stock_items="Include Non Stock Items",
                    include_subcontracted_items="Include Subcontracted Items",
                    combine_items="Consolidate Sales Order Items", combine_sub_items="Consolidate Sub Assembly Items",
-                   sub_assembly_warehouse="Sub Assembly Warehouse")
+                   sub_assembly_warehouse="Sub Assembly Warehouse",
+                   project="Project", company="Company")  # ruling 79 (TASKS-537)
 
 
 def _watched():
@@ -208,6 +210,7 @@ WF_FORWARD = {("Awaiting Production", "Awaiting Quality"): "Awaiting Production"
 # the states that still carry each confirmation (TASKS-528 round 2d)
 WF_CARRIES = {"Awaiting Production": ("Awaiting Quality", "Confirmed", "Submitted"),
               "Awaiting Quality": ("Confirmed", "Submitted")}
+NO_EDIT_ROLE = "(sin el rol de edición)"  # TASKS-537: the editor held none of the state's editing roles
 NO_STEP_ROLE = "(sin el rol del paso)"  # ruling 76: the confirmer did not hold the step's role
 CONFIRMER_FIELD = "amb_production_confirmed_by"  # warehouse app: the Production confirmer, emptied on send-back
 
@@ -341,6 +344,16 @@ def _mint_digit(value):
     return m.group() if m else None
 
 
+def _exists(doctype, name):
+    """The record exists (``frappe.db.exists``; MariaDB compares names
+    without case). A failing lookup counts as existing, so it gives "no
+    legible", never a false "no existe"."""
+    try:
+        return bool(frappe.db.exists(doctype, name))
+    except Exception:
+        return True
+
+
 def _plant_digit(plant_id):
     """The digit the lot minter takes from a Production Plant AMB record
     (batch_amb ``get_plant_code_for_batch``: ``str(plant.production_plant_id)``
@@ -439,6 +452,51 @@ def _half_unit():
     if isinstance(p, bool) or not isinstance(p, int) or not 0 <= p <= 9:
         p = 3
     return 0.5 * 10 ** -p + 1e-9
+
+
+def _states_at(datas, field, now):
+    """The workflow state each Version row was saved in (a list, one per
+    row in ``datas``, oldest first): the old value of its own move of
+    ``field`` when it has one (the warehouse reset saves the edit and the
+    move to Draft in one row), else the state after the latest move before
+    it; before the first move, that move's old value; with no move at all,
+    the document's state ``now``."""
+    moves = [next((c for c in d.get("changed") or [] if isinstance(c, (list, tuple)) and len(c) > 2
+                   and c[0] == field), None) for d in datas]
+    first = next((m for m in moves if m), None)
+    cur = first[1] if first else now
+    out = []
+    for m in moves:
+        if m:
+            out.append(m[1])
+            cur = m[2]
+        else:
+            out.append(cur)
+    return out
+
+
+def _edit_roles(workflow, state):
+    """The workflow's editing roles of ``state`` (Workflow Document State
+    ``allow_edit``, in their order), read straight on the table as C1 reads
+    the Workflow (no framework cache); [] when none can be read."""
+    if not (workflow and state):
+        return []
+    rows = _all("Workflow Document State", filters={"parent": workflow, "parenttype": "Workflow", "state": state},
+                fields=["allow_edit", "idx"], order_by="idx asc")
+    return [r for r in (_g(row, "allow_edit") for row in rows) if isinstance(r, str) and r]
+
+
+def _editor_label(user, roles):
+    """TASKS-537: an editor's label by the first editing role of the state
+    the user holds (one with a label); else role_label, marked NO_EDIT_ROLE
+    when the state's editing roles were read and the user holds none."""
+    held = _roles(user)
+    for role in roles or ():
+        if role in held and _label_of_role(role):
+            return _label_of_role(role)
+    if roles and not held.intersection(roles):
+        return f"{role_label(user)} {NO_EDIT_ROLE}"
+    return role_label(user)
 
 
 def _is_submit(data, field):
@@ -1006,6 +1064,11 @@ class _Run:
                 return
             for it in _rows(doc, "items"):
                 code = _g(it, "item_code")
+                if _g(it, "is_phantom_item"):
+                    # TASKS-537: ERPNext makes no row for a phantom but walks its BOM (the line's own BOM, as P5:
+                    # production_plan.py:1947 and :1974-1985), so its components are expected, not the phantom
+                    explode(_g(it, "bom_no"), depth + 1)
+                    continue
                 v = _value("Item", code, ["default_bom", "default_material_request_type"])
                 if v.get("default_bom"):
                     expected.add(code)
@@ -1045,7 +1108,7 @@ class _Run:
         field = wf.get("workflow_state_field") or "workflow_state"
         state = plan.get(field) or ""
         took = self._confirmations(pn, field, workflow)
-        self._c2(pn, took, field)
+        self._c2(pn, took, field, workflow)
         if not state and plan.get("docstatus") == 1:
             state = "Submitted"  # no state stored on a submitted plan
         if state in WF_DONE:
@@ -1145,7 +1208,7 @@ class _Run:
         now = plan.get(field) or ("Submitted" if plan.get("docstatus") == 1 else "")
         return {st: v for st, v in took.items() if now in WF_CARRIES[st]}
 
-    def _c2(self, pn, took, field):
+    def _c2(self, pn, took, field, workflow=None):
         """C2 (grade P, not a gate): the plan's rows (Assembly Items, Sub
         Assembly Items, Raw Materials) or its switches changed after the first
         confirmation of the current round was given. From the plan's Version
@@ -1162,8 +1225,12 @@ class _Run:
         since, first = times[0]
         switches, tables = _watched()  # TASKS-532: the warehouse app's definition when it is installed
         lines = []
-        for v in _all("Version", filters={"ref_doctype": "Production Plan", "docname": pn},
-                      fields=["data", "owner", "creation"], order_by="creation asc"):
+        rows = _all("Version", filters={"ref_doctype": "Production Plan", "docname": pn},
+                    fields=["data", "owner", "creation"], order_by="creation asc")
+        # TASKS-537: the editor is labelled by the workflow's editing role of the state the edit was saved in
+        states = _states_at([_version_data(v) for v in rows], field, (self.plan or {}).get(field))
+        edit_roles = {}
+        for v, at in zip(rows, states):
             when = str(_g(v, "creation") or "")
             if not when or when <= since:
                 continue
@@ -1181,7 +1248,10 @@ class _Run:
             order = list(switches.values()) + list(tables.values())
             labels = sorted(set(labels), key=order.index)
             if labels:
-                lines.append(f"{', '.join(labels)} cambiado el {when[:16]} por {role_label(_g(v, 'owner'))}, después "
+                if at not in edit_roles:
+                    edit_roles[at] = _edit_roles(workflow, at)
+                who = _editor_label(_g(v, "owner"), edit_roles[at])
+                lines.append(f"{', '.join(labels)} cambiado el {when[:16]} por {who}, después "
                              f"de la confirmación de {WF_AWAITING[first]} ({since[:16]})")
         if lines:
             for text in lines:
@@ -1298,8 +1368,16 @@ class _Run:
                 # ruling 77 (TASKS-534): the plant record's own id, read under the asker's read right, with
                 # the minter's digit rule; the lot's own plant is not read (no lot exists at plan stage)
                 plant = a.doc(PLANT_DOCTYPE, w.get(WO_PLANT_FIELD))
-                if plant is None:
+                # TASKS-537: existence is looked up only for an asker who may read the DocType; one who may not
+                # gets "no legible" before any lookup, so the answer never tells whether the record exists
+                missing = plant is None and a.may(PLANT_DOCTYPE) and not _exists(PLANT_DOCTYPE, w.get(WO_PLANT_FIELD))
+                if plant is None and not missing:
                     self.unreadable("W4", "D", w.name, PLANT_DOCTYPE)
+                elif missing and iv is None:
+                    self.unreadable("W4", "D", w.name, "Item")
+                elif missing:
+                    self.bad("W4", "D" if code else "S", w.name,
+                             f"{PLANT_DOCTYPE} {w.get(WO_PLANT_FIELD)}: {NO_PLANT_RECORD}", first=True)
                 elif _plant_digit(_g(plant, PLANT_ID_FIELD)):
                     self.good("W4")
                 elif iv is None:
@@ -1366,7 +1444,7 @@ class _Run:
         if not wrong:
             self.good("W6")
             return
-        hand = self._hand_changes(w.name, [f for f, _t in wrong])
+        hand = self._hand_changes(w.name, [f for f, _t in wrong], w)
         texts = []
         grade = "D"
         for field, text in wrong:
@@ -1379,21 +1457,26 @@ class _Run:
             texts.append("historial no legible")
         self.bad("W6", grade, w.name, "; ".join(texts))
 
-    def _hand_changes(self, wo, fields):
+    def _hand_changes(self, wo, fields, doc=None):
         """{field: (time, role)} of the latest Version row changing each field;
         None when the history cannot be read (no read on the Work Order)."""
         if not self.a.may("Work Order", wo):
             return None
+        rows = _all("Version", filters={"ref_doctype": "Work Order", "docname": wo},
+                    fields=["data", "owner", "creation"], order_by="creation asc")
+        datas = [_version_data(v) for v in rows]
+        # TASKS-537: the editor by the Work Order workflow's editing role of the state the edit was saved in
+        wf = _value("Workflow", {"document_type": "Work Order", "is_active": 1}, ["name", "workflow_state_field"])
+        state_field = wf.get("workflow_state_field") or "workflow_state"
+        states = _states_at(datas, state_field, _g(doc, state_field) if doc is not None else None)
+        edit_roles = {}
         out = {}
-        for v in _all("Version", filters={"ref_doctype": "Work Order", "docname": wo},
-                      fields=["data", "owner", "creation"], order_by="creation desc"):
-            try:
-                data = json.loads(_g(v, "data") or "{}")
-            except (TypeError, ValueError):
-                continue
+        for v, data, at in reversed(list(zip(rows, datas, states))):  # the latest change of each field
             for change in data.get("changed") or []:
                 if isinstance(change, (list, tuple)) and change and change[0] in fields and change[0] not in out:
-                    out[change[0]] = (str(_g(v, "creation") or "")[:16], role_label(_g(v, "owner")))
+                    if at not in edit_roles:
+                        edit_roles[at] = _edit_roles(wf.get("name"), at)
+                    out[change[0]] = (str(_g(v, "creation") or "")[:16], _editor_label(_g(v, "owner"), edit_roles[at]))
         return out
 
     def _w8(self, w):

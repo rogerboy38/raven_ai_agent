@@ -275,6 +275,7 @@ def _masters(w):
     # TASKS-534 ruling 77: the plant records the Work Orders' Production Plant AMB names, with their ids
     w.put("Production Plant AMB", "1 (Mix)", production_plant_name="Mix", production_plant_id="1")
     w.put("Production Plant AMB", "3 (Juice)", production_plant_name="Juice", production_plant_id="3")
+    w.allow("Production Plant AMB", "read")  # TASKS-537: the DocType read, which W4 needs to tell a missing record
     w.put("Item", PT, variant_of="PT-ALOE", has_variants=0, default_bom="BOM-PT-ALOE-200X-001",
           custom_plant_code1="Mix", item_group="Producto Terminado", stock_uom="Kg", valuation_rate=4321.09)
     w.put("Item", "PT-ALOE", has_variants=1, item_group="Producto Terminado")
