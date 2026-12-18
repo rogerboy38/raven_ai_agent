@@ -178,7 +178,8 @@ C2_SWITCHES = dict(P3_FIELDS, for_warehouse="For Warehouse", include_non_stock_i
                    include_subcontracted_items="Include Subcontracted Items",
                    combine_items="Consolidate Sales Order Items", combine_sub_items="Consolidate Sub Assembly Items",
                    sub_assembly_warehouse="Sub Assembly Warehouse",
-                   project="Project", company="Company")  # ruling 79 (TASKS-537)
+                   project="Project", company="Company",  # ruling 79 (TASKS-537)
+                   get_items_from="Get Items From")  # SF1 owner ruling (TASKS-537)
 
 
 def _watched():

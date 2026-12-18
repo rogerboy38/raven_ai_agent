@@ -202,7 +202,8 @@ def test_w4_a_missing_record_with_an_item_without_plant_code_is_s(w):
 
 # ===================================================== 4 · ruling 79 ====
 
-@pytest.mark.parametrize("field,label", [("project", "Project"), ("company", "Company")])
+@pytest.mark.parametrize("field,label", [("project", "Project"), ("company", "Company"),
+                                         ("get_items_from", "Get Items From")])
 def test_c2_reports_project_and_company(w, field, label):
     _confirmed(w)
     _edit(w, PLANNER, changed=[[field, "PROJ-9999-A", "PROJ-9999-B"]])
@@ -214,7 +215,7 @@ def test_the_copy_watches_project_and_company():
     from raven_ai_agent.api.handlers import branch0_audit
 
     assert branch0_audit.C2_SWITCHES["project"] == "Project" and branch0_audit.C2_SWITCHES["company"] == "Company"
-    assert "get_items_from" not in branch0_audit.C2_SWITCHES
+    assert branch0_audit.C2_SWITCHES["get_items_from"] == "Get Items From"  # SF1 owner ruling (was unwatched)
 
 
 # ===================================================== 5 · P6 and a phantom ====
@@ -367,3 +368,12 @@ def test_p6_a_phantom_is_walked_through_its_lines_bom_not_the_items_default(w):
         SimpleNamespace(item_code="E", bom_no="BE", stock_qty=1, is_phantom_item=0)])
     w.docs[("BOM", "BPT")]["items"][2].bom_no = "BP2"
     assert _p6(w) == [f"- P6 {PLAN}: cadena incompleta, sin renglón: E"]
+
+
+def test_c2_reports_get_items_from_without_its_values(w):
+    """SF1 owner ruling: Get Items From is watched; C2 names the field, never "Sales Order" / "Material Request"."""
+    _confirmed(w)
+    _edit(w, PLANNER, changed=[["get_items_from", "Sales Order", "Material Request"]])
+    out = _audit(f"auditar rama 0 {PLAN}")
+    assert _lines(out, "C2") == [_line("Get Items From", "Planeación")]
+    assert "Material Request" not in "\n".join(_lines(out, "C2"))
