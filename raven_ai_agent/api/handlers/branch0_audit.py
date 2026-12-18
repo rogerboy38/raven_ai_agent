@@ -503,6 +503,36 @@ def _editor_label(user, roles):
     return role_label(user)
 
 
+def _by_enable(data):
+    """TASKS-541 item 4: the Version row the warehouse app's `enable` inserts for a move it made by UPDATE
+    (rnd pp_workflow.record_move: ``updater_reference`` = ENABLE_REFERENCE, label "enable"). A move only: its owner
+    (who ran enable) is never a confirmer, requester or editor."""
+    ref = data.get("updater_reference")
+    return isinstance(ref, dict) and ref.get("doctype") == "Workflow" and ref.get("label") == "enable"
+
+
+def _watched_labels(data, field, switches, tables):
+    """The watched switches and tables a Version row's data changed, as their labels in definition order (the state
+    field itself never counts)."""
+    labels = []
+    for change in data.get("changed") or []:
+        if isinstance(change, (list, tuple)) and change and change[0] in switches and change[0] != field:
+            labels.append(switches[change[0]])
+    for key in ("added", "removed", "row_changed"):
+        for change in data.get(key) or []:
+            if isinstance(change, (list, tuple)) and change and change[0] in tables:
+                labels.append(tables[change[0]])
+    order = list(switches.values()) + list(tables.values())
+    return sorted(set(labels), key=order.index)
+
+
+# TASKS-541 (ruling 84): the C1 I line of a Confirmed (or later) plan whose Production confirmer also made the
+# latest request of the round, or the latest watched change before the confirmation (roles only, never a name)
+ONE_PERSON = "la confirmación de Producción la dio la misma persona que {what}: el plan no tuvo dos personas"
+ONE_PERSON_REQUEST = "pidió la confirmación"
+ONE_PERSON_EDIT = "hizo el último cambio vigilado del plan antes de confirmarlo"
+
+
 def _is_submit(data, field):
     """The Version row of a Submit: its change moves the state field to
     Submitted, or docstatus 0 -> 1. C2 skips it (TASKS-534): Frappe writes it
@@ -744,6 +774,7 @@ class _Run:
         self.settings_why = ""
         self.unread_dt = {}  # check -> the DocType its refused read was on
         self.c1_step = None  # (step, role) when C1 stops the state
+        self.one_person = []  # TASKS-541 (ruling 84): the C1 I lines of a confirmer who also requested or edited
         self.strays = []  # O7: [(order, own order, document)]
 
     # -- recording --
@@ -1155,6 +1186,8 @@ class _Run:
             if confirmed:
                 self.good("C1")
                 self.info("C1", pn, "confirmado en el flujo: " + "; ".join(confirmed))
+                for text in self.one_person:  # TASKS-541 (ruling 84)
+                    self.info("C1", pn, text)
             elif state == "Submitted" and self._before_workflow(plan, wf):
                 # TASKS-528 ruling: a plan from before the workflow: passes, with this note
                 self.good("C1")
@@ -1224,28 +1257,35 @@ class _Run:
         allowed role of the workflow's own transition for the step, when the
         user holds it; else (not held, or no transition read) the user's
         first-match role label."""
-        moves = []  # (time, from or None, to, owner)
+        moves = []  # (time, from or None, to, owner, by enable)
+        versions = []  # (time, owner, data): TASKS-541, the latest watched change before the confirmation
         for v in _all("Version", filters={"ref_doctype": "Production Plan", "docname": pn},
                       fields=["data", "owner", "creation"], order_by="creation asc"):
-            for change in _version_data(v).get("changed") or []:
+            data = _version_data(v)
+            versions.append((str(_g(v, "creation") or ""), _g(v, "owner"), data))
+            for change in data.get("changed") or []:
                 if isinstance(change, (list, tuple)) and len(change) > 2 and change[0] == field:
-                    moves.append((str(_g(v, "creation") or ""), change[1], change[2], _g(v, "owner")))
+                    moves.append((str(_g(v, "creation") or ""), change[1], change[2], _g(v, "owner"),
+                                  _by_enable(data)))
         if not moves:
             for c in _all("Comment", filters={"reference_doctype": "Production Plan", "reference_name": pn,
                                               "comment_type": "Workflow"},
                           fields=["content", "owner", "creation"], order_by="creation asc"):
                 to = WF_COMMENT_NAMES.get(str(_g(c, "content") or "").strip())
                 if to:  # a comment names only the next state: the previous comment's is its "from"
-                    moves.append((str(_g(c, "creation") or ""), moves[-1][2] if moves else None, to, _g(c, "owner")))
+                    moves.append((str(_g(c, "creation") or ""), moves[-1][2] if moves else None, to, _g(c, "owner"),
+                                  False))
         moves.sort(key=lambda m: m[0])
         start = max((i for i, m in enumerate(moves) if m[2] in ("Draft", "Awaiting Production")), default=-1)
         flow = self.flow = _Flow(workflow)
         allowed = flow.roles
         took = {}
-        for when, old, new, owner in moves[start + 1:]:
+        by = {}  # the awaiting state confirmed -> (time, owner) of its move
+        for when, old, new, owner, enable in moves[start + 1:]:
             for (frm, to), confirmed in flow.forward.items():
-                if new == to and (old is None or old == frm):
+                if new == to and (old is None or old == frm) and not enable:  # TASKS-541: enable's row is no step
                     took[confirmed] = (_step_label(owner, allowed.get(confirmed)), when)  # newest of the round wins
+                    by[confirmed] = (when, owner)
         if "Awaiting Production" not in took and self.plan is not None and self.plan.get(CONFIRMER_FIELD):
             took["Awaiting Production"] = (_step_label(self.plan.get(CONFIRMER_FIELD),
                                                        allowed.get("Awaiting Production")), "")
@@ -1253,7 +1293,33 @@ class _Run:
         # (the warehouse enable's SQL reset to Draft) leaves the plan in Draft or Awaiting Production
         plan = self.plan if self.plan is not None else {}
         now = plan.get(field) or ("Submitted" if plan.get("docstatus") == 1 else "")
-        return {st: v for st, v in took.items() if st in flow.carries and now in flow.carries[st]}
+        took = {st: v for st, v in took.items() if st in flow.carries and now in flow.carries[st]}
+        self.one_person = self._one_person(moves[start] if start >= 0 else None, by, took, versions, field)
+        return took
+
+    @staticmethod
+    def _one_person(request, by, took, versions, field):
+        """TASKS-541 (ruling 84): the C1 I lines when the current round's Production confirmer (the owner of its
+        recorded move) is also the owner of the round's request (the move into Awaiting Production that starts the
+        round, after any send-back), or of the latest Version row changing a watched switch or table created before
+        the confirmation (any round: an edit made in Draft counts). Nothing when the confirmation has no record (the
+        confirmer field alone) or no owner."""
+        step = "Awaiting Production"
+        if step not in took or step not in by:
+            return []
+        when, confirmer = by[step]
+        if not confirmer or not when:
+            return []
+        what = []
+        if request is not None and request[2] == step and not request[4] and request[0] <= when \
+                and request[3] == confirmer:
+            what.append(ONE_PERSON_REQUEST)
+        switches, tables = _watched()
+        edits = [owner for t, owner, data in versions
+                 if t and t < when and not _by_enable(data) and _watched_labels(data, field, switches, tables)]
+        if edits and edits[-1] == confirmer:
+            what.append(ONE_PERSON_EDIT)
+        return [ONE_PERSON.format(what=" e ".join(what))] if what else []
 
     def _c2(self, pn, took, field, workflow=None):
         """C2 (grade P, not a gate): the plan's rows (Assembly Items, Sub
@@ -1284,16 +1350,9 @@ class _Run:
             data = _version_data(v)
             if _is_submit(data, field):  # TASKS-534: the Submit's own writes (ERPNext on_submit), never an edit
                 continue
-            labels = []
-            for change in data.get("changed") or []:
-                if isinstance(change, (list, tuple)) and change and change[0] in switches and change[0] != field:
-                    labels.append(switches[change[0]])
-            for key in ("added", "removed", "row_changed"):
-                for change in data.get(key) or []:
-                    if isinstance(change, (list, tuple)) and change and change[0] in tables:
-                        labels.append(tables[change[0]])
-            order = list(switches.values()) + list(tables.values())
-            labels = sorted(set(labels), key=order.index)
+            if _by_enable(data):  # TASKS-541 item 4: enable's record of a move, never an edit
+                continue
+            labels = _watched_labels(data, field, switches, tables)
             if labels:
                 if at not in edit_roles:
                     edit_roles[at] = _edit_roles(workflow, at)
