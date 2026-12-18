@@ -321,3 +321,12 @@ def test_a_comment_s_from_is_the_enable_row_before_it(w):
     _enable_move(w, "2026-12-15 08:00:00", "", "Draft")
     _comment(w, "2026-12-15 09:00:00", PRODUCER, "Confirmed")
     assert _c1(w) == [f"- C1 {PLAN}: confirmación sin registro en el flujo"]
+
+
+def test_a_comment_before_a_later_enable_row_takes_no_from_from_it(w):
+    """Delta read A5: the only Comment (Production's step into Awaiting Quality) precedes enable's promotion in time;
+    the merge is in time order, so its "from" is not the enable row that comes after it."""
+    _one_step(w)
+    _comment(w, "2026-12-15 09:00:00", PRODUCER, "Awaiting Quality")
+    _enable_move(w, "2026-12-15 09:30:00", "Awaiting Quality", "Confirmed")
+    assert _c1(w) == [C1_ONE]
