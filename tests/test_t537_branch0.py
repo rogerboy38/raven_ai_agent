@@ -293,7 +293,10 @@ def _limited(w, keep):
     def get_list(doctype, *a, **k):
         if doctype == PLANT:
             calls.append(k.get("user"))
-            return [r for r in whole(doctype, *a, **k) if keep(r)]
+            rows = whole(doctype, *a, **k)
+            if k.get("ignore_permissions"):  # as Frappe: no permission applies, every record is listed
+                return rows
+            return [r for r in rows if keep(r)]
         return whole(doctype, *a, **k)
 
     w.frappe.get_list.side_effect = get_list
@@ -310,6 +313,8 @@ def test_w4_an_asker_limited_by_user_permissions_learns_nothing_of_existence(w, 
     out = _audit(f"auditar rama 0 {PLAN}")
     assert _lines(out, "W4") == [f"- W4 {WO_GEL}: Production Plant AMB: {UNREAD}"]
     assert calls == [author]  # listed as the asker, once
+    plant_lists = [c for c in w.frappe.get_list.call_args_list if c.args[:1] == (PLANT,)]
+    assert len(plant_lists) == 1 and not plant_lists[0].kwargs.get("ignore_permissions")  # delta read V3
     assert not [c for c in w.db.exists.call_args_list if c.args[:1] == (PLANT,)]
 
 
