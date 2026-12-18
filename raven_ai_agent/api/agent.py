@@ -505,6 +505,9 @@ _REPLY_BOT = {"iot": "iot_sensor_bot"}
 AI_REPLY_BOT = "iot_sensor_bot"
 # TASKS-530: the set values already logged as unusable by this process
 _AI_REPLY_BOT_SKIPPED = set()
+# TASKS-541: the routing keys a reply bot may not be named like (lowercased): every handle a mention routes by
+# (_BOT_MENTIONS, _START_MENTIONS; HANDLE_ROUTE's aliases and targets and _REPLY_BOT's keys and values are among them)
+ROUTING_KEYS = frozenset(_BOT_MENTIONS) | frozenset(_START_MENTIONS)
 
 
 def ai_reply_bot():
@@ -523,6 +526,16 @@ def ai_reply_bot():
 
     name = ai_settings.ai_reply_bot_setting()
     if not name:
+        return None
+    if str(name).strip().lower() in ROUTING_KEYS:
+        # TASKS-541: a bot named like a routing key would be mentioned as that handle (Raven's @-picker inserts
+        # its name) and routed to another agent: unusable, one error line per value and process
+        if name not in _AI_REPLY_BOT_SKIPPED:
+            _AI_REPLY_BOT_SKIPPED.add(name)
+            app_logger().error(
+                f"[AI Agent] AI Agent Settings' reply bot {name} is named like a routing key: "
+                f"the ai handle answers as before"
+            )
         return None
     try:
         user = frappe.db.get_value("Raven Bot", name, "raven_user")
