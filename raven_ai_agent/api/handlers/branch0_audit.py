@@ -1267,14 +1267,20 @@ class _Run:
                 if isinstance(change, (list, tuple)) and len(change) > 2 and change[0] == field:
                     moves.append((str(_g(v, "creation") or ""), change[1], change[2], _g(v, "owner"),
                                   _by_enable(data)))
-        if not moves:
+        if not [m for m in moves if not m[4]]:
+            # TASKS-541 (SF-c): enable's rows alone (rnd record_move writes them with Track Changes off too) are no
+            # record of the steps: the Comments are read, merged in time with enable's moves
+            comments = []
             for c in _all("Comment", filters={"reference_doctype": "Production Plan", "reference_name": pn,
                                               "comment_type": "Workflow"},
                           fields=["content", "owner", "creation"], order_by="creation asc"):
                 to = WF_COMMENT_NAMES.get(str(_g(c, "content") or "").strip())
-                if to:  # a comment names only the next state: the previous comment's is its "from"
-                    moves.append((str(_g(c, "creation") or ""), moves[-1][2] if moves else None, to, _g(c, "owner"),
-                                  False))
+                if to:
+                    comments.append((str(_g(c, "creation") or ""), None, to, _g(c, "owner"), False))
+            merged = sorted(moves + comments, key=lambda m: m[0])
+            # a comment names only the next state: the previous move's (comment or enable row) is its "from"
+            moves = [m if m[4] or i == 0 else (m[0], merged[i - 1][2], m[2], m[3], m[4])
+                     for i, m in enumerate(merged)]
         moves.sort(key=lambda m: m[0])
         start = max((i for i, m in enumerate(moves) if m[2] in ("Draft", "Awaiting Production")), default=-1)
         flow = self.flow = _Flow(workflow)

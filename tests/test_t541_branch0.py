@@ -7,7 +7,7 @@ import pytest
 from test_t527_branch0_audit import (  # noqa: F401  (w is the fixture)
     PLAN, PLANNER, PRODUCER, QUALITY, WORKFLOW, _lines, _plan, w,
 )
-from test_t528_branch0_rulings import _move, _version
+from test_t528_branch0_rulings import _comment, _move, _version
 from test_t532_step_role_label import STEPS as TWO_STEPS
 from test_t534_branch0_fixes import _every_role
 from test_t537_branch0 import _c2, _edit, _edit_states, _line
@@ -274,3 +274,50 @@ def test_a_confirmer_only_reset_row_is_no_move(w):
     out = _run(w)
     assert _lines(out, "C1") == [C1_ONE]
     assert _lines(out, "C2") == [_line("Reserve Stock", "Planeación")]
+
+
+# ================================== SF-c · enable's rows alone are no record of the steps ====
+
+def test_track_changes_off_a_plan_promoted_by_enable_reads_its_comments(w):
+    """Track Changes off: the steps left only "Workflow" Comments, and enable's promotion its Version row (rnd
+    record_move writes it regardless). C1 still reads Production's confirmation from the Comments."""
+    _one_step(w)
+    _comment(w, "2026-12-15 08:50:00", PLANNER, "Awaiting Production")
+    _comment(w, "2026-12-15 09:00:00", PRODUCER, "Awaiting Quality")
+    _enable_move(w, "2026-12-15 09:30:00", "Awaiting Quality", "Confirmed")
+    assert _c1(w) == [C1_ONE]
+
+
+def test_track_changes_off_enable_s_reset_then_a_new_round_in_comments(w):
+    _one_step(w)
+    _comment(w, "2026-12-14 08:50:00", PRODUCER, "Awaiting Production")
+    _comment(w, "2026-12-14 09:00:00", PRODUCER, "Confirmed")
+    _enable_move(w, "2026-12-15 08:00:00", "Confirmed", "Draft", PRODUCER, None)  # disable, then enable
+    _comment(w, "2026-12-15 08:50:00", PLANNER, "Awaiting Production")
+    _comment(w, "2026-12-15 09:00:00", PRODUCER, "Confirmed")
+    assert _c1(w) == [C1_ONE]  # round 1's requester (the confirmer) no longer counts
+
+
+def test_track_changes_off_the_comment_path_keeps_ruling_84_s_line(w):
+    _one_step(w)
+    _enable_move(w, "2026-12-15 08:00:00", "", "Draft")  # enable filled an empty state
+    _comment(w, "2026-12-15 08:50:00", PRODUCER, "Awaiting Production")
+    _comment(w, "2026-12-15 09:00:00", PRODUCER, "Confirmed")
+    assert _c1(w) == [C1_ONE, REQUEST]
+
+
+def test_comments_are_still_not_read_when_versions_record_a_step(w):
+    _one_step(w)
+    _request(w, PLANNER)
+    _confirm(w, PRODUCER)
+    _comment(w, "2026-12-15 08:55:00", PRODUCER, "Awaiting Production")  # would make the confirmer the requester
+    assert _c1(w) == [C1_ONE]
+
+
+def test_a_comment_s_from_is_the_enable_row_before_it(w):
+    """enable put the plan in Draft; a "Confirmed" Comment right after it is Draft -> Confirmed, no forward step
+    (a first comment with nothing before it would count as one)."""
+    _one_step(w)
+    _enable_move(w, "2026-12-15 08:00:00", "", "Draft")
+    _comment(w, "2026-12-15 09:00:00", PRODUCER, "Confirmed")
+    assert _c1(w) == [f"- C1 {PLAN}: confirmación sin registro en el flujo"]

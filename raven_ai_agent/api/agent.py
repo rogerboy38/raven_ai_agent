@@ -505,9 +505,15 @@ _REPLY_BOT = {"iot": "iot_sensor_bot"}
 AI_REPLY_BOT = "iot_sensor_bot"
 # TASKS-530: the set values already logged as unusable by this process
 _AI_REPLY_BOT_SKIPPED = set()
-# TASKS-541: the routing keys a reply bot may not be named like (lowercased): every handle a mention routes by
-# (_BOT_MENTIONS, _START_MENTIONS; HANDLE_ROUTE's aliases and targets and _REPLY_BOT's keys and values are among them)
-ROUTING_KEYS = frozenset(_BOT_MENTIONS) | frozenset(_START_MENTIONS)
+
+
+def _routed_as_mention(name):
+    """TASKS-541 (SF-a): True when the mention of a bot named ``name`` ("@" + name, what Raven's @-picker inserts)
+    would be routed: it matches one of the router's own mention patterns (``_MENTION_RE``, every handle of
+    ``_START_MENTIONS`` and ``_BOT_MENTIONS``, searched as ``_mentions`` does). Wider than an exact key: Raven Bot
+    names may hold spaces, so "AI Helper" is the mention "@AI Helper", routed as @ai."""
+    text = "@" + str(name).strip()
+    return any(_mentions(text, handle) for handle in _START_MENTIONS + _BOT_MENTIONS)
 
 
 def ai_reply_bot():
@@ -527,9 +533,13 @@ def ai_reply_bot():
     name = ai_settings.ai_reply_bot_setting()
     if not name:
         return None
-    if str(name).strip().lower() in ROUTING_KEYS:
-        # TASKS-541: a bot named like a routing key would be mentioned as that handle (Raven's @-picker inserts
-        # its name) and routed to another agent: unusable, one error line per value and process
+    if str(name).strip().lower() == AI_REPLY_BOT:
+        # TASKS-541 (SF-a): the fallback bot itself: None, with no read and no log line; the ai handle answers as
+        # it does with no setting (as AI_REPLY_BOT, and by the same content rules)
+        return None
+    if _routed_as_mention(name):
+        # TASKS-541: a bot whose mention (Raven's @-picker inserts its name) the router routes to a handle would
+        # have messages to it answered by another agent: unusable, one error line per value and process
         if name not in _AI_REPLY_BOT_SKIPPED:
             _AI_REPLY_BOT_SKIPPED.add(name)
             app_logger().error(
