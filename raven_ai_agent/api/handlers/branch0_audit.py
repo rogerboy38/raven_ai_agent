@@ -503,12 +503,18 @@ def _editor_label(user, roles):
     return role_label(user)
 
 
+# TASKS-544 item 7 (ruling 94): the warehouse app's pp_workflow.ENABLE_REFERENCE, which record_move writes whole into
+# every Version row of a move `enable` made by UPDATE (tests/test_t544_enable_marker.py fails when the two differ)
+ENABLE_REFERENCE = {"doctype": "Workflow", "docname": "Production Plan Confirmation", "label": "enable"}
+
+
 def _by_enable(data):
     """TASKS-541 item 4: the Version row the warehouse app's `enable` inserts for a move it made by UPDATE
-    (rnd pp_workflow.record_move: ``updater_reference`` = ENABLE_REFERENCE, label "enable"). A move only: its owner
-    (who ran enable) is never a confirmer, requester or editor."""
+    (rnd pp_workflow.record_move: ``updater_reference`` = ENABLE_REFERENCE). A move only: its owner (who ran enable)
+    is never a confirmer, requester or editor. TASKS-544 (ruling 94): all three of ENABLE_REFERENCE's values must
+    match (doctype "Workflow", docname "Production Plan Confirmation", label "enable"); other keys are ignored."""
     ref = data.get("updater_reference")
-    return isinstance(ref, dict) and ref.get("doctype") == "Workflow" and ref.get("label") == "enable"
+    return isinstance(ref, dict) and all(ref.get(k) == v for k, v in ENABLE_REFERENCE.items())
 
 
 def _watched_labels(data, field, switches, tables):
