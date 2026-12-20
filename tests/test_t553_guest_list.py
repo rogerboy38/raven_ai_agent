@@ -13,8 +13,15 @@ root (the ``raven_ai_agent`` package and the repo's other files), skipping
   where X is a truthy constant or not a constant;
 - the call form ``whitelist(allow_guest=X)(fn)``.
 
-A positive control feeds the walker an in-memory source with one guest
-function of each form; it must find them.
+``allow_guest`` is also read from a first positional argument
+(``whitelist(True)``) and from a ``**{...}`` splat. A positive control feeds
+the walker an in-memory source with one guest function of each form; it must
+find them.
+
+TASKS-553 F1: no scanned file may reference ``frappe.whitelisted`` or
+``frappe.guest_methods`` (attribute, or ``from ... import``): a direct insert
+into those registries serves a function without any decorator. A positive
+control holds for that ban too.
 
 DB-free; no import of the app; no socket.
 """
@@ -61,15 +68,38 @@ def _whitelist_name(node):
     return None
 
 
+def _opens(value):
+    """A truthy constant or anything not a constant counts as allow_guest."""
+    if isinstance(value, ast.Constant):
+        return bool(value.value)
+    return True
+
+
 def _guest(call):
-    """True when ``call`` is ``whitelist(..., allow_guest=<truthy or non-const>)``."""
+    """True when ``call`` is ``whitelist(...)`` that allows Guest.
+
+    ``allow_guest`` is Frappe's first parameter, so it is read from the
+    keyword, from the first positional argument (``whitelist(True)``) and
+    from a ``**{...}`` splat; a splat that is not a dict literal is unknown
+    and counts as guest.
+    """
     if not isinstance(call, ast.Call) or _whitelist_name(call) != "whitelist":
         return False
+    if call.args and _opens(call.args[0]):
+        return True
     for kw in call.keywords:
         if kw.arg == "allow_guest":
-            if isinstance(kw.value, ast.Constant):
-                return bool(kw.value.value)
-            return True
+            return _opens(kw.value)
+        if kw.arg is None:  # ``**splat``
+            if not isinstance(kw.value, ast.Dict):
+                return True
+            for k, v in zip(kw.value.keys, kw.value.values):
+                if k is None:  # ``**{**inner}``
+                    return True
+                if isinstance(k, ast.Constant) and k.value == "allow_guest":
+                    return _opens(v)
+                if not isinstance(k, ast.Constant):
+                    return True
     return False
 
 
@@ -109,6 +139,56 @@ def walk_tree(root=ROOT):
         guest += g
         allwl += a
     return guest, allwl, nfiles, bad
+
+
+REGISTRY = {"guest_methods", "whitelisted"}
+
+
+def registry_refs(src, rel="<memory>"):
+    """Every reference to Frappe's method registries in one source.
+
+    ``frappe.whitelisted`` and ``frappe.guest_methods`` are the sets that
+    ``frappe.whitelist`` fills; adding to them directly serves a function
+    with no decorator for the walker to see. Any attribute of that name, and
+    any ``from ... import guest_methods`` / ``whitelisted``, is a hit.
+    """
+    hits = []
+    for node in ast.walk(ast.parse(src)):
+        if isinstance(node, ast.Attribute) and node.attr in REGISTRY:
+            hits.append(f"{rel}:{node.lineno}:{node.attr}")
+        if isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                if alias.name in REGISTRY:
+                    hits.append(f"{rel}:{node.lineno}:import {alias.name}")
+    return hits
+
+
+def test_no_production_file_touches_the_method_registries():
+    hits = []
+    for rel in _files():
+        with open(os.path.join(ROOT, rel), encoding="utf-8", errors="replace") as fh:
+            text = fh.read()
+        try:
+            hits += registry_refs(text, rel.replace(os.sep, "/"))
+        except SyntaxError:
+            assert not any(name in text for name in REGISTRY), rel
+    assert hits == []
+
+
+REGISTRY_POSITIVE = {
+    "frappe.whitelisted.add(fn)\nfrappe.guest_methods.add(fn)\n": 2,
+    "import frappe as f\nf.local.x = f.guest_methods\n": 1,
+    "from frappe import guest_methods\nguest_methods.add(fn)\n": 1,
+    "from frappe import whitelisted as w\n": 1,
+    "try:\n    frappe.whitelisted.append(fn)\nexcept Exception:\n    pass\n": 1,
+}
+
+
+def test_positive_control_finds_every_registry_reference():
+    for src, n in REGISTRY_POSITIVE.items():
+        assert len(registry_refs(src)) == n, src
+    # a word in a string or a comment is not a reference
+    assert registry_refs('"""whitelisted wrappers"""\n# guest_methods\nx = 1\n') == []
 
 
 def test_the_guest_list_is_exactly_the_two_handlers():
@@ -163,6 +243,26 @@ def inner():
     return 5
 
 served = whitelist(allow_guest=True)(inner)
+
+@frappe.whitelist(True)
+def positional_open():
+    return 6
+
+@frappe.whitelist(False)
+def positional_closed():
+    return 7
+
+@frappe.whitelist(**{"allow_guest": True})
+def splat_open():
+    return 8
+
+@frappe.whitelist(**{"methods": ["POST"]})
+def splat_closed():
+    return 9
+
+@frappe.whitelist(**OPTIONS)
+def splat_unknown():
+    return 10
 '''
 
 
@@ -172,6 +272,9 @@ def test_positive_control_finds_every_guest_form():
         "<memory>:open_door",
         "<memory>:maybe_open",
         "<memory>:inner",
+        "<memory>:positional_open",
+        "<memory>:splat_open",
+        "<memory>:splat_unknown",
     }
     assert set(allwl) == {
         "<memory>:open_door",
@@ -179,4 +282,9 @@ def test_positive_control_finds_every_guest_form():
         "<memory>:closed_door",
         "<memory>:also_closed",
         "<memory>:inner",
+        "<memory>:positional_open",
+        "<memory>:positional_closed",
+        "<memory>:splat_open",
+        "<memory>:splat_closed",
+        "<memory>:splat_unknown",
     }

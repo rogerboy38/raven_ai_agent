@@ -214,6 +214,21 @@ def test_the_compare_is_the_relays_constant_time_compare(fw, monkeypatch, given)
     assert computed == right.encode()
 
 
+def test_the_compare_alone_decides_a_right_signature_refused_is_401(fw, monkeypatch):
+    # TASKS-553 F1 S1: the leg that test_t501_a6_minors ran against the
+    # deleted handle_webhook. A correctly signed request whose compare_digest
+    # answers False is a 401 and writes nothing: no other path accepts it.
+    from raven_ai_agent.api import x_signature
+
+    fw._r2["headers"]["X-Signature"] = _sign(BODY)
+    no = MagicMock(return_value=False)
+    monkeypatch.setattr(x_signature.hmac, "compare_digest", no)
+    assert _handler() == UNSIGNED
+    assert fw.local.response["http_status_code"] == 401
+    assert no.call_count == 1
+    _nothing_else(fw)
+
+
 @pytest.mark.parametrize("case", ["503", "401"])
 def test_refusals_use_the_relay_refuse(fw, monkeypatch, case):
     from raven_ai_agent.api import openai_webhook
