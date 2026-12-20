@@ -16,7 +16,7 @@ documents and cache keys before/after; spies on every write call), no
 provider reached (a spy on every provider/model entry point; the suite runs
 under the egress guard), no read on Production Plan, no agent role, no
 amount and no person in any answer, exact names only, the whitelist (112 /
-4 guest) and no stored plan.
+4 guest; 110 / 2 after TASKS-553 item 3) and no stored plan.
 
 DB-free (tests/conftest.py, tests/t501_fakes.py).
 """
@@ -836,8 +836,9 @@ def test_rule7_no_new_whitelisted_function():
     from raven_ai_agent.api.handlers import branch0_audit
 
     found = _walk()
-    assert len(found) == 112
-    assert sum(1 for _k, guest, *_ in found if guest) == 4
+    # TASKS-553 item 3: 112 / 4 minus the deleted guest handle and handle_webhook
+    assert len(found) == 110
+    assert sum(1 for _k, guest, *_ in found if guest) == 2
     assert "frappe.whitelist" not in inspect.getsource(branch0_audit)
     assert not any(k.startswith("raven_ai_agent.api.handlers.branch0_audit") for k, *_ in found)
 
