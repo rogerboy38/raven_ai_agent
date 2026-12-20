@@ -1,10 +1,11 @@
-"""The ``X-Signature`` scheme of two guest handlers (TASKS-490 A4).
+"""The ``X-Signature`` scheme of the Sales Order guest handler (TASKS-490 A4).
 
-``sales_order_webhook.handler`` and ``raven_webhook_handler.handle_webhook``
-keep their scheme: an ``X-Signature`` header equal to the HMAC-SHA256 hex of
-the raw body, compared in constant time. The code lived in the OpenAI relay
-(``api/openai_webhook.py``), which now uses Standard Webhooks; it moved here
-unchanged so the two handlers keep answering as before.
+``sales_order_webhook.handler`` keeps its scheme: an ``X-Signature`` header
+equal to the HMAC-SHA256 hex of the raw body, compared in constant time. The
+code lived in the OpenAI relay (``api/openai_webhook.py``), which now uses
+Standard Webhooks; it moved here unchanged so the handler keeps answering as
+before. (``raven_webhook_handler.handle_webhook``, its other user, is deleted:
+TASKS-553 item 3.)
 """
 
 import hashlib

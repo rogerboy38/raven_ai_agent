@@ -112,8 +112,6 @@ TABLE = {
     "raven_ai_agent.api.raven_v2_functions:search_memories": AGENT,
     "raven_ai_agent.api.raven_v2_functions:store_memory": AGENT,
     "raven_ai_agent.api.raven_v2_functions:submit_bom_creator": AGENT,
-    "raven_ai_agent.api.raven_webhook_handler:handle": GUEST,
-    "raven_ai_agent.api.raven_webhook_handler:handle_webhook": GUEST,
     "raven_ai_agent.api.sales_invoice_upload:upload_pedimento": AGENT,
     "raven_ai_agent.api.sales_order_upload:upload_customer_po": AGENT,
     "raven_ai_agent.api.sales_order_webhook:handler": GUEST,
@@ -393,9 +391,10 @@ class TestWalker:
         # (b), minus the shadowed first sales_order_webhook.handler:
         # TASKS-475e ruling 2, minus create_installation_project: TASKS-475e
         # ruling 3), each defined once. TASKS-511 F1: minus
-        # handle_raven_message (112).
-        assert len(found) == 112
-        assert len({k for k, *_ in found}) == 112
+        # handle_raven_message (112). TASKS-553 item 3: minus the guest
+        # raven_webhook_handler.handle and .handle_webhook (110).
+        assert len(found) == 110
+        assert len({k for k, *_ in found}) == 110
 
     def test_every_whitelisted_function_is_declared_and_every_declared_one_exists(self):
         counts = Counter(k for k, *_ in _walk())

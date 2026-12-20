@@ -241,12 +241,10 @@ class TestTheOldSchemeIsGone:
         _refused(fm, post, mod.handler(), UNSIGNED, 401)
 
     def test_the_other_guest_handlers_keep_x_signature(self):
-        from raven_ai_agent.api import (
-            raven_webhook_handler,
-            sales_order_webhook,
-            x_signature,
-        )
+        # TASKS-553 item 3: raven_webhook_handler's guest handlers are deleted;
+        # the Sales Order webhook is the one left on X-Signature.
+        from raven_ai_agent.api import sales_order_webhook, x_signature
 
-        for mod in (raven_webhook_handler, sales_order_webhook):
+        for mod in (sales_order_webhook,):
             assert "x_signature_ok(" in inspect.getsource(mod._unsigned_refusal)
         assert "X-Signature" in inspect.getsource(x_signature)

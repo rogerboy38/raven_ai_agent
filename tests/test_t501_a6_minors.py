@@ -5,7 +5,7 @@
   routes VM3 showed (the scanner's ``SO-`` name, the router's ``QTN-``
   name) hold a document name to its real shape: words a user joins with
   hyphens after the prefix reach no log line;
-- minor 2: ``handle_webhook`` decides through ``hmac.compare_digest``;
+- minor 2: (``handle_webhook`` is deleted, TASKS-553 item 3; its test is gone);
 - minor 4: our own name-lookup timeout and at most two addresses inside an
   episode; the worst case of one web request is under the web limit with
   three name servers at the resolver's defaults;
@@ -29,7 +29,6 @@ from unittest.mock import MagicMock
 import pytest
 
 import t493_log_allowlist as allow
-from test_t475d_r5_guest_signature import BODY, UNSIGNED, fw  # noqa: F401
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PKG = os.path.join(ROOT, "raven_ai_agent")
@@ -158,30 +157,8 @@ def test_the_routers_quotation_name_has_its_real_shape(text, found):
 
 
 # ---------------------------------------------------------------- minor 2 --
-def test_handle_webhook_decides_through_compare_digest(fw, monkeypatch):  # noqa: F811
-    import hmac
-
-    from raven_ai_agent.api import raven_webhook_handler, x_signature
-
-    fw._r5["conf"]["raven_handle_webhook_secret"] = "own-key-501"
-    good = hmac.new(b"own-key-501", BODY, "sha256").hexdigest()
-    fw._r5["headers"]["X-Signature"] = good
-    spy = MagicMock(side_effect=hmac.compare_digest)
-    monkeypatch.setattr(x_signature.hmac, "compare_digest", spy)
-    assert raven_webhook_handler.handle_webhook() == {
-        "success": True,
-        "message": "Webhook processed",
-    }
-    assert spy.call_count == 1
-    given, computed = spy.call_args[0]
-    assert given == good.encode() and computed == good.encode()
-
-    # the compare alone decides: a valid signature refused by it is a 401
-    monkeypatch.setattr(
-        x_signature.hmac, "compare_digest", MagicMock(return_value=False)
-    )
-    assert raven_webhook_handler.handle_webhook() == UNSIGNED
-    assert fw.local.response["http_status_code"] == 401
+# TASKS-553 item 3: handle_webhook is deleted, so its compare_digest test is
+# gone; x_signature's own shape stays pinned below.
 
 
 def test_x_signature_has_no_plain_equality():

@@ -34,9 +34,9 @@ def test_the_module_imports_without_it():
     from raven_ai_agent.api import raven_webhook_handler
 
     assert not hasattr(raven_webhook_handler, GONE)
-    # the two guest endpoints that stay
-    assert callable(raven_webhook_handler.handle)
-    assert callable(raven_webhook_handler.handle_webhook)
+    # TASKS-553 item 3: the two guest endpoints are deleted too
+    assert not hasattr(raven_webhook_handler, "handle")
+    assert not hasattr(raven_webhook_handler, "handle_webhook")
 
 
 def test_not_whitelisted_and_not_in_the_table():

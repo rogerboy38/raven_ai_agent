@@ -1,81 +1,87 @@
-"""TASKS-493 A4: ``raven_webhook_handler.handle_webhook`` has its own key.
+"""TASKS-493 A4: the relay alone keeps ``webhook_secret``.
 
-- it reads the site config's ``raven_handle_webhook_secret``; unset (absent,
-  None, empty, blank, not a string) answers 503 and writes no row, even when
-  the relay's ``webhook_secret`` is set;
-- the X-Signature scheme is otherwise unchanged: HMAC-SHA256 hex of the raw
-  body under that key;
-- a body signed with the relay's ``webhook_secret`` is refused (401);
-- the relay alone keeps ``webhook_secret`` (``whsec_`` form);
+TASKS-553 item 3: ``raven_webhook_handler.handle_webhook`` and its own key
+``raven_handle_webhook_secret`` are deleted, so the tests of that handler
+are gone (with tests/test_t475d_r5_guest_signature.py, whose ``fw``
+fixture is now here). What stays:
+
+- the relay alone keeps ``webhook_secret`` (``whsec_`` form), and does not
+  read ``raven_handle_webhook_secret``;
 - VM3 note 4: the relay's Standard Webhooks check decides through
   ``hmac.compare_digest`` (a spy that answers False makes a valid signature
   fail; replaced by ``==`` the spy would not be asked).
 
-Uses the ``fw`` fixture of tests/test_t475d_r5_guest_signature.py. DB-free,
-no socket.
+DB-free, no socket.
 """
 
 import ast
 import base64
 import hashlib
 import hmac
+import json
 import os
 import time
 from unittest.mock import MagicMock
 
 import pytest
-from test_t475d_r5_guest_signature import BODY, NOT_CONFIGURED, UNSIGNED, fw  # noqa: F401
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OWN = "own-handle-key-4934"
 RELAY = "whsec_" + base64.b64encode(b"relay-key-4934").decode()
+BODY = json.dumps({"name": "SO-1", "workflow_state": "Draft"}).encode()
 
 
-def _sign(secret, body=BODY):
-    return hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+class Conf(dict):
+    def __getattr__(self, name):
+        return self.get(name)
 
 
-def _handle():
-    from raven_ai_agent.api import raven_webhook_handler
+@pytest.fixture()
+def fw(monkeypatch):
+    """The former tests/test_t475d_r5_guest_signature.py ``fw`` fixture."""
+    import frappe
 
-    return raven_webhook_handler.handle_webhook
+    from raven_ai_agent.api import error_rows
+
+    request = MagicMock(name="request")
+    request.get_data.return_value = BODY
+    request.get_json.return_value = json.loads(BODY)
+    headers = {}
+    order = []
+
+    def get_request_header(name, default=None):
+        order.append(("header", name))
+        return headers.get(name, default)
+
+    request.get_data.side_effect = lambda *a, **k: order.append("body") or BODY
+    conf = Conf()
+
+    def get_conf():
+        order.append("conf")
+        return conf
+
+    monkeypatch.setattr(frappe, "request", request, raising=False)
+    monkeypatch.setattr(
+        frappe, "get_conf", MagicMock(side_effect=get_conf), raising=False
+    )
+    monkeypatch.setattr(
+        frappe,
+        "get_request_header",
+        MagicMock(side_effect=get_request_header),
+        raising=False,
+    )
+    monkeypatch.setattr(frappe.local, "response", {}, raising=False)
+    monkeypatch.setattr(frappe.local, "message_log", [], raising=False)
+    for name in ("log_error", "msgprint", "throw", "get_doc", "get_all", "enqueue"):
+        monkeypatch.setattr(frappe, name, MagicMock(name=name), raising=False)
+    monkeypatch.setattr(error_rows, "log_error", MagicMock(name="error_rows.log_error"))
+    frappe._r5 = dict(
+        request=request, headers=headers, conf=conf, order=order, rows=error_rows
+    )
+    return frappe
 
 
-def _no_row(fw):  # noqa: F811
-    assert not fw.log_error.called and not fw._r5["rows"].log_error.called
-    assert not fw._r5["request"].get_json.called
-
-
-@pytest.mark.parametrize("own", [None, "", "   ", 7])
-def test_unset_own_key_is_503_even_with_the_relay_secret(fw, own):  # noqa: F811
-    fw._r5["conf"].clear()
-    fw._r5["conf"]["webhook_secret"] = RELAY
-    if own is not None:
-        fw._r5["conf"]["raven_handle_webhook_secret"] = own
-    fw._r5["headers"]["X-Signature"] = _sign(RELAY)
-    assert _handle()() == NOT_CONFIGURED
-    assert fw.local.response["http_status_code"] == 503
-    assert fw._r5["order"] == ["conf"]
-    _no_row(fw)
-
-
-def test_signed_with_the_own_key_runs_the_body(fw):  # noqa: F811
-    fw._r5["conf"].clear()
-    fw._r5["conf"].update(webhook_secret=RELAY, raven_handle_webhook_secret=OWN)
-    fw._r5["headers"]["X-Signature"] = _sign(OWN)
-    assert _handle()() == {"success": True, "message": "Webhook processed"}
-
-
-def test_signed_with_the_relay_secret_is_refused(fw):  # noqa: F811
-    fw._r5["conf"].clear()
-    fw._r5["conf"].update(webhook_secret=RELAY, raven_handle_webhook_secret=OWN)
-    fw._r5["headers"]["X-Signature"] = _sign(RELAY)
-    assert _handle()() == UNSIGNED
-    assert fw.local.response["http_status_code"] == 401
-    _no_row(fw)
-
-
-def test_the_relay_still_reads_webhook_secret_only(fw):  # noqa: F811
+def test_the_relay_still_reads_webhook_secret_only(fw):
     from raven_ai_agent.api import openai_webhook
 
     fw._r5["conf"].clear()
@@ -86,7 +92,7 @@ def test_the_relay_still_reads_webhook_secret_only(fw):  # noqa: F811
 
 
 # --- VM3 note 4: the relay's compare is constant-time ------------------------
-def _std_headers(fw, key, body=BODY, wid="msg_4934"):  # noqa: F811
+def _std_headers(fw, key, body=BODY, wid="msg_4934"):
     ts = str(int(time.time()))
     mac = hmac.new(key, f"{wid}.{ts}.".encode() + body, hashlib.sha256).digest()
     fw._r5["headers"].clear()
@@ -99,7 +105,7 @@ def _std_headers(fw, key, body=BODY, wid="msg_4934"):  # noqa: F811
     )
 
 
-def test_the_relay_decides_through_compare_digest(fw, monkeypatch):  # noqa: F811
+def test_the_relay_decides_through_compare_digest(fw, monkeypatch):
     from raven_ai_agent.api import openai_webhook
 
     key = b"relay-key-4934"

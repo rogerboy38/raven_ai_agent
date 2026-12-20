@@ -366,18 +366,8 @@ def w_alexa_row():
     )
 
 
-def w_webhook_handler_row():  # no message: Frappe used its with-context trace
-    from raven_ai_agent.api import raven_webhook_handler
-
-    # TASKS-475d ruling 5: a signed request reaches the body (the signature
-    # rules are in test_t475d_r5_guest_signature.py).
-    gate = raven_webhook_handler._unsigned_refusal
-    raven_webhook_handler._unsigned_refusal = lambda: None
-    try:
-        out = raven_webhook_handler.handle_webhook(message=QUERY)
-    finally:
-        raven_webhook_handler._unsigned_refusal = gate
-    assert out["success"] is False
+# TASKS-553 item 3: raven_webhook_handler.handle_webhook is deleted, so the
+# former webhook_handler_row writer is gone.
 
 
 def w_workflow_status_row():
@@ -424,7 +414,6 @@ WRITERS = {
     "reporter_worker_row": w_reporter_worker_row,
     "reporter_alarm_row": w_reporter_alarm_row,
     "alexa_row": w_alexa_row,
-    "webhook_handler_row": w_webhook_handler_row,
     "workflow_status_row": w_workflow_status_row,
     "queue_row": w_queue_row,
 }
