@@ -370,10 +370,12 @@ def _plant_digit(plant_id):
 
 
 def _version_data(v):
-    """A Version row's ``data`` as a dict ({} when it does not parse)."""
+    """A Version row's ``data`` as a dict ({} when it does not parse: no step, no edit). TASKS-548 item 7: a row nested
+    too deeply for the decoder (about 200,000 levels; Python 3.14 raises RecursionError, "Stack overflow ... while
+    decoding") is unreadable like any other, so the audit answers instead of failing whole."""
     try:
         data = json.loads(_g(v, "data") or "{}")
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, RecursionError):
         return {}
     return data if isinstance(data, dict) else {}
 
